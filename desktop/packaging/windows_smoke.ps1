@@ -7,6 +7,7 @@ $scrcpy = Join-Path $tools 'scrcpy.exe'
 foreach ($asset in @(
     'DroidHub.exe',
     '_internal/certifi/cacert.pem',
+    '_internal/desktop-build.json',
     '_internal/tools/scrcpy-server',
     '_internal/tools/AdbWinApi.dll',
     '_internal/tools/AdbWinUsbApi.dll',
@@ -16,6 +17,14 @@ foreach ($asset in @(
     if (-not (Test-Path -LiteralPath (Join-Path $AppDir $asset) -PathType Leaf)) {
         throw "Missing packaged file $asset"
     }
+}
+
+$manifest = Get-Content -LiteralPath (Join-Path $AppDir '_internal/desktop-build.json') -Raw | ConvertFrom-Json
+if ($manifest.schema -ne 1 -or
+    $manifest.commit -notmatch '^[0-9a-f]{40}$' -or
+    $manifest.tracked_source_modified -ne $false -or
+    -not $manifest.version -or -not $manifest.tools.adb -or -not $manifest.tools.scrcpy) {
+    throw 'Invalid build metadata'
 }
 
 & $adb version

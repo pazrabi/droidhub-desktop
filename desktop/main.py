@@ -14,6 +14,7 @@ if repo_root not in sys.path:
 
 import tkinter as tk
 
+from desktop.build_metadata import installed_build_metadata
 from desktop.controller import AppController
 from desktop.hub_client import HubClient, HubClientError, HubDevice
 from desktop.hub_connection_settings import HubConnectionStore, HubSettingsError, MacOSKeychain
@@ -72,6 +73,16 @@ def _hub_command(*, provision: bool) -> int:
 
 def main() -> int:
     """Запуск приложения DroidHub Desktop."""
+    if sys.argv[1:] == ["--build-info"]:
+        try:
+            metadata = installed_build_metadata()
+        except OSError:
+            metadata = None
+        if metadata is None:
+            print("Паспорт собранного приложения недоступен.", file=sys.stderr)
+            return 1
+        print(metadata, end="")
+        return 0
     if sys.argv[1:] == ["--provision-hub"]:
         return _hub_command(provision=True)
     if sys.argv[1:] == ["--check-hub"]:

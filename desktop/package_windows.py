@@ -9,6 +9,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from desktop.build_metadata import write_build_metadata
+
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -43,6 +45,11 @@ def main(argv: list[str] | None = None) -> int:
         if path.is_file() and path.suffix.lower() in {".dll", ".png"}
     )
     desktop_dir = Path(__file__).resolve().parent
+    work_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        manifest = write_build_metadata(desktop_dir.parent, scrcpy_dir, work_dir, exe=".exe")
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        parser.error(f"Не удалось подготовить паспорт сборки: {exc}")
     command = [
         sys.executable, "-m", "PyInstaller",
         "--name", "DroidHub",
@@ -51,6 +58,7 @@ def main(argv: list[str] | None = None) -> int:
         "--runtime-hook", str(desktop_dir / "packaging" / "windows_runtime.py"),
         "--hidden-import", "av",
         "--hidden-import", "certifi",
+        "--add-data", f"{manifest}:.",
         "--distpath", str(dist_dir),
         "--workpath", str(work_dir / "build"),
         "--specpath", str(work_dir),
@@ -60,7 +68,6 @@ def main(argv: list[str] | None = None) -> int:
     for path in dict.fromkeys([*tools, *companions]):
         command.extend(("--add-data", f"{path}:tools"))
     command.append(str(desktop_dir / "main.py"))
-    work_dir.mkdir(parents=True, exist_ok=True)
     return subprocess.run(command, check=False).returncode
 
 

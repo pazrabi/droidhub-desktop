@@ -10,6 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from desktop.build_metadata import write_build_metadata
+
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -60,6 +62,10 @@ def main(argv: list[str] | None = None) -> int:
         pin.write_text(args.signing_identity.lower(), encoding="ascii")
         hub_assets = ["--add-binary", f"{library}:hub", "--add-data", f"{pin}:hub"]
 
+    try:
+        manifest = write_build_metadata(desktop_dir.parent, scrcpy_dir, work_dir)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        parser.error(f"Не удалось подготовить паспорт сборки: {exc}")
     command = [
         sys.executable, "-m", "PyInstaller",
         "--name", "DroidHub",
@@ -70,6 +76,7 @@ def main(argv: list[str] | None = None) -> int:
         "--runtime-hook", str(desktop_dir / "packaging" / "macos_runtime.py"),
         "--hidden-import", "av",
         "--hidden-import", "certifi",
+        "--add-data", f"{manifest}:.",
         "--add-binary", f"{scrcpy_dir / 'adb'}:tools",
         "--add-binary", f"{scrcpy_dir / 'scrcpy'}:tools",
         "--add-data", f"{scrcpy_dir / 'scrcpy-server'}:tools",
