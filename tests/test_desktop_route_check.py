@@ -1,5 +1,6 @@
 from dataclasses import replace
 from datetime import datetime, timezone
+import gc
 import shlex
 import ssl
 import subprocess
@@ -143,6 +144,7 @@ def test_dialog_shows_route_only_for_selected_phone(tmp_path):
         return RouteCheckResult(serial, "Запрос подтверждён.", "192.0.2.1", datetime.now(timezone.utc))
 
     root.withdraw()
+    dialog = None
     try:
         targets = [("USB_A", "Phone A"), ("USB_B", "Phone B")]
 
@@ -172,6 +174,8 @@ def test_dialog_shows_route_only_for_selected_phone(tmp_path):
         assert "не проверен" in dialog._route_summary.cget("text")
     finally:
         root.destroy()
+        del dialog, root
+        gc.collect()  # Освобождаем Tk-объекты до запуска TLS-потока следующего теста.
 
 
 def test_desktop_handshake_round_trip_with_tls_and_fake_android(tmp_path, monkeypatch):
