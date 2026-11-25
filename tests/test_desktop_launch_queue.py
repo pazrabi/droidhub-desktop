@@ -279,7 +279,8 @@ def test_launch_queue_respects_preview_video_handoff():
         queue.stop()
 
 
-def test_launch_queue_partial_success_and_retry_failed():
+@pytest.mark.parametrize("extra_args", [(), ("--stay-awake",)])
+def test_launch_queue_partial_success_and_retry_failed(extra_args):
     """Тест: частичный успех в пачке, сохранение ошибок и повтор неудачных."""
     mock_mgr = MagicMock(spec=ScrcpyManager)
     mock_mgr.is_running.return_value = False
@@ -299,7 +300,7 @@ def test_launch_queue_partial_success_and_retry_failed():
     queue = ScrcpyLaunchQueue(mock_mgr, get_device_fn=devices.get)
 
     try:
-        queue.enqueue(["OK_1", "FAIL_DEV", "OK_2"])
+        queue.enqueue(["OK_1", "FAIL_DEV", "OK_2"], extra_args=extra_args)
 
         start_t = time.time()
         while time.time() - start_t < 2.0:
@@ -328,6 +329,10 @@ def test_launch_queue_partial_success_and_retry_failed():
             time.sleep(0.02)
 
         assert queue.get_feedback("FAIL_DEV").state == "success"
+        if extra_args:
+            mock_mgr.start.assert_called_with("FAIL_DEV", title="Model-FAIL DEV", extra_args=list(extra_args))
+        else:
+            mock_mgr.start.assert_called_with("FAIL_DEV", title="Model-FAIL DEV")
         assert queue.get_failed_serials() == []
     finally:
         queue.stop()

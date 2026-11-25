@@ -1108,9 +1108,12 @@ class DesktopApp:
             )
 
     def _open_devices_in_separate_windows(self, serials: list[str]) -> None:
-        device_names = getattr(self, "_device_names", {})
-        scrcpy_manager = getattr(self.controller, "scrcpy_manager", None)
-        if not scrcpy_manager or not scrcpy_manager.is_available:
+        """Передаёт выбранные в «Парке» устройства фоновой очереди scrcpy."""
+        if not serials:
+            return
+
+        manager = getattr(self.controller, "scrcpy_manager", None)
+        if not manager or not self.controller.scrcpy_info.found:
             messagebox.showwarning(
                 "scrcpy недоступен",
                 "scrcpy не найден. Проверьте пути к утилитам.",
@@ -1118,15 +1121,17 @@ class DesktopApp:
             )
             return
 
-        started_count = 0
-        for s in serials:
-            title = device_names.get(s) or s
-            started, error = scrcpy_manager.start(s, title=title, extra_args=["--stay-awake"])
-            if started:
-                started_count += 1
-            elif error:
-                logger.warning("Ошибка запуска отдельного окна scrcpy для %s: %s", s, error)
-        self._set_feedback(f"Запущено {started_count} из {len(serials)} окон scrcpy.", duration=4.0)
+        if getattr(self, "launch_queue", None) is None:
+            messagebox.showwarning(
+                "Очередь запуска недоступна",
+                "Не удалось поставить окна scrcpy в очередь. Перезапустите DroidHub.",
+                parent=self.root,
+            )
+            return
+
+        device_names = getattr(self, "_device_names", {})
+        titles = {serial: device_names.get(serial) or serial for serial in serials}
+        self._launch_scrcpy(serials, titles=titles, extra_args=["--stay-awake"])
 
     def _open_script_by_id(self, script_id: str) -> None:
         """Переход на нужный сценарий по его идентификатору из каталога."""
@@ -1701,9 +1706,8 @@ class DesktopApp:
             self.tree.item(item_id, text="[✓]")
 
     def _is_video_active_for_serial(self, serial: str) -> bool:
-        if self._preview_worker is not None:
-            return self._preview_worker.has_video_for({serial})
-        return False
+        worker = self._preview_worker
+        return worker is not None and worker.has_video_for({serial})
 
     def _get_device_title(self, serial: str) -> str | None:
         local_name = self._local_device_names.get(serial)
@@ -1831,7 +1835,13 @@ class DesktopApp:
 
         self._launch_scrcpy(serials_to_start)
 
-    def _launch_scrcpy(self, serials: list[str]) -> None:
+    def _launch_scrcpy(
+        self,
+        serials: list[str],
+        *,
+        titles: dict[str, str] | None = None,
+        extra_args: list[str] | None = None,
+    ) -> None:
         """Добавляет выбранные устройства в неблокирующую фоновую очередь запуска."""
         if not serials:
             return
@@ -1857,11 +1867,15 @@ class DesktopApp:
             )
             return
 
-        titles = {s: self._get_device_title(s) for s in eligible if self._get_device_title(s)}
+        if titles is None:
+            titles = {s: title for s in eligible if (title := self._get_device_title(s))}
 
         enqueued: list[str] = []
         if hasattr(self, "launch_queue") and self.launch_queue is not None:
-            enqueued = self.launch_queue.enqueue(eligible, titles=titles)
+            if extra_args:
+                enqueued = self.launch_queue.enqueue(eligible, titles=titles, extra_args=extra_args)
+            else:
+                enqueued = self.launch_queue.enqueue(eligible, titles=titles)
             self._pending_scrcpy = self.launch_queue.get_queued_serials()
         else:
             self._start_scrcpy_windows(eligible)

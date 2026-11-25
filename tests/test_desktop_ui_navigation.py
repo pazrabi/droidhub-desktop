@@ -20,6 +20,7 @@ from __future__ import annotations
 import gc
 from pathlib import Path
 import tempfile
+import threading
 import tkinter as tk
 from tkinter import ttk
 from types import SimpleNamespace
@@ -32,6 +33,7 @@ from desktop.hub_client import HubClientError, HubDevice
 from desktop.park_view import GroupManagerDialog
 from desktop.readiness_scenario import READINESS, USB_DIAGNOSTICS
 from desktop.script_catalog_view import ScriptCatalogView
+from desktop.scrcpy_launch_queue import ScrcpyLaunchQueue
 from desktop.ui import DesktopApp, DEFAULT_HUB_URL
 
 
@@ -159,14 +161,17 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
             mock_set.assert_not_called()
             self.assertIn("Выбрано 5 устройств", self.app.status_msg_label.cget("text"))
 
-        # Вариант 2: Пользователь выбирает «В отдельных окнах» (choice=True)
-        scrcpy_mgr = MagicMock()
-        scrcpy_mgr.is_available = True
-        scrcpy_mgr.start.return_value = (True, None)
-        with patch.object(self.app.controller, "scrcpy_manager", scrcpy_mgr):
+        # Подтверждение передаёт все выбранные цели очереди, сохраняя имена окон.
+        titles = {serial: f"Телефон {i}" for i, serial in enumerate(serials, start=1)}
+        with (
+            patch.object(self.app, "_device_names", titles, create=True),
+            patch.object(self.app.launch_queue, "enqueue", return_value=serials) as enqueue,
+            patch.object(self.app.controller.scrcpy_manager, "start") as start,
+        ):
             self.app._open_preview_devices(serials, ask_choice_fn=lambda n: True)
-            self.assertEqual(scrcpy_mgr.start.call_count, 5)
-            self.assertIn("Запущено 5 из 5", self.app.status_msg_label.cget("text"))
+            enqueue.assert_called_once_with(serials, titles=titles, extra_args=["--stay-awake"])
+            start.assert_not_called()
+        self.assertIn("В очереди на запуск окон scrcpy: 5", self.app.status_msg_label.cget("text"))
 
     def test_tab_switch_preserves_slots_mode_and_park_selection(self) -> None:
         """Переключение между вкладками сохраняет слоты, активный телефон, режим и выборку в Парке."""
@@ -375,6 +380,71 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
         self.root.update_idletasks()
         self.assertEqual(self.app.preview_grid._open_btn.winfo_manager(), "pack")
         self.assertEqual(self.app.preview_grid._btn_manage_groups.winfo_manager(), "pack")
+
+
+class TestParkSeparateWindowDispatch(unittest.TestCase):
+    def test_twenty_windows_start_in_fifo_outside_the_caller_thread(self):
+        serials = [f"PHONE_{n:02d}" for n in range(20)]
+        devices = {serial: make_device(serial) for serial in serials}
+        first_started = threading.Event()
+        allow_start = threading.Event()
+        completed = threading.Event()
+        calls = []
+
+        def start(serial, *, title, extra_args):
+            if serial == serials[0]:
+                first_started.set()
+                if not allow_start.wait(timeout=5):
+                    return False, "Запуск не был разблокирован тестом."
+            calls.append((serial, title, extra_args, threading.get_ident()))
+            return True, None
+
+        def on_change(serial, state, error):
+            if serial == serials[-1] and state == "success":
+                completed.set()
+
+        manager = MagicMock()
+        manager.is_running.return_value = False
+        manager.start.side_effect = start
+        queue = ScrcpyLaunchQueue(manager, get_device_fn=devices.get, on_status_change=on_change)
+        app = SimpleNamespace(
+            controller=SimpleNamespace(
+                scrcpy_manager=manager, scrcpy_info=SimpleNamespace(found=True), get_device=devices.get,
+            ),
+            launch_queue=queue,
+            _device_names={serial: f"Парк {serial}" for serial in serials},
+            _sync_preview_scrcpy_windows=MagicMock(),
+            _set_feedback=MagicMock(),
+            trigger_refresh=MagicMock(),
+        )
+        app._launch_scrcpy = DesktopApp._launch_scrcpy.__get__(app)
+        app._open_devices_in_separate_windows = DesktopApp._open_devices_in_separate_windows.__get__(app)
+        try:
+            DesktopApp._open_preview_devices(app, serials, ask_choice_fn=lambda count: count == 20)
+            self.assertTrue(first_started.wait(timeout=5))
+            self.assertEqual(calls, [])
+            self.assertEqual(app._pending_scrcpy, serials)
+            allow_start.set()
+            self.assertTrue(completed.wait(timeout=5))
+            self.assertEqual([serial for serial, _, _, _ in calls], serials)
+            self.assertTrue(all(title == app._device_names[serial] for serial, title, _, _ in calls))
+            self.assertTrue(all(args == ["--stay-awake"] for _, _, args, _ in calls))
+            self.assertTrue(all(tid != threading.get_ident() for _, _, _, tid in calls))
+        finally:
+            allow_start.set()
+            queue.stop()
+
+    def test_missing_queue_shows_warning_without_starting_scrcpy(self):
+        manager = MagicMock()
+        app = SimpleNamespace(
+            controller=SimpleNamespace(scrcpy_manager=manager, scrcpy_info=SimpleNamespace(found=True)),
+            launch_queue=None,
+            root=None,
+        )
+        with patch("desktop.ui.messagebox.showwarning") as warn:
+            DesktopApp._open_devices_in_separate_windows(app, ["PHONE_A"])
+        warn.assert_called_once()
+        manager.start.assert_not_called()
 
 
 if __name__ == "__main__":

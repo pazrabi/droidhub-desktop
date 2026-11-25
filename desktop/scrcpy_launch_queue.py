@@ -35,6 +35,7 @@ class LaunchItem:
     error: str | None = None
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
+    extra_args: tuple[str, ...] = ()
 
 
 class ScrcpyLaunchQueue:
@@ -72,16 +73,21 @@ class ScrcpyLaunchQueue:
         self,
         serials: Sequence[str] | str,
         titles: dict[str, str] | None = None,
+        *,
+        extra_args: Sequence[str] = (),
     ) -> list[str]:
         """Добавляет устройства в очередь запуска (FIFO).
 
         Исключает сетевые устройства, дедуплицирует уже находящиеся в очереди или активные.
         Возвращает список фактически принятых в очередь серийных номеров.
+
+        Дополнительные аргументы сохраняются для каждой цели, включая повторный запуск.
         """
         if isinstance(serials, str):
             serials = [serials]
 
         accepted: list[str] = []
+        options = tuple(extra_args)
         with self._cv:
             if not self._running:
                 return []
@@ -117,7 +123,7 @@ class ScrcpyLaunchQueue:
                 elif self.get_title_fn:
                     title = self.get_title_fn(serial)
 
-                item = LaunchItem(serial=serial, title=title, state="queued")
+                item = LaunchItem(serial=serial, title=title, extra_args=options)
                 self._items[serial] = item
                 self._queue.append(serial)
                 accepted.append(serial)
@@ -204,10 +210,12 @@ class ScrcpyLaunchQueue:
                     s for s in serials
                     if s in self._items and self._items[s].state == "failed"
                 ]
-            for s in to_retry:
-                self._items.pop(s, None)
-
-        return self.enqueue(to_retry)
+            items = [self._items.pop(s) for s in dict.fromkeys(to_retry)]
+            accepted: list[str] = []
+            for item in items:
+                titles = {item.serial: item.title} if item.extra_args and item.title else None
+                accepted.extend(self.enqueue(item.serial, titles=titles, extra_args=item.extra_args))
+            return accepted
 
     def clear_feedback(self, serial: str | None = None) -> None:
         """Очищает статус для указанного устройства или всех завершенных."""
@@ -293,6 +301,7 @@ class ScrcpyLaunchQueue:
                 item.state = "launching"
                 item.updated_at = time.time()
                 title = item.title
+                options = item.extra_args
 
             try:
                 # 1. Ревалидация устройства
@@ -361,7 +370,10 @@ class ScrcpyLaunchQueue:
                     continue
 
                 # 4. Запуск через ScrcpyManager
-                ok, err = self.manager.start(serial, title=title)
+                if options:
+                    ok, err = self.manager.start(serial, title=title, extra_args=list(options))
+                else:
+                    ok, err = self.manager.start(serial, title=title)
 
                 with self._lock:
                     is_cancelled = not self._running or (
