@@ -33,26 +33,30 @@
 
 ## Требования
 
-- **Python 3.11+** (включая `tkinter`).
-- Внешне установленные утилиты **ADB** (`platform-tools`) и **scrcpy** (программа не выполняет скрытых скачиваний и автоустановок из интернета).
-- **Pillow** нужен для миниатюр. Для видео добавьте **PyAV** в то же окружение Python и используйте официальный пакет **scrcpy 5.0.1** с файлом `scrcpy-server` или `scrcpy-server.jar` рядом с исполняемым файлом. [Протокол scrcpy 5.0.1](https://github.com/Genymobile/scrcpy/blob/v5.0.1/doc/develop.md) · [Установка PyAV](https://pyav.basswood.io/docs/stable/overview/installation.html)
+- Для запуска из исходников и сборки используйте **CPython 3.12.10** с Tk. Проверенная версия Tcl/Tk на macOS — **8.6.16**.
+- Для экранов нужны **ADB** и **scrcpy 5.0.1** с файлом `scrcpy-server` или `scrcpy-server.jar` рядом с исполняемым файлом. В проверенном архиве macOS поставляется ADB **37.0.1-15733141**. Приложение ищет установленные инструменты локально. [Релиз scrcpy 5.0.1](https://github.com/Genymobile/scrcpy/releases/tag/v5.0.1)
+
+Из корня репозитория в активном виртуальном окружении выполните:
 
 ```bash
-python -m pip install Pillow 'av>=16,<20'
+python -m pip install -r desktop/requirements.txt
 ```
 
 ### Сборка приложения для Apple Silicon
 
-Откройте готовый `DroidHub.app` двойным кликом в Finder. В сборку входят ADB, scrcpy и зависимости Python. Для самостоятельной сборки используйте Python 3.11+ с Tk под arm64 и распакуйте официальный архив `scrcpy-macos-aarch64-v5.0.1.tar.gz`. [Релиз scrcpy 5.0.1](https://github.com/Genymobile/scrcpy/releases/tag/v5.0.1)
+Откройте готовый `DroidHub.app` двойным кликом в Finder. В сборку входят ADB, scrcpy и зависимости Python. Для сборки используйте Python с Tk под arm64 и распакуйте официальный архив `scrcpy-macos-aarch64-v5.0.1.tar.gz`. [Релиз scrcpy 5.0.1](https://github.com/Genymobile/scrcpy/releases/tag/v5.0.1)
 
 ```bash
-python -m pip install Pillow 'av>=16,<20' 'pyinstaller>=6.16,<7' certifi
+python -m pip install -r desktop/requirements-build.txt
 python -m desktop.package_macos \
   --scrcpy-dir /path/to/scrcpy-macos-aarch64-v5.0.1 \
   --dist-dir /tmp/droidhub-dist \
   --work-dir /tmp/droidhub-build
 open /tmp/droidhub-dist/DroidHub.app
 ```
+
+SHA-256 архива macOS — `33611e51977a8289e2e124b220f727895181ef2eb9060e0987a4dc2db9cf0d6b`.
+Для отчёта о сборке сохраните коммит (`git rev-parse HEAD`), версии инструментов и вывод проверки подписи (`codesign -dvv /tmp/droidhub-dist/DroidHub.app`).
 
 ### Сборка и запуск на Windows x64
 
@@ -61,7 +65,7 @@ open /tmp/droidhub-dist/DroidHub.app
 Для самостоятельной сборки используйте 64-битный Python с Tk и распакуйте `scrcpy-win64-v5.0.1.zip`. [Официальный архив и SHA-256](https://github.com/Genymobile/scrcpy/blob/v5.0.1/doc/windows.md)
 
 ```powershell
-python -m pip install Pillow 'av>=16,<20' 'pyinstaller>=6.16,<7' certifi
+python -m pip install -r desktop/requirements-build.txt
 python -m desktop.package_windows --scrcpy-dir C:\tools\scrcpy-win64-v5.0.1 --dist-dir .\dist --work-dir .\build
 .\dist\DroidHub\DroidHub.exe
 ```

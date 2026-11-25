@@ -2,11 +2,14 @@ name: DroidHub Desktop Windows
 
 on:
   push:
-    branches: [codex/desktop-windows]
+    branches: [codex/desktop-windows, codex/desktop-operator-v1]
+  pull_request:
     paths:
       - 'desktop/**'
+      - 'hub/**'
       - 'tests/test_desktop_adb.py'
       - 'tests/test_desktop_windows_adb.py'
+      - 'tests/test_desktop_readiness_usb_probe.py'
       - '.github/workflows/desktop-windows.yml'
   workflow_dispatch:
 
@@ -23,12 +26,12 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v6
         with:
-          python-version: '3.12'
+          python-version: '3.12.10'
           architecture: x64
       - name: Install build dependencies
-        run: python -m pip install Pillow "av>=16,<20" "pyinstaller>=6.16,<7" certifi pytest
+        run: python -m pip install -r desktop/requirements-build.txt pytest==9.2.0
       - name: Test USB transport classification
-        run: python -m pytest -q tests/test_desktop_adb.py tests/test_desktop_windows_adb.py
+        run: python -m pytest -q tests/test_desktop_adb.py tests/test_desktop_windows_adb.py tests/test_desktop_readiness_usb_probe.py
       - name: Build portable application
         shell: pwsh
         run: |

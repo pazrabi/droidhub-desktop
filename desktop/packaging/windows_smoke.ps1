@@ -31,7 +31,7 @@ try {
         $process.Refresh()
     } until ($process.HasExited -or $process.MainWindowHandle -ne 0 -or $timer.Elapsed.TotalSeconds -ge 25)
     if ($process.HasExited) { throw "DroidHub exited early with $($process.ExitCode)" }
-    if ($process.MainWindowTitle -notlike 'DroidHub*USB*') { throw "DroidHub main window did not appear" }
+    if ($process.MainWindowTitle -notlike 'DroidHub') { throw "DroidHub main window did not appear" }
     if (-not $process.CloseMainWindow() -or -not $process.WaitForExit(15000)) {
         throw "DroidHub did not close cleanly"
     }

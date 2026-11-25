@@ -1,0 +1,11 @@
+-r requirements.txt
+
+# PyInstaller и его зависимости на macOS и Windows.
+altgraph==0.17.5
+macholib==1.16.4; sys_platform == 'darwin'
+packaging==26.4
+pefile==2024.8.26; sys_platform == 'win32'
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.10
+pywin32-ctypes==0.2.3; sys_platform == 'win32'
+setuptools==84.2.1
