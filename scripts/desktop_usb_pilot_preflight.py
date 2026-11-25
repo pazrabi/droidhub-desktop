@@ -8,7 +8,7 @@ Verifies:
   Contents/Frameworks/tools/adb (regular executable files; symlinks must resolve inside bundle).
 - Desktop PID: ps -p PID -o pid=,comm= matches exact DroidHub binary; error/unreadable -> incomplete.
 - Workspace: exists, is a directory, writable; free space reported without invented threshold.
-- ADB: bundled adb devices -l with short timeout, no shell. Matches 2 target serials,
+- ADB: bundled adb devices -l with short timeout, no shell. Matches all target serials,
   requires state=device, usb: token, positive transport_id. Discards network, emulator, duplicates.
   Crash, failure, timeout, or daemon start/restart -> incomplete.
 - Privacy: report contains ONLY counters and statuses, NO serials, NO PII paths, NO raw output.
@@ -290,12 +290,7 @@ def parse_adb_devices_output(stdout: str, target_serials: Sequence[str]) -> AdbC
     }
     targets_matched = len(matched_targets)
 
-    # Both targets must be unique and matched
-    status = (
-        "ok"
-        if (len(set(target_serials)) == 2 and targets_matched == 2)
-        else "fail"
-    )
+    status = "ok" if targets_matched == len(target_serials) > 0 else "fail"
 
     return AdbCheckResult(
         status=status,
@@ -494,7 +489,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         required=True,
         help=(
-            "Target device serial (must be specified twice for two distinct targets). "
+            "Exact USB device serial (repeat for each distinct target). "
             "Notice: 'adb devices' may start a local ADB server daemon."
         ),
     )
@@ -513,10 +508,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.desktop_pid <= 0:
         parser.error("--desktop-pid must be a positive integer (> 0)")
 
-    if not args.device or len(args.device) != 2:
-        parser.error("--device must be specified exactly twice for two distinct targets")
-
-    if args.device[0] == args.device[1]:
+    if any(not serial or serial != serial.strip() for serial in args.device):
+        parser.error("--device targets must be non-empty serials without surrounding spaces")
+    if len(set(args.device)) != len(args.device):
         parser.error("--device targets must be distinct (got duplicate serials)")
 
     report = run_preflight(

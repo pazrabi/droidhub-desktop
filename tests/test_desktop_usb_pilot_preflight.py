@@ -635,19 +635,8 @@ class TestCliAndHelp(unittest.TestCase):
                 ])
             self.assertEqual(cm.exception.code, 2)
 
-    def test_cli_requires_exactly_two_distinct_devices(self) -> None:
+    def test_cli_requires_distinct_devices(self) -> None:
         with patch("sys.stderr", new_callable=io.StringIO):
-            # 1 device
-            with self.assertRaises(SystemExit) as cm1:
-                main([
-                    "--app", str(self.app_dir),
-                    "--workspace", str(self.ws_dir),
-                    "--desktop-pid", "123",
-                    "--device", "DEV1",
-                ])
-            self.assertEqual(cm1.exception.code, 2)
-
-            # duplicate devices
             with self.assertRaises(SystemExit) as cm2:
                 main([
                     "--app", str(self.app_dir),
@@ -657,6 +646,17 @@ class TestCliAndHelp(unittest.TestCase):
                     "--device", "DEV1",
                 ])
             self.assertEqual(cm2.exception.code, 2)
+
+    def test_one_two_or_twenty_targets_are_matched_individually(self) -> None:
+        for count in (1, 2, 20):
+            with self.subTest(count=count):
+                devices = [f"PHONE-{index}" for index in range(1, count + 1)]
+                rows = [f"{serial} device usb:1-{index} transport_id:{index}"
+                        for index, serial in enumerate(devices, start=1)]
+                complete = parse_adb_devices_output("\n".join(rows), devices)
+                self.assertEqual((complete.status, complete.targets_matched), ("ok", count))
+                incomplete = parse_adb_devices_output("\n".join(rows[:-1]), devices)
+                self.assertEqual((incomplete.status, incomplete.targets_matched), ("fail", count - 1))
 
     def test_main_success_flow(self) -> None:
         pid = 12345

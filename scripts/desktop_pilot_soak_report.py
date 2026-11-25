@@ -137,6 +137,7 @@ class ThresholdsSummary:
 @dataclass
 class SoakReport:
     status: str  # "pass", "fail", "incomplete"
+    synthetic: bool = False
     input_completeness: InputCompleteness = field(default_factory=InputCompleteness)
     duration: DurationMetrics = field(default_factory=DurationMetrics)
     runs: RunMetrics = field(default_factory=RunMetrics)
@@ -158,6 +159,8 @@ class SoakReport:
 
     def to_text(self) -> str:
         status_label = self.status.upper()
+        if self.synthetic:
+            status_label += " (имитация)"
         lines: list[str] = [
             "=" * 80,
             "ОТЧЁТ О ДЛИТЕЛЬНОМ ПИЛОТНОМ ПРОГОНЕ (SOAK TEST REPORT)",
@@ -262,6 +265,7 @@ def parse_soak_records(
         raise SchemaError("Время прогрева (warmup_sec) должно быть конечным неотрицательным числом")
 
     records_count = 0
+    synthetic = False
     has_start = False
     start_elapsed_sec: float | None = None
     has_shutdown = False
@@ -297,6 +301,11 @@ def parse_soak_records(
             raise SchemaError(
                 f"Строка {line_idx}: Запись должна быть JSON-объектом, получено {type(record).__name__}"
             )
+
+        marker = record.get("synthetic", False)
+        if type(marker) is not bool:
+            raise SchemaError(f"Строка {line_idx}: поле synthetic должно быть логическим")
+        synthetic = synthetic or marker
 
         # Валидация elapsed_sec
         if "elapsed_sec" not in record:
@@ -598,6 +607,7 @@ def parse_soak_records(
 
     return SoakReport(
         status=status,
+        synthetic=synthetic,
         input_completeness=input_completeness,
         duration=duration_metrics,
         runs=run_metrics,
@@ -655,7 +665,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--strict",
         action="store_true",
-        help="Возвращать ненулевой код возврата при статусе fail или incomplete",
+        help="Приёмка физического прогона. Возвращать ненулевой код при имитации, fail или incomplete",
     )
 
     args = parser.parse_args(argv)
@@ -696,7 +706,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         print(report.to_text())
 
-    if args.strict and report.status != "pass":
+    if args.strict and (report.synthetic or report.status != "pass"):
         return 1
 
     return 0
