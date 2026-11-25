@@ -12,6 +12,8 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Any, Callable, Iterator, Sequence
 
+from desktop import theme
+
 AUTOPILOT_ID = "autopilot"
 PHONE_DIAGNOSTICS_ID = "phone_diagnostics"
 
@@ -37,12 +39,12 @@ DEFAULT_CARDS: tuple[ScriptCard, ...] = (
     ScriptCard(
         id=AUTOPILOT_ID,
         title="Накрутка",
-        description="Вкладка открывает имеющийся Автопилот",
+        description="Открыть настройки Автопилота и выбрать телефоны.",
     ),
     ScriptCard(
         id=PHONE_DIAGNOSTICS_ID,
         title="Диагностика телефона",
-        description="Имеющиеся проверки готовности и USB",
+        description="USB, Android, экран, батарея, память и сеть. Результат по каждой проверке.",
     ),
 )
 
@@ -246,15 +248,8 @@ class ScriptCatalogView(ttk.Frame):
         )
         title_lbl.pack(anchor=tk.W)
 
-        desc_lbl = ttk.Label(
-            header_frame,
-            text="Выберите сценарий для перехода к соответствующей панели управления:",
-            font=("Helvetica", 9),
-        )
-        desc_lbl.pack(anchor=tk.W, pady=(2, 0))
-
         # Холст с вертикальной прокруткой для гарантированной адаптации на 940x540
-        self._canvas = tk.Canvas(self, borderwidth=0, highlightthickness=0)
+        self._canvas = tk.Canvas(self, background=theme.BACKGROUND, borderwidth=0, highlightthickness=0)
         self._scrollbar = ttk.Scrollbar(self, orient=tk.VERTICAL, command=self._canvas.yview)
         self._canvas.configure(yscrollcommand=self._scrollbar.set)
 
@@ -295,14 +290,6 @@ class ScriptCatalogView(ttk.Frame):
             card_frame.grid(row=row, column=col, padx=8, pady=8, sticky="nsew")
             self._card_frames[card.id] = card_frame
 
-            id_lbl = ttk.Label(
-                card_frame,
-                text=f"ID: {card.id}",
-                font=("Helvetica", 8),
-                foreground="#555555",
-            )
-            id_lbl.pack(anchor=tk.W, pady=(0, 4))
-
             desc_lbl = ttk.Label(
                 card_frame,
                 text=card.description,
@@ -323,7 +310,7 @@ class ScriptCatalogView(ttk.Frame):
             btn.pack(side=tk.RIGHT)
             self._card_buttons[card.id] = btn
 
-            labels = [id_lbl, desc_lbl]
+            labels = [desc_lbl]
             self._bind_card_navigation(card.id, idx, card_frame, btn, labels)
 
     def _bind_card_navigation(

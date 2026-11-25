@@ -7,7 +7,8 @@ from typing import Any, Callable, Optional
 
 READINESS = "readiness"
 USB_DIAGNOSTICS = "usb_diagnostics"
-USB_SCENARIOS = (READINESS, USB_DIAGNOSTICS)
+PHONE_DIAGNOSTICS = "phone_diagnostics"
+USB_SCENARIOS = (READINESS, USB_DIAGNOSTICS, PHONE_DIAGNOSTICS)
 
 # Stable error codes
 USB_DISCONNECTED: str = "USB_DISCONNECTED"
@@ -237,6 +238,7 @@ __all__ = [
     "run_usb_diagnostics",
     "READINESS",
     "USB_DIAGNOSTICS",
+    "PHONE_DIAGNOSTICS",
     "USB_SCENARIOS",
     "USB_DISCONNECTED",
     "ADB_UNAUTHORIZED",

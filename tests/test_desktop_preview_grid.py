@@ -11,6 +11,7 @@ import zlib
 
 import pytest
 
+from desktop import theme
 from desktop.adb_client import DeviceInfo
 from desktop.preview_grid import (
     CARD_SLOT_WIDTH,
@@ -1117,3 +1118,127 @@ def test_preview_targets_scrolling_and_21_plus_devices(tk_root):
     # DEV_23 (в самом низу) тоже попадает в цели
     scrolled_serials = {d.serial for d in scrolled_targets}
     assert "DEV_23" in scrolled_serials
+
+
+def test_macos_coalesced_pixel_scroll_and_destroy_cancels_timer(tk_root, monkeypatch):
+    """На macOS мелкие события колеса объединяются в пиксельную прокрутку и отменяются при destroy."""
+    monkeypatch.setattr("desktop.preview_grid.sys.platform", "darwin")
+    grid = PreviewGrid(tk_root, open_devices=lambda _: None)
+    grid.set_devices([make_device(f"DEV_{i}") for i in range(6)])
+
+    assert int(grid._canvas.cget("yscrollincrement")) == 1
+
+    scroll_calls = []
+    monkeypatch.setattr(grid._canvas, "yview_scroll", lambda amount, what: scroll_calls.append((amount, what)))
+
+    class FakeWheelEvent:
+        def __init__(self, delta: int, widget=None):
+            self.delta = delta
+            self.num = None
+            self.widget = widget or grid._canvas
+
+    # Несколько мелких trackpad-событий объединяются в один вызов yview_scroll
+    grid._on_mousewheel(FakeWheelEvent(1))
+    grid._on_mousewheel(FakeWheelEvent(2))
+    grid._on_mousewheel(FakeWheelEvent(1))
+    assert scroll_calls == []
+    assert grid._scroll_after_id is not None
+
+    import _tkinter
+
+    tk_root.tk.call("after", 20)
+    tk_root.tk.dooneevent(_tkinter.TIMER_EVENTS | _tkinter.DONT_WAIT)
+    assert scroll_calls == [(-4, "units")]
+    assert grid._scroll_after_id is None
+
+    # destroy отменяет отложенный таймер прокрутки
+    scroll_calls.clear()
+    grid._on_mousewheel(FakeWheelEvent(-3))
+    pending = grid._scroll_after_id
+    assert pending is not None
+    grid.destroy()
+    assert pending not in tk_root.tk.call("after", "info")
+    assert scroll_calls == []
+
+
+def test_windows_linux_scroll_preserved(tk_root, monkeypatch):
+    """Колесо Windows/Linux по-прежнему прокручивает фиксированными шагами."""
+    monkeypatch.setattr("desktop.preview_grid.sys.platform", "linux")
+    grid = PreviewGrid(tk_root, open_devices=lambda _: None)
+    grid.set_devices([make_device("DEV_1")])
+
+    scroll_calls = []
+    monkeypatch.setattr(grid._canvas, "yview_scroll", lambda amount, what: scroll_calls.append((amount, what)))
+
+    class FakeEvent:
+        def __init__(self, *, num=None, delta=0, widget=None):
+            self.num = num
+            self.delta = delta
+            self.widget = widget or grid._canvas
+
+    grid._on_mousewheel(FakeEvent(num=4))
+    grid._on_mousewheel(FakeEvent(num=5))
+    grid._on_mousewheel(FakeEvent(delta=240))
+    grid._on_mousewheel(FakeEvent(delta=-120))
+    assert scroll_calls == [(-1, "units"), (1, "units"), (-2, "units"), (1, "units")]
+
+
+def test_stable_layout_and_listbox_skip_redundant_rebuilds(tk_root, monkeypatch):
+    """Повторный set_devices с тем же составом не перестраивает сетку карточек и список."""
+    grid = PreviewGrid(tk_root, open_devices=lambda _: None)
+    devs = [make_device("DEV_1"), make_device("DEV_2")]
+    grid.set_devices(devs)
+
+    card_grid_calls = []
+    listbox_delete_calls = []
+    monkeypatch.setattr(grid._cards["DEV_1"], "grid", lambda **kw: card_grid_calls.append(kw))
+    orig_delete = grid._listbox.delete
+    monkeypatch.setattr(grid._listbox, "delete", lambda *a: (listbox_delete_calls.append(a), orig_delete(*a)))
+
+    grid.set_devices(devs)
+    assert card_grid_calls == []
+    assert listbox_delete_calls == []
+
+
+def test_row_and_card_colors_only_checked_green_and_unavailable_muted(tk_root):
+    """Зеленый только у отмеченных, фокус списка нейтрально-синий, неготовые приглушены и подписаны."""
+    grid = PreviewGrid(tk_root, open_devices=lambda _: None)
+    ready = make_device("READY_1", is_ready=True, model="Pixel 8")
+    unauth = make_device("UNAUTH_1", is_ready=False, state="unauthorized", model="Pixel 7")
+    offline = make_device("OFF_1", is_ready=False, state="offline", model="Galaxy S23")
+    grid.set_devices([ready, unauth, offline])
+
+    # Фокус/текущая строка списка не использует зеленый цвет выделения
+    assert grid._listbox.cget("selectbackground") != theme.SELECTED
+    assert grid._listbox.cget("selectforeground") != theme.ACCENT
+
+    # Неотмеченный готовый элемент нейтральный (без зеленого и без янтарного)
+    assert grid._listbox.itemcget(0, "foreground") == theme.TEXT
+    assert grid._listbox.itemcget(0, "background") == theme.RECESS
+
+    # Недоступные элементы приглушены (не янтарные) и явно подписаны
+    assert grid._listbox.itemcget(1, "foreground") == theme.MUTED
+    assert "Нет допуска" in grid._listbox.get(1)
+    assert grid._listbox.itemcget(2, "foreground") == theme.MUTED
+    assert "Нет связи" in grid._listbox.get(2)
+
+    # Мини-карточки: неотмеченная готовая нейтральна, недоступная приглушена
+    ready_card = grid._cards["READY_1"]
+    unauth_card = grid._cards["UNAUTH_1"]
+    assert ready_card.cget("bg") == theme.SURFACE
+    assert ready_card._header.status_label.cget("fg") == theme.TEXT
+    assert unauth_card._header.status_label.cget("fg") == theme.MUTED
+    assert unauth_card._model_label.cget("fg") == theme.MUTED
+
+    # Hover по неотмеченной карточке не делает её зеленой/выбранной
+    ready_card._on_mouse_enter(None)
+    assert ready_card.cget("bg") == theme.SURFACE
+    assert ready_card.cget("highlightbackground") != theme.ACCENT
+
+    # Отмечаем готовое устройство — зеленый появляется только у него
+    grid._toggle_selection("READY_1")
+    assert grid._listbox.itemcget(0, "foreground") == theme.ACCENT
+    assert grid._listbox.itemcget(0, "background") == theme.SELECTED
+    assert grid._listbox.itemcget(0, "selectbackground") == theme.SELECTED
+    assert ready_card.cget("bg") == theme.SELECTED
+    assert ready_card.cget("highlightbackground") == theme.ACCENT

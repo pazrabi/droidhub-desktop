@@ -16,17 +16,23 @@ from tkinter import ttk
 from typing import Any, Callable, Mapping, Sequence
 
 from desktop import theme
-from desktop.readiness_scenario import READINESS, USB_DIAGNOSTICS
+from desktop.readiness_scenario import PHONE_DIAGNOSTICS, READINESS, USB_DIAGNOSTICS
 
-SCENARIO_LABELS = {READINESS: "Проверка готовности", USB_DIAGNOSTICS: "Диагностика USB"}
+SCENARIO_LABELS = {PHONE_DIAGNOSTICS: "Диагностика телефона", READINESS: "Проверка готовности",
+                   USB_DIAGNOSTICS: "Диагностика USB"}
 
 # Человекочитаемые названия шагов сценария готовности
 STEP_LABELS: dict[str, str] = {
     "transport": "Транспорт USB",
     "android_version": "Версия Android",
-    "battery": "Чтение заряда",
+    "battery": "Батарея",
     "check_threshold": "Проверка порога заряда",
     "frame": "Проверка кадра",
+    "boot": "Загрузка Android",
+    "storage": "Хранилище",
+    "memory": "Оперативная память",
+    "network": "Сетевое состояние",
+    "hardware": "Возможности по данным Android",
 }
 
 # Расшифровка стабильных кодов ошибок
@@ -37,6 +43,9 @@ ERROR_DESCRIPTIONS: dict[str, str] = {
     "PROBE_FAILED": "Ошибка зонда проверки",
     "BATTERY_LOW": "Уровень заряда ниже установленного порога",
     "INVALID_FRAME": "Телефон вернул повреждённый кадр",
+    "BOOT_INCOMPLETE": "Android ещё загружается",
+    "BATTERY_UNHEALTHY": "Android сообщает о проблеме с батареей",
+    "NO_DEFAULT_NETWORK": "На телефоне нет активной сети",
     "RUN_INTERRUPTED": "Предыдущий процесс завершился до окончания проверки",
 }
 
@@ -96,6 +105,7 @@ class ScriptsView(ttk.Frame):
         *,
         on_start: Callable[[list[str], int], None] | None = None,
         on_start_diagnostics: Callable[[list[str], bool], None] | None = None,
+        on_start_phone_diagnostics: Callable[[list[str]], None] | None = None,
         on_choose_targets: Callable[[], None] | None = None,
         on_cancel: Callable[[], None] | None = None,
         on_retry: Callable[[str], None] | None = None,
@@ -104,6 +114,7 @@ class ScriptsView(ttk.Frame):
         super().__init__(parent, **kwargs)
         self.on_start = on_start
         self.on_start_diagnostics = on_start_diagnostics
+        self.on_start_phone_diagnostics = on_start_phone_diagnostics
         self.on_choose_targets = on_choose_targets
         self.on_cancel = on_cancel
         self.on_retry = on_retry
@@ -184,13 +195,18 @@ class ScriptsView(ttk.Frame):
         self._lbl_scenario_description.pack(side=tk.LEFT)
 
         self._scenario_picker = None
-        if self.on_start_diagnostics:
+        if self.on_start_diagnostics or self.on_start_phone_diagnostics:
             scenario_line = ttk.Frame(self._card_readiness)
             scenario_line.pack(fill=tk.X, pady=(0, 8))
             ttk.Label(scenario_line, text="Сценарий").pack(side=tk.LEFT, padx=(0, 8))
+            choices = [READINESS]
+            if self.on_start_phone_diagnostics:
+                choices.insert(0, PHONE_DIAGNOSTICS)
+            if self.on_start_diagnostics:
+                choices.append(USB_DIAGNOSTICS)
             self._scenario_picker = ttk.Combobox(
-                scenario_line, textvariable=self._scenario_var, values=tuple(SCENARIO_LABELS.values()),
-                state="readonly", width=24,
+                scenario_line, textvariable=self._scenario_var,
+                values=tuple(SCENARIO_LABELS[key] for key in choices), state="readonly", width=24,
             )
             self._scenario_picker.pack(side=tk.LEFT)
             self._scenario_picker.bind("<<ComboboxSelected>>", self._on_scenario_changed)
@@ -411,8 +427,10 @@ class ScriptsView(ttk.Frame):
         self._update_start_button_state()
 
     def select_scenario(self, scenario: str) -> None:
-        self._scenario_var.set(SCENARIO_LABELS[scenario])
-        self._on_scenario_changed()
+        label = SCENARIO_LABELS[scenario]
+        if self._scenario_var.get() != label:
+            self._scenario_var.set(label)
+            self._on_scenario_changed()
 
     def _on_scenario_changed(self, _event: tk.Event | None = None) -> None:
         self._update_scenario_options()
@@ -424,8 +442,15 @@ class ScriptsView(ttk.Frame):
     def _is_usb_diagnostics(self) -> bool:
         return self.on_start_diagnostics is not None and self._scenario_var.get() == SCENARIO_LABELS[USB_DIAGNOSTICS]
 
+    def _is_phone_diagnostics(self) -> bool:
+        return self.on_start_phone_diagnostics is not None and self._scenario_var.get() == SCENARIO_LABELS[PHONE_DIAGNOSTICS]
+
     def _update_scenario_options(self) -> None:
-        if self._is_usb_diagnostics():
+        if self._is_phone_diagnostics():
+            self._battery_options.pack_forget()
+            self._frame_option.pack_forget()
+            description = "USB, Android, кадр экрана, батарея, память, хранилище и сеть"
+        elif self._is_usb_diagnostics():
             self._battery_options.pack_forget()
             self._frame_option.pack(anchor=tk.W)
             description = "Связь USB, версия Android, заряд и опциональная проверка кадра"
@@ -688,39 +713,58 @@ class ScriptsView(ttk.Frame):
         failed_step = result.get("step")
         safe_retry = result.get("safe_retry") is True
 
-        # Последний успешный шаг
-        if last_ok_step:
-            step_name = STEP_LABELS.get(str(last_ok_step), str(last_ok_step))
-            last_ok_text = f"Последний успешный шаг: {step_name}"
+        if self._current_run and self._current_run.get("scenario") == PHONE_DIAGNOSTICS:
+            labels = {
+                "succeeded": ("Готово", "Status.TLabel"),
+                "failed": ("Сбой", "Danger.TLabel"),
+                "skipped": ("Не проверено", "Warning.TLabel"),
+            }
+            for step in result.get("steps", []):
+                name = STEP_LABELS.get(step.get("id"), step.get("id"))
+                state, style = labels.get(step.get("status"), ("Нет результата", "Status.TLabel"))
+                details = step.get("summary")
+                text = f"{name} · {state}"
+                if details:
+                    text += f" · {details}"
+                elif step.get("code"):
+                    text += f" · {ERROR_DESCRIPTIONS.get(step['code'], step['code'])}"
+                ttk.Label(details_frame, text=text, style=style, wraplength=700, justify=tk.LEFT).pack(anchor=tk.W)
+            ttk.Label(details_frame, text="Камера, микрофон, динамики и сенсор проверяются вручную.",
+                      style="Status.TLabel", wraplength=700).pack(anchor=tk.W, pady=(4, 0))
         else:
-            last_ok_text = "Последний успешный шаг: —"
+            # Последний успешный шаг
+            if last_ok_step:
+                step_name = STEP_LABELS.get(str(last_ok_step), str(last_ok_step))
+                last_ok_text = f"Последний успешный шаг: {step_name}"
+            else:
+                last_ok_text = "Последний успешный шаг: —"
 
-        lbl_last_ok = ttk.Label(
-            details_frame,
-            text=last_ok_text,
-            style="Status.TLabel",
-            font=theme.SMALL_FONT,
-        )
-        lbl_last_ok.pack(anchor=tk.W)
+            lbl_last_ok = ttk.Label(
+                details_frame,
+                text=last_ok_text,
+                style="Status.TLabel",
+                font=theme.SMALL_FONT,
+            )
+            lbl_last_ok.pack(anchor=tk.W)
 
-        version = next(
-            (step.get("version") for step in result.get("steps", []) if step.get("id") == "android_version"),
-            None,
-        )
-        battery = result.get("battery")
-        readings = []
-        if version:
-            readings.append(f"Android {version}")
-        if battery is not None:
-            readings.append(f"Заряд {battery}%")
-        frame = next(
-            (step for step in result.get("steps", []) if step.get("id") == "frame" and step.get("status") == "succeeded"),
-            None,
-        )
-        if frame and "width" in frame and "height" in frame:
-            readings.append(f"Кадр {frame['width']}×{frame['height']}")
-        if readings:
-            ttk.Label(details_frame, text=" · ".join(readings), style="Status.TLabel").pack(anchor=tk.W)
+            version = next(
+                (step.get("version") for step in result.get("steps", []) if step.get("id") == "android_version"),
+                None,
+            )
+            battery = result.get("battery")
+            readings = []
+            if version:
+                readings.append(f"Android {version}")
+            if battery is not None:
+                readings.append(f"Заряд {battery}%")
+            frame = next(
+                (step for step in result.get("steps", []) if step.get("id") == "frame" and step.get("status") == "succeeded"),
+                None,
+            )
+            if frame and "width" in frame and "height" in frame:
+                readings.append(f"Кадр {frame['width']}×{frame['height']}")
+            if readings:
+                ttk.Label(details_frame, text=" · ".join(readings), style="Status.TLabel").pack(anchor=tk.W)
 
         # Причина сбоя
         if status == "failed":
@@ -926,7 +970,9 @@ class ScriptsView(ttk.Frame):
         self._lbl_confirm_warning.configure(text="")
 
         target_ids = [t.device_id for t in self._targets]
-        if self._is_usb_diagnostics():
+        if self._is_phone_diagnostics():
+            self.on_start_phone_diagnostics(target_ids)
+        elif self._is_usb_diagnostics():
             self.on_start_diagnostics(target_ids, self._check_frame_var.get())
         elif self.on_start:
             self.on_start(target_ids, self.get_battery_threshold())

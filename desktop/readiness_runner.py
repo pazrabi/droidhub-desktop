@@ -8,7 +8,7 @@ from functools import partial
 from threading import Event, Lock, Thread
 from typing import Callable
 
-from desktop.readiness_scenario import PROBE_FAILED, READINESS, USB_DIAGNOSTICS
+from desktop.readiness_scenario import PHONE_DIAGNOSTICS, PROBE_FAILED, READINESS, USB_DIAGNOSTICS
 from desktop.run_store import RunStore
 
 
@@ -17,10 +17,12 @@ class ReadinessRunner:
         self, store: RunStore, check_target,
         *, acquire_writer: Callable[[], AbstractContextManager] = nullcontext,
         check_usb_diagnostics: Callable[..., dict] | None = None,
+        check_phone_diagnostics: Callable[..., dict] | None = None,
     ) -> None:
         self._store = store
         self._check_target = check_target
         self._check_usb_diagnostics = check_usb_diagnostics
+        self._check_phone_diagnostics = check_phone_diagnostics
         self._acquire_writer = acquire_writer
         self._lock = Lock()
         self._closed = False
@@ -56,6 +58,13 @@ class ReadinessRunner:
                 raise ValueError("Исполнитель диагностики USB не настроен.")
             check = partial(self._check_usb_diagnostics, check_frame=check_frame)
             params = {"check_frame": check_frame}
+        elif scenario == PHONE_DIAGNOSTICS:
+            if min_battery != 20 or check_frame:
+                raise ValueError("Полная диагностика использует фиксированный набор проверок.")
+            if self._check_phone_diagnostics is None:
+                raise ValueError("Исполнитель диагностики телефона не настроен.")
+            check = self._check_phone_diagnostics
+            params = {}
         else:
             raise ValueError("Неизвестный USB-сценарий.")
         with self._lock, ExitStack() as stack:

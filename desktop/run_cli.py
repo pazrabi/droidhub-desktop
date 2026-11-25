@@ -6,7 +6,7 @@ import argparse
 import json
 import sys
 
-from desktop.readiness_scenario import READINESS, USB_DIAGNOSTICS, USB_SCENARIOS
+from desktop.readiness_scenario import PHONE_DIAGNOSTICS, READINESS, USB_DIAGNOSTICS, USB_SCENARIOS
 
 
 class _Parser(argparse.ArgumentParser):
@@ -65,7 +65,7 @@ def _display_report(report: dict) -> None:
 
 def main(
     argv: list[str] | None = None, *, db_path_fn=None, list_runs_fn=None,
-    get_run_fn=None, run_check_fn=None, run_diagnostics_fn=None,
+    get_run_fn=None, run_check_fn=None, run_diagnostics_fn=None, run_full_diagnostics_fn=None,
 ) -> int:
     args = _parser().parse_args(argv)
     if args.command == "history" and not 1 <= args.limit <= 100:
@@ -82,10 +82,14 @@ def main(
             if not 0 <= min_battery <= 100:
                 return _error("--min-battery must be between 0 and 100", 1)
             params = {"min_battery": min_battery}
-        else:
+        elif args.scenario == USB_DIAGNOSTICS:
             if args.min_battery is not None:
                 return _error("--min-battery applies to readiness only", 1)
             params = {"check_frame": args.check_frame}
+        else:
+            if args.min_battery is not None or args.check_frame:
+                return _error("phone_diagnostics runs a fixed set of checks", 1)
+            params = {}
         if args.command == "check" and sorted(args.confirm) != sorted(args.device):
             return _error("--confirm must contain exactly the target serials", 1)
         if args.command == "plan":
@@ -127,6 +131,11 @@ def main(
                 from desktop.readiness_runtime import run_diagnostics as run_diagnostics_fn
             print(f"Running USB diagnostics on {len(args.device)} device(s)", file=sys.stderr)
             payload = run_diagnostics_fn(path, args.device, **params)
+        elif args.scenario == PHONE_DIAGNOSTICS:
+            if run_full_diagnostics_fn is None:
+                from desktop.readiness_runtime import run_full_diagnostics as run_full_diagnostics_fn
+            print(f"Running full diagnostics on {len(args.device)} device(s)", file=sys.stderr)
+            payload = run_full_diagnostics_fn(path, args.device)
     except KeyboardInterrupt:
         return _error("interrupted", 130)
     except Exception as exc:

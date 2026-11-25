@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 import logging
+import sys
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
 from typing import Any, Callable, Sequence
@@ -108,7 +109,7 @@ class PreviewCard(tk.Frame):
             master,
             bg=theme.SURFACE,
             highlightbackground=theme.BORDER,
-            highlightcolor=theme.ACCENT,
+            highlightcolor="#60A5FA",
             highlightthickness=1,
             bd=0,
             padx=5,
@@ -127,6 +128,8 @@ class PreviewCard(tk.Frame):
         self._hub_status: str | None = None
         self._battery: int | None = None
         self._header_snapshot: tuple[str, str, bool, bool, bool, bool] | None = None
+        self._last_placeholder_text: str | None = None
+        self._labels_muted: bool | None = None
 
         self._create_widgets()
         self._bind_events()
@@ -184,6 +187,8 @@ class PreviewCard(tk.Frame):
         return UNAUTHORIZED_INSTRUCTION
 
     def set_battery(self, battery: int | None) -> None:
+        if battery == self._battery:
+            return
         self._battery = battery
         self._battery_label.configure(text=f"{battery}%" if battery is not None else "")
 
@@ -206,7 +211,7 @@ class PreviewCard(tk.Frame):
             bg=theme.SURFACE,
             text_color=theme.TEXT,
             muted_color=theme.MUTED,
-            usb_color=theme.ACCENT,
+            usb_color=theme.TEXT,
             hub_color="#60A5FA",
             border_color=theme.BORDER,
         )
@@ -263,11 +268,12 @@ class PreviewCard(tk.Frame):
         self._footer = tk.Frame(self, bg=theme.SURFACE)
         self._footer.pack(fill=tk.X, padx=2, pady=(4, 2))
 
+        self._labels_muted = not self._device.is_ready
         self._model_label = tk.Label(
             self._footer,
             text=self._device.model_display,
             font=theme.BOLD_FONT,
-            fg=theme.TEXT,
+            fg=theme.MUTED if self._labels_muted else theme.TEXT,
             bg=theme.SURFACE,
             anchor="w",
         )
@@ -323,11 +329,12 @@ class PreviewCard(tk.Frame):
 
     def set_selected(self, selected: bool) -> None:
         """Переключает визуальное выделение карточки."""
+        if self._is_selected == selected:
+            return
         self._is_selected = selected
         bg = theme.SELECTED if selected else theme.SURFACE
         border = theme.ACCENT if selected else theme.BORDER
-        thickness = 2 if selected else 1
-        self.config(bg=bg, highlightbackground=border, highlightthickness=thickness)
+        self.config(bg=bg, highlightbackground=border, highlightthickness=1)
         self._footer.config(bg=bg)
         self._model_label.config(bg=bg)
         self._serial_label.config(bg=bg)
@@ -336,7 +343,10 @@ class PreviewCard(tk.Frame):
 
     def set_custom_name(self, name: str | None) -> None:
         """Устанавливает или очищает пользовательское имя устройства с сервера."""
-        self._custom_name = name.strip() if name and name.strip() else None
+        normalized = name.strip() if name and name.strip() else None
+        if normalized == self._custom_name:
+            return
+        self._custom_name = normalized
         self._update_name_labels()
 
     def _update_name_labels(self) -> None:
@@ -350,31 +360,34 @@ class PreviewCard(tk.Frame):
 
     def set_preview_source(self, source: str | None) -> None:
         """Устанавливает источник предпросмотра ('video'|'snapshot'|'pending'|None)."""
+        if source == self._preview_source:
+            return
         self._preview_source = source
         self._update_header()
 
     def _preview_status(self) -> tuple[str, str]:
         source = self._preview_source
+        ready_color = theme.ACCENT if self._is_selected else theme.TEXT
         if not self._device.is_ready:
             text = ""
             color = theme.MUTED
         elif source == "video":
             if self._has_active_data:
                 text = "Видео"
-                color = theme.ACCENT
+                color = ready_color
             else:
                 text = "Ожидание"
-                color = theme.WARNING
+                color = theme.MUTED
         elif source == "snapshot":
             if self._has_active_data:
                 text = "Снимок"
-                color = theme.TEXT
+                color = ready_color
             else:
                 text = "Ожидание"
-                color = theme.WARNING
+                color = theme.MUTED
         elif source == "pending":
             text = "Ожидание"
-            color = theme.WARNING
+            color = theme.MUTED
         elif source is None:
             if self._photo_ref is not None:
                 text = "Пауза"
@@ -390,8 +403,15 @@ class PreviewCard(tk.Frame):
 
     def update_device(self, device: DeviceInfo) -> None:
         """Обновляет информацию об устройстве без пересоздания виджета."""
+        prev_model = getattr(self._device, "model_display", None)
+        prev_serial = getattr(self._device, "serial", None)
         self._device = device
-        self._update_name_labels()
+        if getattr(device, "model_display", None) != prev_model or getattr(device, "serial", None) != prev_serial:
+            self._update_name_labels()
+        muted = not device.is_ready
+        if muted != self._labels_muted:
+            self._labels_muted = muted
+            self._model_label.config(fg=theme.MUTED if muted else theme.TEXT)
         self._update_header()
 
         if not device.is_ready or self._photo_ref is None:
@@ -415,20 +435,20 @@ class PreviewCard(tk.Frame):
         if state_raw == "hub_only":
             state, color = {
                 "online": ("Онлайн", "#60A5FA"),
-                "stale": ("Данные устарели", theme.WARNING),
+                "stale": ("Данные устарели", theme.MUTED),
             }.get(self._hub_status, ("Нет связи", theme.MUTED))
         elif state_raw in ("offline", "disconnected"):
-            state, color = "Нет связи", "#EF4444"
+            state, color = "Нет связи", theme.MUTED
         elif device.is_ready:
             preview_status, color = self._preview_status()
             state = preview_status or "Готов"
             if not preview_status:
-                color = theme.ACCENT
+                color = theme.ACCENT if self._is_selected else theme.TEXT
         elif state_raw == "unauthorized":
-            state, color = "Нет допуска", theme.WARNING
+            state, color = "Нет допуска", theme.MUTED
         else:
             state_text = device.state_display or "Не готов"
-            state, color = state_text.split(" (", 1)[0], theme.WARNING
+            state, color = state_text.split(" (", 1)[0], theme.MUTED
 
         online = self._hub_status == "online"
         snapshot = (state, color, self._is_selected, self._has_usb, self._has_hub, online)
@@ -446,9 +466,12 @@ class PreviewCard(tk.Frame):
 
     def set_photo(self, photo: tk.PhotoImage | None) -> None:
         """Устанавливает фото кадра на карточке."""
+        if photo is not None and photo is self._photo_ref:
+            return
         self._photo_ref = photo
         if photo is not None:
             self._has_active_data = True
+            self._last_placeholder_text = None
             self._preview_label.config(image=photo, text="")
         else:
             self.clear_preview()
@@ -456,10 +479,13 @@ class PreviewCard(tk.Frame):
 
     def clear_preview(self) -> None:
         """Очищает кадр предпросмотра."""
+        had_photo = self._photo_ref is not None or self._has_active_data
         self._photo_ref = None
         self._has_active_data = False
         text = self._placeholder_text()
-        self._preview_label.config(image="", text=text)
+        if had_photo or text != self._last_placeholder_text:
+            self._last_placeholder_text = text
+            self._preview_label.config(image="", text=text)
         self._update_header()
 
 
@@ -514,6 +540,12 @@ class PreviewGrid(tk.Frame):
         self.retain_disconnected: bool = False
         self._offline_devices: dict[str, DeviceInfo] = {}
         self._known_devices_store: dict[str, Any] = {}
+        self._pixel_scroll = sys.platform == "darwin"
+        self._scroll_after_id: str | None = None
+        self._pending_scroll_px = 0
+        self._layout_signature: tuple[tuple[str, ...], int, bool] | None = None
+        self._canvas_width: int = 0
+        self._listbox_snapshot: tuple[tuple[str, str, str, str], ...] | None = None
 
         self._create_widgets(group_store)
         self.reload_groups()
@@ -582,12 +614,12 @@ class PreviewGrid(tk.Frame):
             fg=theme.TEXT,
             bd=0,
             relief=tk.FLAT,
-            selectbackground=theme.SELECTED,
-            selectforeground=theme.ACCENT,
-            activestyle="none",
+            selectbackground="#1E293B",
+            selectforeground=theme.TEXT,
+            activestyle="dotbox",
             highlightthickness=1,
             highlightbackground=theme.BORDER,
-            highlightcolor=theme.ACCENT,
+            highlightcolor="#60A5FA",
             font=theme.SMALL_FONT,
             exportselection=False,
             takefocus=True,
@@ -649,7 +681,13 @@ class PreviewGrid(tk.Frame):
 
         self._create_toolbar()
 
-        self._canvas = tk.Canvas(self._right_pane, bg=theme.BACKGROUND, highlightthickness=0, yscrollincrement=24)
+        yscroll_inc = 1 if self._pixel_scroll else 24
+        self._canvas = tk.Canvas(
+            self._right_pane,
+            bg=theme.BACKGROUND,
+            highlightthickness=0,
+            yscrollincrement=yscroll_inc,
+        )
         self._canvas_scroll = ttk.Scrollbar(self._right_pane, orient="vertical", command=self._canvas.yview)
         self._canvas.configure(yscrollcommand=self._canvas_scroll.set)
 
@@ -719,8 +757,19 @@ class PreviewGrid(tk.Frame):
 
         self._cards_container.bind("<Configure>", self._on_cards_configure)
         self._canvas.bind("<Configure>", self._on_canvas_configure)
+        self._canvas.bind("<Unmap>", self._cancel_scroll, add="+")
 
         self._bind_scroll(self._canvas)
+
+    def destroy(self) -> None:
+        self._cancel_scroll()
+        super().destroy()
+
+    def _cancel_scroll(self, _event: tk.Event | None = None) -> None:
+        if self._scroll_after_id is not None:
+            self.after_cancel(self._scroll_after_id)
+            self._scroll_after_id = None
+        self._pending_scroll_px = 0
 
     def _bind_scroll(self, widget: tk.Misc) -> None:
         for sequence in ("<Button-4>", "<Button-5>", "<MouseWheel>"):
@@ -728,23 +777,35 @@ class PreviewGrid(tk.Frame):
         for child in widget.winfo_children():
             self._bind_scroll(child)
 
-    def _on_mousewheel(self, event: tk.Event) -> None:
-        try:
-            if event.num == 4:
-                self._canvas.yview_scroll(-1, "units")
-            elif event.num == 5:
-                self._canvas.yview_scroll(1, "units")
-            elif event.delta:
-                steps = max(1, abs(event.delta) // 120)
-                self._canvas.yview_scroll(-steps if event.delta > 0 else steps, "units")
-        except Exception:
-            pass
+    def _flush_scroll(self) -> None:
+        self._scroll_after_id = None
+        pixels = self._pending_scroll_px
+        self._pending_scroll_px = 0
+        if pixels:
+            self._canvas.yview_scroll(pixels, "units")
+
+    def _on_mousewheel(self, event: tk.Event) -> str | None:
+        if event.num in (4, 5):
+            step = 24 if self._pixel_scroll else 1
+            self._canvas.yview_scroll(-step if event.num == 4 else step, "units")
+        elif event.delta and self._pixel_scroll:
+            self._pending_scroll_px -= event.delta
+            if self._scroll_after_id is None:
+                self._scroll_after_id = self.after(16, self._flush_scroll)
+        elif event.delta:
+            steps = max(1, abs(event.delta) // 120)
+            self._canvas.yview_scroll(-steps if event.delta > 0 else steps, "units")
+        else:
+            return None
+        return "break"
 
     def _on_cards_configure(self, event: tk.Event) -> None:
         self._canvas.configure(scrollregion=self._canvas.bbox("all"))
 
     def _on_canvas_configure(self, event: tk.Event) -> None:
-        self._canvas.itemconfig(self._canvas_window, width=event.width)
+        if event.width != self._canvas_width:
+            self._canvas_width = event.width
+            self._canvas.itemconfig(self._canvas_window, width=event.width)
         cols = max(1, event.width // CARD_SLOT_WIDTH)
         if cols != self._columns:
             self._columns = cols
@@ -1575,38 +1636,73 @@ class PreviewGrid(tk.Frame):
             if 0 <= idx < len(self._visible_devices):
                 self._toggle_selection(self._visible_devices[idx].serial)
 
+    def _unavailable_row_label(self, dev: DeviceInfo) -> str:
+        state_raw = getattr(dev, "state", "").lower()
+        if state_raw == "hub_only":
+            item = self._park_inventory.get(dev.serial)
+            if item is not None:
+                return self._hub_state(item)
+            return getattr(dev, "state_display", "") or "Hub"
+        if state_raw in ("offline", "disconnected"):
+            return "Нет связи"
+        if state_raw == "unauthorized":
+            return "Нет допуска"
+        state_display = getattr(dev, "state_display", "") or "Не готов"
+        return state_display.split(" (", 1)[0]
+
     def _update_listbox(self, previous: Sequence[DeviceInfo] | None = None) -> None:
         if previous is None:
             previous = self._visible_devices
-        cur_sel = self._listbox.curselection()
-        active_idx = self._listbox.index(tk.ACTIVE)
-        selected = previous[cur_sel[0]].serial if cur_sel else None
-        active = previous[active_idx].serial if active_idx < len(previous) else None
 
-        start, _ = self._listbox.yview()
-        self._listbox.delete(0, tk.END)
-        for index, dev in enumerate(self._visible_devices):
+        rows: list[tuple[str, str, str, str]] = []
+        for dev in self._visible_devices:
             is_checked = dev.serial in self._selected_serials
+            is_ready = self._is_device_ready(dev)
             mark = "✓" if is_checked else "□"
             custom_name = self._card_name(dev.serial)
             if custom_name:
                 name_display = f"{custom_name} ({dev.model_display})" if dev.model_display else custom_name
             else:
                 name_display = dev.model_display
-            self._listbox.insert(tk.END, f"  {mark}   {name_display}")
-            color = theme.ACCENT if is_checked else theme.TEXT
-            self._listbox.itemconfigure(
-                index,
-                foreground=color if dev.is_ready else theme.WARNING,
-                background=theme.SELECTED if is_checked else theme.RECESS,
-            )
+            if is_ready:
+                text = f"  {mark}   {name_display}"
+            else:
+                text = f"  {mark}   {name_display} · {self._unavailable_row_label(dev)}"
+            if is_checked:
+                fg = theme.ACCENT
+                bg = theme.SELECTED
+            elif is_ready:
+                fg = theme.TEXT
+                bg = theme.RECESS
+            else:
+                fg = theme.MUTED
+                bg = theme.RECESS
+            rows.append((dev.serial, text, fg, bg))
 
-            if dev.serial == selected:
-                self._listbox.selection_set(index)
-            if dev.serial == active:
-                self._listbox.activate(index)
-        if previous == self._visible_devices:
-            self._listbox.yview_moveto(start)
+        snapshot = tuple(rows)
+        if snapshot != self._listbox_snapshot:
+            self._listbox_snapshot = snapshot
+            cur_sel = self._listbox.curselection()
+            active_idx = self._listbox.index(tk.ACTIVE)
+            selected = previous[cur_sel[0]].serial if cur_sel and cur_sel[0] < len(previous) else None
+            active = previous[active_idx].serial if active_idx < len(previous) else None
+
+            start, _ = self._listbox.yview()
+            self._listbox.delete(0, tk.END)
+            for index, (serial, text, fg, bg) in enumerate(rows):
+                self._listbox.insert(tk.END, text)
+                checked = serial in self._selected_serials
+                self._listbox.itemconfigure(
+                    index, foreground=fg, background=bg,
+                    selectforeground=fg, selectbackground=bg if checked else "#1E293B",
+                )
+                if serial == selected:
+                    self._listbox.selection_set(index)
+                if serial == active:
+                    self._listbox.activate(index)
+            if previous == self._visible_devices:
+                self._listbox.yview_moveto(start)
+
         self._selection_label.configure(text=f"Выбрано: {len(self._selected_serials)}")
         can_open = (
             bool(self._selected_serials) if self._on_open_selection is not None
@@ -1618,7 +1714,14 @@ class PreviewGrid(tk.Frame):
             self._proxy_btn.state(["!disabled"] if self._proxy_targets() else ["disabled"])
 
     def _relayout_cards(self) -> None:
-        visible_serials = {d.serial for d in self._visible_devices}
+        cols = max(1, self._columns)
+        visible_order = tuple(d.serial for d in self._visible_devices)
+        signature = (visible_order, cols, bool(self._devices_by_serial))
+        if signature == self._layout_signature:
+            return
+        self._layout_signature = signature
+
+        visible_serials = set(visible_order)
         for serial, card in self._cards.items():
             if serial not in visible_serials:
                 card.grid_forget()
@@ -1634,7 +1737,6 @@ class PreviewGrid(tk.Frame):
             return
 
         self._empty_state.place_forget()
-        cols = max(1, self._columns)
 
         for i, dev in enumerate(self._visible_devices):
             card = self._cards.get(dev.serial)

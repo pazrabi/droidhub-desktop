@@ -10,7 +10,7 @@ import tempfile
 import zipfile
 from collections.abc import Mapping
 
-from desktop import readiness_scenario as scenario
+from desktop import phone_diagnostics, readiness_scenario as scenario
 from desktop.usb_setup_status import USB_SETUP_STATUSES
 
 SCHEMA_VERSION = 1
@@ -21,9 +21,13 @@ _COUNT_KEYS = (
 _TARGET_STATUSES = {"queued", "running", "succeeded", "failed", "cancelled"}
 _RUN_STATUSES = _TARGET_STATUSES | {"partial"}
 _STEPS = {scenario.STEP_TRANSPORT, scenario.STEP_ANDROID_VERSION, scenario.STEP_BATTERY,
-          scenario.STEP_CHECK_THRESHOLD, scenario.STEP_FRAME}
+          scenario.STEP_CHECK_THRESHOLD, scenario.STEP_FRAME, phone_diagnostics.STEP_BOOT,
+          phone_diagnostics.STEP_STORAGE, phone_diagnostics.STEP_MEMORY,
+          phone_diagnostics.STEP_NETWORK, phone_diagnostics.STEP_HARDWARE}
 _CODES = {scenario.USB_DISCONNECTED, scenario.ADB_UNAUTHORIZED, scenario.TIMEOUT,
-          scenario.PROBE_FAILED, scenario.BATTERY_LOW, scenario.INVALID_FRAME, "RUN_INTERRUPTED"}
+          scenario.PROBE_FAILED, scenario.BATTERY_LOW, scenario.INVALID_FRAME, "RUN_INTERRUPTED",
+          phone_diagnostics.BOOT_INCOMPLETE, phone_diagnostics.BATTERY_UNHEALTHY,
+          phone_diagnostics.NO_DEFAULT_NETWORK}
 _VERSION = re.compile(r"[0-9]{1,3}(?:\.[0-9]{1,3}){1,2}")
 
 

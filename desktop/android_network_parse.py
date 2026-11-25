@@ -24,6 +24,7 @@ _NETWORK_ID_OLD_RE = re.compile(r"^network\{([0-9]{1,20})\}")
 _NETWORK_ID_NEW_RE = re.compile(
     r"^\[[A-Z][A-Z0-9_]{0,31}(?: [^\]\r\n]{0,120})? - ([0-9]{1,20})\]"
 )
+_CAPABILITIES_RE = re.compile(r"\bCapabilities:\s*([A-Z0-9_&]+)")
 _TRANSPORTS_RE = re.compile(r"\bTransports:\s*([A-Z0-9_|]+)")
 _DNS_ADDRESSES_RE = re.compile(r"\bDnsAddresses:\s*\[([^\]\r\n]*)\]")
 _USE_PRIVATE_DNS_RE = re.compile(r"\b(?:UsePrivateDns|PrivateDnsActive):\s*(true|false)\b", re.IGNORECASE)
@@ -40,6 +41,7 @@ class ConnectivityReading:
     vpn: bool | None = None
     dns_servers: tuple[str, ...] | None = None
     private_dns_active: bool | None = None
+    internet_status: str | None = None
 
 
 @dataclass(frozen=True)
@@ -50,6 +52,7 @@ class _ParsedAgentRow:
     transports: frozenset[str]
     dns_servers: tuple[str, ...] | None
     private_dns_active: bool | None
+    internet_status: str | None
 
 
 def _extract_braced(text: str, marker: str) -> str | None:
@@ -150,12 +153,23 @@ def _parse_agent_row(line: str) -> _ParsedAgentRow | None:
     if not raw_transports or any(not tok for tok in raw_transports):
         return None
 
+    match = _CAPABILITIES_RE.search(nc_body)
+    capabilities = set(match[1].split("&")) if match else set()
+    internet_status = None
+    if "CAPTIVE_PORTAL" in capabilities:
+        internet_status = "captive_portal"
+    elif "VALIDATED" in capabilities:
+        internet_status = "validated"
+    elif "INTERNET" in capabilities:
+        internet_status = "not_validated"
+
     lp_body = _extract_braced(line, "lp{")
     return _ParsedAgentRow(
         network_id=network_id,
         transports=frozenset(raw_transports),
         dns_servers=_parse_dns_servers(lp_body),
         private_dns_active=_parse_private_dns(lp_body),
+        internet_status=internet_status,
     )
 
 
@@ -266,6 +280,7 @@ def parse_connectivity(text: str) -> ConnectivityReading:
         vpn=vpn,
         dns_servers=default_row.dns_servers,
         private_dns_active=default_row.private_dns_active,
+        internet_status=default_row.internet_status,
     )
 
 

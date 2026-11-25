@@ -23,6 +23,7 @@ from desktop import theme
 SCENARIO_NAMES: dict[str, str] = {
     "readiness": "Проверка готовности",
     "usb_diagnostics": "Диагностика USB",
+    "phone_diagnostics": "Диагностика телефона",
     "smoke": "Дымовой тест",
     "diagnostics": "Сбор диагностики",
 }

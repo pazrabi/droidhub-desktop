@@ -44,7 +44,8 @@ from desktop.preview_grid import PreviewGrid
 from desktop.proxy_dialog import USBProxyDialog
 from desktop.readiness_runner import ReadinessRunner
 from desktop.readiness_runtime import ReadinessBusyError, claim_journal_writer
-from desktop.readiness_scenario import READINESS, USB_DIAGNOSTICS, run_readiness, run_usb_diagnostics
+from desktop.phone_diagnostics import run_phone_diagnostics
+from desktop.readiness_scenario import PHONE_DIAGNOSTICS, READINESS, USB_DIAGNOSTICS, run_readiness, run_usb_diagnostics
 from desktop.readiness_usb_probe import USBReadinessProbe
 from desktop.run_history import RunHistoryError, get_run as read_saved_run, list_runs
 from desktop.run_history_view import RunHistoryView
@@ -356,6 +357,7 @@ class DesktopApp:
             self.tab_scripts,
             on_start=self._start_readiness,
             on_start_diagnostics=self._start_usb_diagnostics,
+            on_start_phone_diagnostics=self._start_phone_diagnostics,
             on_choose_targets=self._choose_diagnostic_phones,
             on_cancel=self._cancel_readiness,
             on_retry=self._retry_readiness,
@@ -373,9 +375,7 @@ class DesktopApp:
             get_devices_fn=self.controller.devices if hasattr(self.controller, "devices") else None,
             on_back=self.show_script_catalog,
         )
-        self.tab_scripts.add(self.scripts_view, text="Запуск сценария")
         self.tab_scripts.add(self.history_view, text="История запусков")
-        self.tab_scripts.add(self.autopilot_panel, text="Накрутка")
         self.tab_scripts.bind("<<NotebookTabChanged>>", self._on_script_tab_changed)
 
         self.inspector_panel = DeviceInspectorPanel(
@@ -961,12 +961,10 @@ class DesktopApp:
                 self.history_view.focus_set()
             elif script_tab == str(self.script_catalog_view):
                 self.script_catalog_view.show_catalog()
-            else:
+            elif script_tab:
                 self.tab_scripts.nametowidget(script_tab).focus_set()
         elif selected_tab:
             self.notebook.nametowidget(selected_tab).focus_set()
-        if str(self.autopilot_panel) == selected_tab:
-            self.autopilot_panel.refresh_devices()
         self._sync_preview_devices()
 
     def _clear_preview_source(self, serial: str) -> None:
@@ -1149,14 +1147,15 @@ class DesktopApp:
     def _open_script_by_id(self, script_id: str) -> None:
         """Переход на нужный сценарий по его идентификатору из каталога."""
         if script_id == "autopilot":
-            self.tab_scripts.select(self.autopilot_panel)
-            self.autopilot_panel.refresh_devices()
-            self.autopilot_panel.focus_set()
-        elif script_id in ("phone_diagnostics", "diagnostics", "readiness"):
-            serials, excluded = self.park_view.get_launch_targets_and_excluded()
-            self._sync_script_targets(serials, excluded)
-            self.tab_scripts.select(self.scripts_view)
-            self.scripts_view.focus_set()
+            self._show_script_workspace(self.autopilot_panel, "Накрутка")
+        elif script_id in (PHONE_DIAGNOSTICS, "diagnostics", "readiness"):
+            if str(self.scripts_view) in self.tab_scripts.tabs():
+                if self._readiness_poll_timer is None:
+                    self.scripts_view.select_scenario(PHONE_DIAGNOSTICS)
+                self._show_script_workspace(self.scripts_view, "Диагностика телефона")
+            else:
+                serials, excluded = self.park_view.get_launch_targets_and_excluded()
+                self._open_scripts(serials, excluded, scenario=PHONE_DIAGNOSTICS)
         else:
             logger.warning("Неизвестный сценарий: %s", script_id)
 
@@ -1255,8 +1254,6 @@ class DesktopApp:
         self._refresh_phone_card()
         if self.phone_card.get_device_id() == serial and self.phone_card.is_check_enabled():
             self._open_scripts([serial], excluded=[])
-            if self._readiness_poll_timer is None:
-                self.scripts_view.select_scenario(READINESS)
 
     def _open_screen_from_card(self, serial: str) -> None:
         self._refresh_phone_card()
@@ -1303,16 +1300,29 @@ class DesktopApp:
             return_tab=self.park_view,
         )
 
-    def _open_scripts(self, serials: list[str], excluded: list[dict[str, Any]] | None = None) -> None:
+    def _open_scripts(
+        self, serials: list[str], excluded: list[dict[str, Any]] | None = None, *, scenario: str = READINESS,
+    ) -> None:
         if excluded is None and hasattr(self, "park_view"):
             excluded = self.park_view.get_last_excluded_targets()
         self._sync_script_targets(serials, excluded=excluded)
-        self.tab_scripts.select(self.scripts_view)
+        if self._readiness_poll_timer is None:
+            self.scripts_view.select_scenario(scenario)
+        self._show_script_workspace(self.scripts_view, "Диагностика телефона")
+
+    def _show_script_workspace(self, workspace: ttk.Frame, title: str) -> None:
+        if str(workspace) not in self.tab_scripts.tabs():
+            self.tab_scripts.add(workspace, text=title)
+        self.tab_scripts.select(workspace)
         self.notebook.select(self.tab_scripts)
+        workspace.focus_set()
 
     def _on_script_tab_changed(self, _event: tk.Event) -> None:
-        if self.tab_scripts.select() == str(self.history_view):
+        selected = self.tab_scripts.select()
+        if selected == str(self.history_view):
             self._refresh_run_history()
+        elif selected == str(self.autopilot_panel):
+            self.autopilot_panel.refresh_devices()
 
     def _choose_diagnostic_phones(self) -> None:
         dialog = tk.Toplevel(self.root)
@@ -1393,7 +1403,7 @@ class DesktopApp:
             return
         self._readiness_run = report
         self.scripts_view.set_run(report)
-        self.tab_scripts.select(self.scripts_view)
+        self._show_script_workspace(self.scripts_view, "Диагностика телефона")
 
     @staticmethod
     def _readiness_journal_path():
@@ -1419,6 +1429,9 @@ class DesktopApp:
     def _start_usb_diagnostics(self, serials: list[str], check_frame: bool) -> None:
         self._start_usb_scenario(serials, scenario=USB_DIAGNOSTICS, check_frame=check_frame)
 
+    def _start_phone_diagnostics(self, serials: list[str]) -> None:
+        self._start_usb_scenario(serials, scenario=PHONE_DIAGNOSTICS)
+
     def _start_usb_scenario(
         self, serials: list[str], *, scenario: str, min_battery: int = 20,
         check_frame: bool = False, parent_run_id: str | None = None,
@@ -1431,6 +1444,7 @@ class DesktopApp:
                 self._readiness_runner = ReadinessRunner(
                     self._readiness_store, self._check_readiness,
                     check_usb_diagnostics=self._check_usb_diagnostics,
+                    check_phone_diagnostics=self._check_phone_diagnostics,
                     acquire_writer=partial(claim_journal_writer, path, store=self._readiness_store),
                 )
             run_id = self._readiness_runner.start(
@@ -1449,6 +1463,9 @@ class DesktopApp:
 
     def _check_usb_diagnostics(self, serial: str, *, check_frame: bool, cancelled) -> dict:
         return run_usb_diagnostics(self._usb_readiness_probe(), serial, check_frame=check_frame, cancelled=cancelled)
+
+    def _check_phone_diagnostics(self, serial: str, *, cancelled) -> dict:
+        return run_phone_diagnostics(self._usb_readiness_probe(), serial, cancelled=cancelled)
 
     def _usb_readiness_probe(self) -> USBReadinessProbe:
         client = self.controller.adb_client
@@ -1512,6 +1529,8 @@ class DesktopApp:
                         )
                     elif scenario == READINESS:
                         self._start_readiness([serial], run["params"]["min_battery"], parent_run_id=run["run_id"])
+                    elif scenario == PHONE_DIAGNOSTICS:
+                        self._start_usb_scenario([serial], scenario=scenario, parent_run_id=run["run_id"])
                 return
 
     def _open_inspector_devices(

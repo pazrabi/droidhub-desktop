@@ -36,7 +36,7 @@ class TestScriptCatalogRegistry(unittest.TestCase):
         self.assertEqual(card2.id, PHONE_DIAGNOSTICS_ID)
         self.assertEqual(card2.id, "phone_diagnostics")
         self.assertEqual(card2.title, "Диагностика телефона")
-        self.assertIn("готовности", card2.description)
+        self.assertIn("Android", card2.description)
         self.assertIn("USB", card2.description)
 
         registry = ScriptCatalogRegistry()

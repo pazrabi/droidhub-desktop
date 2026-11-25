@@ -318,11 +318,13 @@ class RunStore:
     def recover_interrupted_runs(self) -> None:
         """Завершить цели известных USB-сценариев под блокировкой писателя."""
         result = json.dumps({"status": "failed", "code": "RUN_INTERRUPTED", "safe_retry": True})
+        placeholders = ", ".join("?" for _ in USB_SCENARIOS)
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 runs = self._conn.execute(
-                    "SELECT run_id FROM runs WHERE scenario IN (?, ?) AND status IN ('queued', 'running')",
+                    f"SELECT run_id FROM runs WHERE scenario IN ({placeholders}) "
+                    "AND status IN ('queued', 'running')",
                     USB_SCENARIOS,
                 ).fetchall()
                 for run in runs:

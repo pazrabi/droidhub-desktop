@@ -14,6 +14,7 @@ from desktop.adb_client import (
     apply_windows_usb_enrichment,
     parse_adb_devices_output,
 )
+from desktop.android_network_parse import parse_connectivity
 from desktop.readiness_scenario import (
     ADB_UNAUTHORIZED, INVALID_FRAME, MAX_FRAME_PIXELS,
     PROBE_FAILED, TIMEOUT, USB_DISCONNECTED, ProbeError,
@@ -90,18 +91,39 @@ class USBReadinessProbe:
     def check_transport(self, device_id: str, *, timeout: float) -> DeviceInfo:
         return self._transport(device_id, monotonic() + timeout)
 
-    def _read(self, device_id: str, deadline: float, args: list[str], *, binary: bool = False) -> str | bytes:
+    def _read(
+        self,
+        device_id: str,
+        deadline: float,
+        args: list[str],
+        *,
+        binary: bool = False,
+        expected_transport_id: str | None = None,
+    ) -> str | bytes:
         transport = self._transport(device_id, deadline)
+        if expected_transport_id is not None and transport.transport_id != expected_transport_id:
+            raise ProbeError(USB_DISCONNECTED)
         return self._adb(["-t", str(transport.transport_id), *args], deadline, binary=binary)
 
-    def android_version(self, device_id: str, *, timeout: float) -> str:
-        output = self._read(device_id, monotonic() + timeout, ["shell", "getprop", "ro.build.version.release"])
+    def android_version(
+        self, device_id: str, *, timeout: float, expected_transport_id: str | None = None,
+    ) -> str:
+        output = self._read(
+            device_id,
+            monotonic() + timeout,
+            ["shell", "getprop", "ro.build.version.release"],
+            expected_transport_id=expected_transport_id,
+        )
         if not isinstance(output, str) or not output.strip():
             raise ProbeError(PROBE_FAILED)
         return output.strip()
 
     def battery_level(self, device_id: str, *, timeout: float) -> int:
         output = self._read(device_id, monotonic() + timeout, ["shell", "dumpsys", "battery"])
+        return self._parse_battery_level(output)
+
+    @staticmethod
+    def _parse_battery_level(output: str | bytes) -> int:
         if not isinstance(output, str):
             raise ProbeError(PROBE_FAILED)
         match = re.search(r"^[ \t]*level:[ \t]*([0-9]{1,3})[ \t]*\r?$", output, re.MULTILINE)
@@ -109,12 +131,20 @@ class USBReadinessProbe:
             raise ProbeError(PROBE_FAILED)
         return int(match[1])
 
-    def frame_size(self, device_id: str, *, timeout: float) -> tuple[int, int]:
+    def frame_size(
+        self, device_id: str, *, timeout: float, expected_transport_id: str | None = None,
+    ) -> tuple[int, int]:
         """Проверить PNG в памяти и вернуть только его ширину и высоту."""
         from PIL import Image
 
         deadline = monotonic() + timeout
-        raw = self._read(device_id, deadline, ["exec-out", "screencap", "-p"], binary=True)
+        raw = self._read(
+            device_id,
+            deadline,
+            ["exec-out", "screencap", "-p"],
+            binary=True,
+            expected_transport_id=expected_transport_id,
+        )
         if not isinstance(raw, bytes) or not 0 < len(raw) <= MAX_PNG_BYTES:
             raise ProbeError(INVALID_FRAME)
         try:
@@ -130,3 +160,189 @@ class USBReadinessProbe:
         if monotonic() >= deadline:
             raise ProbeError(TIMEOUT)
         return width, height
+
+    def boot_status(
+        self, device_id: str, *, timeout: float, expected_transport_id: str | None = None,
+    ) -> dict[str, bool]:
+        """Проверить завершение загрузки Android через sys.boot_completed."""
+        output = self._read(
+            device_id,
+            monotonic() + timeout,
+            ["shell", "getprop", "sys.boot_completed"],
+            expected_transport_id=expected_transport_id,
+        )
+        if not isinstance(output, str):
+            raise ProbeError(PROBE_FAILED)
+        val = output.strip()
+        if val == "1":
+            return {"completed": True}
+        if val in ("0", ""):
+            return {"completed": False}
+        raise ProbeError(PROBE_FAILED)
+
+    def battery_details(
+        self, device_id: str, *, timeout: float, expected_transport_id: str | None = None,
+    ) -> dict[str, object]:
+        """Прочитать уровень заряда, здоровье, температуру и статус зарядки."""
+        output = self._read(
+            device_id,
+            monotonic() + timeout,
+            ["shell", "dumpsys", "battery"],
+            expected_transport_id=expected_transport_id,
+        )
+        level = self._parse_battery_level(output)
+
+        health_map = {
+            1: "unknown",
+            2: "good",
+            3: "overheat",
+            4: "dead",
+            5: "over_voltage",
+            6: "failure",
+            7: "cold",
+        }
+        health_match = re.search(r"^[ \t]*health:[ \t]*([0-9]{1,2})[ \t]*\r?$", output, re.MULTILINE)
+        health = health_map.get(int(health_match[1]), "unknown") if health_match else None
+
+        temp_match = re.search(r"^[ \t]*temperature:[ \t]*(-?[0-9]{1,5})[ \t]*\r?$", output, re.MULTILINE)
+        temperature_c = round(int(temp_match[1]) / 10.0, 1) if temp_match else None
+
+        status_match = re.search(r"^[ \t]*status:[ \t]*([0-9]{1,2})[ \t]*\r?$", output, re.MULTILINE)
+        status_code = int(status_match[1]) if status_match else None
+        charging = status_code == 2 if status_code in (2, 3, 4, 5) else None
+
+        return {
+            "level": level,
+            "health": health,
+            "temperature_c": temperature_c,
+            "charging": charging,
+        }
+
+    def storage_info(
+        self, device_id: str, *, timeout: float, expected_transport_id: str | None = None,
+    ) -> dict[str, int]:
+        """Прочитать общий и свободный объём раздела /data в байтах."""
+        output = self._read(
+            device_id,
+            monotonic() + timeout,
+            ["shell", "df", "-k", "/data"],
+            expected_transport_id=expected_transport_id,
+        )
+        if not isinstance(output, str) or not output.strip():
+            raise ProbeError(PROBE_FAILED)
+        lines = [line.strip() for line in output.splitlines() if line.strip()]
+        if len(lines) < 2:
+            raise ProbeError(PROBE_FAILED)
+        # Пропускаем заголовок df и объединяем перенесённые строки данных.
+        tokens = " ".join(lines[1:]).split()
+        if len(tokens) < 4 or not tokens[1].isdigit() or not tokens[3].isdigit():
+            raise ProbeError(PROBE_FAILED)
+        total_kb = int(tokens[1])
+        free_kb = int(tokens[3])
+        if total_kb <= 0 or free_kb > total_kb:
+            raise ProbeError(PROBE_FAILED)
+        return {
+            "total_bytes": total_kb * 1024,
+            "free_bytes": free_kb * 1024,
+        }
+
+    def memory_info(
+        self, device_id: str, *, timeout: float, expected_transport_id: str | None = None,
+    ) -> dict[str, int]:
+        """Прочитать объём ОЗУ из /proc/meminfo в байтах."""
+        output = self._read(
+            device_id,
+            monotonic() + timeout,
+            ["shell", "cat", "/proc/meminfo"],
+            expected_transport_id=expected_transport_id,
+        )
+        if not isinstance(output, str) or not output.strip():
+            raise ProbeError(PROBE_FAILED)
+        total_match = re.search(r"^MemTotal:\s+([0-9]+)\s+kB\s*$", output, re.MULTILINE)
+        avail_match = re.search(r"^MemAvailable:\s+([0-9]+)\s+kB\s*$", output, re.MULTILINE)
+        free_match = re.search(r"^MemFree:\s+([0-9]+)\s+kB\s*$", output, re.MULTILINE)
+        if not total_match:
+            raise ProbeError(PROBE_FAILED)
+        total_kb = int(total_match[1])
+        if total_kb <= 0:
+            raise ProbeError(PROBE_FAILED)
+        if avail_match:
+            avail_kb = int(avail_match[1])
+        elif free_match:
+            avail_kb = int(free_match[1])
+        else:
+            raise ProbeError(PROBE_FAILED)
+        if avail_kb > total_kb:
+            raise ProbeError(PROBE_FAILED)
+        return {
+            "total_bytes": total_kb * 1024,
+            "available_bytes": avail_kb * 1024,
+        }
+
+    def network_summary(
+        self, device_id: str, *, timeout: float, expected_transport_id: str | None = None,
+    ) -> dict[str, object]:
+        """Прочитать сводку сети (транспорт, число DNS, VPN, прокси) без SSID и адресов."""
+        deadline = monotonic() + timeout
+        conn_output = self._read(
+            device_id,
+            deadline,
+            ["shell", "dumpsys", "connectivity"],
+            expected_transport_id=expected_transport_id,
+        )
+        if not isinstance(conn_output, str):
+            raise ProbeError(PROBE_FAILED)
+        reading = parse_connectivity(conn_output)
+
+        proxy: bool | None = None
+        try:
+            proxy_output = self._read(
+                device_id,
+                deadline,
+                ["shell", "settings", "get", "global", "http_proxy"],
+                expected_transport_id=expected_transport_id,
+            )
+            if isinstance(proxy_output, str):
+                val = proxy_output.strip()
+                proxy = val not in ("", "null", ":0")
+        except ProbeError as exc:
+            if exc.code in (USB_DISCONNECTED, ADB_UNAUTHORIZED, TIMEOUT):
+                raise
+            proxy = None
+
+        return {
+            "transport": reading.default_transport,
+            "dns_count": len(reading.dns_servers) if reading.dns_servers is not None else None,
+            "vpn": reading.vpn,
+            "proxy": proxy,
+            "private_dns": reading.private_dns_active,
+            "internet_status": reading.internet_status,
+        }
+
+    def hardware_features(
+        self, device_id: str, *, timeout: float, expected_transport_id: str | None = None,
+    ) -> dict[str, object]:
+        """Прочитать заявленные аппаратные возможности; камера/микрофон/динамики не тестируются."""
+        output = self._read(
+            device_id,
+            monotonic() + timeout,
+            ["shell", "pm", "list", "features"],
+            expected_transport_id=expected_transport_id,
+        )
+        if not isinstance(output, str) or not output.strip():
+            raise ProbeError(PROBE_FAILED)
+        lines = {line.strip() for line in output.splitlines() if line.startswith("feature:")}
+        if not lines:
+            raise ProbeError(PROBE_FAILED)
+        declared = {
+            "camera": bool(lines & {
+                "feature:android.hardware.camera", "feature:android.hardware.camera.any",
+                "feature:android.hardware.camera.front", "feature:android.hardware.camera.external",
+            }),
+            "microphone": "feature:android.hardware.microphone" in lines,
+            "speakers": "feature:android.hardware.audio.output" in lines,
+            "wifi": "feature:android.hardware.wifi" in lines,
+            "bluetooth": "feature:android.hardware.bluetooth" in lines,
+            "touchscreen": "feature:android.hardware.touchscreen" in lines,
+        }
+        return {"declared": declared}

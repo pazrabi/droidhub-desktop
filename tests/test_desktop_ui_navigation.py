@@ -27,6 +27,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, call, patch
 
+from desktop import theme
 from desktop.controller import AppController, BinaryInfo, DeviceInfo
 from desktop.device_groups import DeviceGroupStore
 from desktop.hub_client import HubClientError, HubDevice
@@ -327,9 +328,15 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
         self.app.show_script_catalog()
         self.assertEqual(self.app.tab_scripts.select(), str(self.app.script_catalog_view))
 
+        permanent_tabs = (str(self.app.script_catalog_view), str(self.app.history_view))
+        self.assertEqual(self.app.tab_scripts.tabs(), permanent_tabs)
+        self.assertEqual(self.app.script_catalog_view._canvas.cget("background"), theme.BACKGROUND)
+
         # Переход в «Накрутка» (Автопилот)
         self.app._open_script_by_id("autopilot")
         self.assertEqual(self.app.tab_scripts.select(), str(self.app.autopilot_panel))
+
+        self.assertEqual(self.app.tab_scripts.tabs(), (*permanent_tabs, str(self.app.autopilot_panel)))
 
         # Возврат в каталог через show_script_catalog («← К скриптам»)
         self.app.show_script_catalog()
@@ -338,6 +345,10 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
         # Переход в «Диагностика телефона»
         self.app._open_script_by_id("phone_diagnostics")
         self.assertEqual(self.app.tab_scripts.select(), str(self.app.scripts_view))
+        expected_tabs = (*permanent_tabs, str(self.app.autopilot_panel), str(self.app.scripts_view))
+        self.assertEqual(self.app.tab_scripts.tabs(), expected_tabs)
+        self.app._open_script_by_id("phone_diagnostics")
+        self.assertEqual(self.app.tab_scripts.tabs(), expected_tabs)
 
     def test_diagnostics_select_all_keeps_exact_usb_targets(self) -> None:
         first = make_device("USB_ONE")
@@ -352,6 +363,8 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
         self.assertEqual([serial for serial, _ in picker.phones], ["USB_ONE", "USB_TWO"])
         picker.select_all()
         picker.apply()
+        self.app.show_script_catalog()
+        self.app._open_script_by_id("phone_diagnostics")
         self.assertEqual({row["device_id"] for row in self.app.scripts_view.get_targets()}, {"USB_ONE", "USB_TWO"})
 
     def test_hub_inventory_remains_visible_without_connection_controls(self) -> None:

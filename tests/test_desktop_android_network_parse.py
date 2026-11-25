@@ -44,6 +44,7 @@ def test_parse_connectivity_standard_aosp_wifi() -> None:
         default_transport="WIFI",
         vpn=False,
         dns_servers=("192.0.2.53", "2001:db8::1"),
+        internet_status="validated",
         private_dns_active=None,
     )
 
@@ -54,7 +55,7 @@ def test_parse_connectivity_newer_bracket_id_format() -> None:
         "Current Networks:\n"
         "  NetworkAgentInfo{[ETHERNET CONNECTED/CONNECTED - 105] "
         "lp{{InterfaceName: eth0 DnsAddresses: [ /198.51.100.2 ]}} "
-        "nc{[ Transports: ETHERNET Capabilities: INTERNET&NOT_VPN ]}}\n"
+        "nc{[ Transports: ETHERNET Capabilities: INTERNET&NOT_VPN&CAPTIVE_PORTAL ]}}\n"
         "Status for known UIDs:\n"
     )
     reading = parse_connectivity(text)
@@ -62,6 +63,7 @@ def test_parse_connectivity_newer_bracket_id_format() -> None:
         default_transport="ETHERNET",
         vpn=False,
         dns_servers=("198.51.100.2",),
+        internet_status="captive_portal",
         private_dns_active=None,
     )
 
@@ -79,6 +81,7 @@ def test_parse_connectivity_vpn_observed_non_default_and_default() -> None:
         default_transport="WIFI",
         vpn=True,
         dns_servers=("192.0.2.53",),
+        internet_status="not_validated",
         private_dns_active=None,
     )
 
@@ -92,6 +95,7 @@ def test_parse_connectivity_vpn_observed_non_default_and_default() -> None:
         default_transport="VPN",
         vpn=True,
         dns_servers=("10.8.0.1",),
+        internet_status="not_validated",
         private_dns_active=True,
     )
 
@@ -120,6 +124,7 @@ def test_parse_connectivity_none_and_empty_dns_distinct() -> None:
         default_transport="BLUETOOTH",
         vpn=False,
         dns_servers=(),
+        internet_status="not_validated",
         private_dns_active=False,
     )
 
