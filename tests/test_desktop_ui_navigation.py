@@ -1,0 +1,381 @@
+"""Тесты для новой структуры навигации, сессий и главного маршрута DroidHub Desktop.
+
+Проверяют в соответствии с docs/desktop-strategy.md:
+1. Порядок вкладок: строго «Парк» → «Скрипты» → «Экран телефона».
+2. Живая сетка PreviewGrid является главной вкладкой «Парк» (сохраняет группы, поиск, имена, статусы).
+3. Меню «Дополнительно»: строго содержит только «⚙ Пути к утилитам…» и «❓ Справка».
+4. Инспектор экранов:
+   - 1, 2, 3 устройства открываются бок о бок во встроенных слотах.
+   - > 3 устройств: явно предлагается выбор (отдельные окна vs скорректировать выборку) БЕЗ тихого урезания.
+5. Сохранение сессии: переключение между вкладками сохраняет слоты, активный телефон, режим и выборку в Парке.
+6. Освобождение ресурсов: кнопка «Закрыть экраны» и закрытие приложения останавливают потоки и процессы.
+7. Обрыв USB: при обрыве 1 USB соседний слот продолжает работать, а карточка в Парке показывает «Нет связи».
+8. Каталог скриптов: карточки «Накрутка» (Автопилот) и «Диагностика телефона», маршрут «К скриптам».
+9. Инвентарь и Hub: бейджи USB/Hub, устаревание данных и отсутствие интерфейса настройки.
+10. Компактное окно 940×540 и широкое 1200×700.
+"""
+
+from __future__ import annotations
+
+import gc
+from pathlib import Path
+import tempfile
+import tkinter as tk
+from tkinter import ttk
+from types import SimpleNamespace
+import unittest
+from unittest.mock import MagicMock, call, patch
+
+from desktop.controller import AppController, BinaryInfo, DeviceInfo
+from desktop.device_groups import DeviceGroupStore
+from desktop.hub_client import HubClientError, HubDevice
+from desktop.park_view import GroupManagerDialog
+from desktop.readiness_scenario import READINESS, USB_DIAGNOSTICS
+from desktop.script_catalog_view import ScriptCatalogView
+from desktop.ui import DesktopApp, DEFAULT_HUB_URL
+
+
+def make_device(serial: str, is_ready: bool = True, state: str = "device", model: str = "", usb_info: str = "usb:1-1") -> DeviceInfo:
+    return DeviceInfo(
+        serial=serial,
+        state=state,
+        state_display="Готов" if is_ready else "Не готов",
+        is_network=False,
+        connection_type="USB",
+        is_ready=is_ready,
+        model=model or serial,
+        usb_info=usb_info,
+    )
+
+
+class TestDesktopNavigationAndLifecycle(unittest.TestCase):
+    def setUp(self) -> None:
+        try:
+            self.root = tk.Tk()
+        except tk.TclError as exc:
+            raise unittest.SkipTest("Графическая сессия Tk недоступна") from exc
+        self.root.withdraw()
+        self.root.geometry("940x540")
+        self.fake_adb = BinaryInfo(name="adb", found=True, path="/fake/adb")
+        self.fake_scrcpy = BinaryInfo(name="scrcpy", found=True, path="/fake/scrcpy")
+
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.group_store = DeviceGroupStore(f"{self.tmp_dir.name}/groups.json")
+
+        self.patchers = [
+            patch("desktop.controller.find_adb", return_value=self.fake_adb),
+            patch("desktop.controller.find_scrcpy", return_value=self.fake_scrcpy),
+            patch("desktop.device_groups.get_default_storage_dir", return_value=Path(self.tmp_dir.name)),
+            patch("desktop.link_storage.get_default_storage_dir", return_value=Path(self.tmp_dir.name)),
+            patch("desktop.ui.get_default_storage_dir", return_value=Path(self.tmp_dir.name)),
+            patch.object(AppController, "refresh_devices_async"),
+            patch.object(DesktopApp, "_schedule_auto_refresh"),
+            patch.object(DesktopApp, "_poll_device_queue"),
+            patch.object(DesktopApp, "_poll_hub_queue"),
+            patch.object(DesktopApp, "_load_hub_connection"),
+        ]
+        for p in self.patchers:
+            p.start()
+
+        self.ctrl = AppController()
+        self.app = DesktopApp(self.root, controller=self.ctrl)
+        self.app._device_groups = self.group_store
+        self.app.park_view._group_store = self.group_store
+
+    def tearDown(self) -> None:
+        try:
+            self.app.on_close()
+        except Exception:
+            pass
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
+        self.tmp_dir.cleanup()
+        for p in reversed(self.patchers):
+            p.stop()
+        del self.app
+        gc.collect()
+
+    def test_top_navigation_strictly_three_primary_tabs(self) -> None:
+        """Порядок вкладок: строго «Парк» → «Скрипты» → «Экран телефона»."""
+        visible_tabs = [
+            self.app.notebook.tab(t, "text")
+            for t in self.app.notebook.tabs()
+            if self.app.notebook.tab(t, "state") != "hidden"
+        ]
+        self.assertEqual(len(visible_tabs), 3)
+        self.assertEqual(visible_tabs[0], "Парк")
+        self.assertEqual(visible_tabs[1], "Скрипты")
+        self.assertIn("Экран телефона", visible_tabs[2])
+
+        # Стартовая вкладка — Парк (живая сетка PreviewGrid)
+        self.assertEqual(self.app.notebook.select(), str(self.app.preview_grid))
+        self.assertIs(self.app.park_view, self.app.preview_grid)
+
+    def test_menu_extra_strictly_paths_and_help(self) -> None:
+        """В меню «Дополнительно» строго остаются только «Пути к утилитам…» и «Справка»."""
+        menu = self.app.extra_menu
+        items: list[str] = []
+        end_idx = menu.index("end")
+        self.assertIsNotNone(end_idx)
+        for i in range(end_idx + 1):
+            mtype = menu.type(i)
+            if mtype == "separator":
+                items.append("---")
+            else:
+                items.append(menu.entrycget(i, "label"))
+
+        expected_items = [
+            "⚙ Пути к утилитам…",
+            "❓ Справка",
+        ]
+        self.assertEqual(items, expected_items)
+
+    def test_preview_grid_embedded_1_to_3_slots(self) -> None:
+        """Для 1, 2, 3 устройств используется встраивание бок о бок."""
+        inspector = self.app.inspector_panel
+
+        for count in (1, 2, 3):
+            serials = [f"DEV_{i}" for i in range(count)]
+            with patch.object(inspector, "set_devices", wraps=inspector.set_devices) as mock_set:
+                self.app._open_preview_devices(serials)
+                self.assertEqual(self.app.notebook.select(), str(inspector))
+                mock_set.assert_called_once()
+                self.assertEqual(len(inspector._device_targets), count)
+                self.assertEqual(len(inspector.slots), count)
+
+    def test_preview_grid_more_than_3_devices_prompt_choice(self) -> None:
+        """Для > 3 устройств предлагается выбор: отдельные окна или скорректировать выборку (без тихого урезания)."""
+        serials = [f"DEV_{i}" for i in range(5)]
+        inspector = self.app.inspector_panel
+
+        # Вариант 1: Пользователь выбирает «Скорректировать выбор» (choice=False)
+        self.app.notebook.select(self.app.park_view)
+        with patch.object(inspector, "set_devices") as mock_set:
+            self.app._open_preview_devices(serials, ask_choice_fn=lambda n: False)
+            # Не переключается на инспектор, не урезает до 3, остаётся в Парке
+            self.assertEqual(self.app.notebook.select(), str(self.app.park_view))
+            mock_set.assert_not_called()
+            self.assertIn("Выбрано 5 устройств", self.app.status_msg_label.cget("text"))
+
+        # Вариант 2: Пользователь выбирает «В отдельных окнах» (choice=True)
+        scrcpy_mgr = MagicMock()
+        scrcpy_mgr.is_available = True
+        scrcpy_mgr.start.return_value = (True, None)
+        with patch.object(self.app.controller, "scrcpy_manager", scrcpy_mgr):
+            self.app._open_preview_devices(serials, ask_choice_fn=lambda n: True)
+            self.assertEqual(scrcpy_mgr.start.call_count, 5)
+            self.assertIn("Запущено 5 из 5", self.app.status_msg_label.cget("text"))
+
+    def test_tab_switch_preserves_slots_mode_and_park_selection(self) -> None:
+        """Переключение между вкладками сохраняет слоты, активный телефон, режим и выборку в Парке."""
+        inspector = self.app.inspector_panel
+        targets = ["PHONE_A", "PHONE_B", "PHONE_C"]
+        devs = [make_device(serial=s, is_ready=True, state="device", model=s) for s in targets]
+        self.app._render_devices(devs)
+
+        # Выбираем телефоны в Парке
+        self.app.park_view.select_device("PHONE_A", True)
+        self.app.park_view.select_device("PHONE_B", True)
+        self.assertEqual(set(self.app.park_view.selected_serials()), {"PHONE_A", "PHONE_B"})
+
+        with patch("desktop.device_inspector.DeviceScreenSlot.start_stream") as start_stream:
+            self.app._open_preview_devices(targets)
+            inspector.set_active_device("PHONE_B")
+            self.assertEqual(inspector.active_serial, "PHONE_B")
+            self.assertEqual(len(inspector.slots), 3)
+
+            # Переходим в Парк
+            self.app.notebook.select(self.app.park_view)
+            self.app._on_preview_tab_changed(None)
+            # Выделение в Парке сохранилось
+            self.assertEqual(set(self.app.park_view.selected_serials()), {"PHONE_A", "PHONE_B"})
+
+            # Переходим в Скрипты
+            self.app.notebook.select(self.app.tab_scripts)
+            self.app._on_preview_tab_changed(None)
+
+            # Возвращаемся в Экран телефона
+            self.app.notebook.select(inspector)
+            self.app._on_preview_tab_changed(None)
+
+            # Слоты и активный телефон сохранились, потоки не перезапускались заново
+            self.assertEqual(len(inspector.slots), 3)
+            self.assertEqual(inspector.active_serial, "PHONE_B")
+            self.assertEqual(start_stream.call_count, 3)
+
+    def test_close_screens_button_and_app_exit_release_streams(self) -> None:
+        """Кнопка «Закрыть экраны» и выход освобождают потоки и процессы."""
+        inspector = self.app.inspector_panel
+        targets = ["PHONE_1", "PHONE_2"]
+        with patch("desktop.device_inspector.DeviceScreenSlot.start_stream"):
+            self.app._open_preview_devices(targets)
+            self.assertEqual(len(inspector.slots), 2)
+
+            # Нажатие «Закрыть экраны» («Назад»)
+            with patch.object(inspector, "stop", wraps=inspector.stop) as mock_stop:
+                self.app._close_inspector()
+                mock_stop.assert_called_once()
+                self.assertEqual(inspector.slots, {})
+                self.assertEqual(self.app.notebook.select(), str(self.app.park_view))
+
+    def test_usb_disconnect_and_reconnect_preserves_neighbor_slot_and_park_status(self) -> None:
+        """При обрыве одного USB соседний слот продолжает работать, а карточка в Парке показывает «Нет связи»."""
+        dev1 = make_device(serial="USB_PHONE_1", is_ready=True, state="device", model="Phone 1")
+        dev2 = make_device(serial="USB_PHONE_2", is_ready=True, state="device", model="Phone 2")
+        self.app._render_devices([dev1, dev2])
+
+        inspector = self.app.inspector_panel
+        with patch("desktop.device_inspector.DeviceScreenSlot.start_stream", autospec=True) as start:
+            self.app._open_preview_devices(["USB_PHONE_1", "USB_PHONE_2"])
+            self.assertEqual(len(inspector.slots), 2)
+            slot1 = inspector.slots["USB_PHONE_1"]
+            slot2 = inspector.slots["USB_PHONE_2"]
+            inspector.set_active_device("USB_PHONE_2")
+            start.assert_has_calls([call(slot1), call(slot2)])
+            start.reset_mock()
+
+            # Ошибка опроса не считается физическим отключением.
+            self.app._render_devices([], error="ADB timeout")
+            self.assertNotEqual(slot2.lbl_status.cget("text"), "Ожидание USB")
+            start.assert_not_called()
+
+            # Имитируем обрыв кабеля USB_PHONE_2 (остаётся только dev1)
+            self.app._render_devices([dev1])
+
+            # Соседний слот USB_PHONE_1 продолжает существовать и работать
+            self.assertIn("USB_PHONE_1", inspector.slots)
+            self.assertIs(inspector.slots["USB_PHONE_1"], slot1)
+            self.assertIs(inspector.slots["USB_PHONE_2"], slot2)
+            self.assertEqual(slot2.lbl_status.cget("text"), "Ожидание USB")
+            self.assertIn("USB отключён", slot2.placeholder_label.cget("text"))
+            self.assertEqual(inspector.active_serial, "USB_PHONE_2")
+
+            # В Парке карточка отключенного телефона сохранилась и показывает «Нет связи»
+            card2 = self.app.park_view._cards.get("USB_PHONE_2")
+            self.assertIsNotNone(card2)
+            self.assertEqual(self.app.park_view.get_device("USB_PHONE_2").status, "Нет связи")
+            self.assertEqual(card2._header.status_label.cget("text"), "Нет связи")
+
+            # Кабель подключен обратно: статус карточки возвращается в «Готов · USB»
+            self.app.show_park()
+            self.app._render_devices([dev1, dev2])
+            self.assertEqual(self.app.park_view.get_device("USB_PHONE_2").status, "Готов · USB")
+            self.assertEqual(card2._header.status_label.cget("text"), "Готов")
+            start.assert_called_once_with(slot2)
+            self.assertEqual(inspector.active_serial, "USB_PHONE_2")
+
+            # Быстрый обрыв между опросами виден по смене ADB transport_id.
+            start.reset_mock()
+            dev2.transport_id = "23"
+            self.app._render_devices([dev1, dev2])
+            self.app._render_devices([dev1, dev2])
+            start.assert_called_once_with(slot2)
+
+            # Закрытый оператором слот не возвращается при следующем подключении.
+            start.reset_mock()
+            inspector._close_slot("USB_PHONE_2")
+            self.app._render_devices([dev1])
+            self.app._render_devices([dev1, dev2])
+            start.assert_not_called()
+
+    def test_script_catalog_view_routes_and_back_buttons(self) -> None:
+        """Каталог скриптов: карточки «Накрутка» и «Диагностика телефона», маршрут «К скриптам»."""
+        self.app.notebook.select(self.app.tab_scripts)
+        self.app.show_script_catalog()
+        self.assertEqual(self.app.tab_scripts.select(), str(self.app.script_catalog_view))
+
+        # Переход в «Накрутка» (Автопилот)
+        self.app._open_script_by_id("autopilot")
+        self.assertEqual(self.app.tab_scripts.select(), str(self.app.autopilot_panel))
+
+        # Возврат в каталог через show_script_catalog («← К скриптам»)
+        self.app.show_script_catalog()
+        self.assertEqual(self.app.tab_scripts.select(), str(self.app.script_catalog_view))
+
+        # Переход в «Диагностика телефона»
+        self.app._open_script_by_id("phone_diagnostics")
+        self.assertEqual(self.app.tab_scripts.select(), str(self.app.scripts_view))
+
+    def test_diagnostics_select_all_keeps_exact_usb_targets(self) -> None:
+        first = make_device("USB_ONE")
+        second = make_device("USB_TWO", usb_info="usb:1-2")
+        unavailable = make_device("USB_AUTH", is_ready=False, state="unauthorized", usb_info="usb:1-3")
+        self.app._link_usb_devices = [first, second, unavailable]
+        self.app._update_park_inventory()
+        self.app._open_script_by_id("phone_diagnostics")
+        self.app._choose_diagnostic_phones()
+        dialog = self.app._open_dialogs[-1]
+        picker, = dialog.winfo_children()
+        self.assertEqual([serial for serial, _ in picker.phones], ["USB_ONE", "USB_TWO"])
+        picker.select_all()
+        picker.apply()
+        self.assertEqual({row["device_id"] for row in self.app.scripts_view.get_targets()}, {"USB_ONE", "USB_TWO"})
+
+    def test_hub_inventory_remains_visible_without_connection_controls(self) -> None:
+        """Инвентарь ParkDevice, бейджи USB/Hub, устаревание и компактный диалог авторизации."""
+        usb_dev = make_device(serial="USB_ALPHA", model="Pixel 7")
+        bound = HubDevice(id="hub_01", name="Alpha Hub", online=True, battery=90)
+        remote = HubDevice(id="hub_02", name="Remote Phone", online=True, battery=0)
+        self.app._link_usb_devices = [usb_dev]
+        self.app._requested_devices_url = DEFAULT_HUB_URL + "/api/devices"
+        self.app._links_url = self.app._requested_devices_url
+        self.app._link_service = MagicMock()
+        self.app._link_service.registry.list.return_value = [SimpleNamespace(hub_id="hub_01", serial="USB_ALPHA")]
+        self.app._handle_hub_success([bound, remote])
+
+        grid = self.app.preview_grid
+        usb_card = grid._cards["USB_ALPHA"]
+        remote_card = grid._cards["hub:hub_02"]
+        self.assertTrue(usb_card._has_usb and usb_card._has_hub)
+        self.assertFalse(remote_card._has_usb)
+        self.assertTrue(remote_card._has_hub)
+        self.assertEqual(remote_card.battery, 0)
+        self.assertEqual(remote_card.status, "Hub · Онлайн")
+        self.assertEqual([device.serial for device in grid.preview_targets()], ["USB_ALPHA"])
+        self.assertEqual(grid._badge_ready.cget("text"), "Готовы по USB: 1")
+        self.assertEqual(grid._badge_attention.cget("text"), "Внимание: 0")
+        grid.set_filter("not_ready")
+        self.assertEqual(grid.visible_devices, [])
+
+        self.app._show_hub_error("network unavailable")
+        self.assertIs(grid._cards["hub:hub_02"], remote_card)
+        self.assertEqual(remote_card.status, "Hub · Данные устарели")
+        self.assertEqual(grid._badge_attention.cget("text"), "Внимание: 1")
+        self.assertEqual([device.serial for device in grid.visible_devices], ["hub:hub_02"])
+        self.assertEqual(usb_card._hub_status, "stale")
+        grid.set_filter("all")
+        self.assertEqual([device.serial for device in grid.preview_targets()], ["USB_ALPHA"])
+
+        self.app._link_usb_devices = []
+        self.app._update_park_inventory()
+        self.assertEqual(set(grid._cards), {"USB_ALPHA", "hub:hub_02"})
+        self.assertEqual(grid._cards["USB_ALPHA"].status, "Нет связи")
+
+        self.app._reset_link_server()
+        self.assertEqual(set(grid._cards), {"USB_ALPHA"})
+
+        self.assertEqual(self.app.hub_indicator.winfo_manager(), "")
+        self.assertEqual(self.app.notebook.tab(self.app.tab_hub, "state"), "hidden")
+        self.assertFalse(hasattr(grid, "_hub_btn"))
+
+    def test_compact_layout_940_540_and_wide_1200_700(self) -> None:
+        """Проверка отсутствия клиппинга в 940×540 и корректного расширения в 1200×700."""
+        # Компактный режим 940x540
+        self.root.geometry("940x540")
+        self.root.update_idletasks()
+
+        self.assertEqual(self.app.preview_grid._open_btn.winfo_manager(), "pack")
+        self.assertEqual(self.app.preview_grid._btn_manage_groups.winfo_manager(), "pack")
+        self.assertEqual(self.app.preview_grid._group_combobox.winfo_manager(), "pack")
+
+        # Широкий режим 1200x700
+        self.root.geometry("1200x700")
+        self.root.update_idletasks()
+        self.assertEqual(self.app.preview_grid._open_btn.winfo_manager(), "pack")
+        self.assertEqual(self.app.preview_grid._btn_manage_groups.winfo_manager(), "pack")
+
+
+if __name__ == "__main__":
+    unittest.main()

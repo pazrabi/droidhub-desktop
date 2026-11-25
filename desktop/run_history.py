@@ -1,0 +1,89 @@
+"""Read persisted script reports without opening the journal for writes."""
+
+from __future__ import annotations
+
+from contextlib import closing, contextmanager
+import json
+from pathlib import Path
+import sqlite3
+
+from desktop.run_store import SCHEMA_VERSION
+
+
+class RunHistoryError(Exception):
+    """An existing journal could not be read."""
+
+
+@contextmanager
+def _read(path: str | Path):
+    try:
+        database = Path(path).expanduser().resolve()
+        database.stat()
+    except FileNotFoundError:
+        yield None
+        return
+    except OSError as exc:
+        raise RunHistoryError(str(exc)) from exc
+
+    try:
+        with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True, timeout=1)) as conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("BEGIN")
+            version = conn.execute(
+                "SELECT value FROM schema_meta WHERE key='schema_version'"
+            ).fetchone()
+            if version is None or version["value"] != str(SCHEMA_VERSION):
+                raise RunHistoryError("Версия журнала запусков не поддерживается.")
+            yield conn
+    except (sqlite3.Error, json.JSONDecodeError, TypeError) as exc:
+        raise RunHistoryError(str(exc)) from exc
+
+
+def list_runs(
+    path: str | Path, *, limit: int = 50, before: tuple[int, str] | None = None,
+) -> list[dict]:
+    """Return newest runs first, using the last (created_at, run_id) as cursor."""
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise ValueError("limit must be an integer between 1 and 100")
+    with _read(path) as conn:
+        if conn is None:
+            return []
+        cursor = "" if before is None else "WHERE (r.created_at, r.run_id) < (?, ?)"
+        params = (limit,) if before is None else (*before, limit)
+        rows = conn.execute(
+            f"""SELECT r.run_id, r.scenario, r.status, r.created_at, r.parent_run_id,
+                       (SELECT COUNT(*) FROM run_targets WHERE run_id = r.run_id) AS target_count
+                FROM runs r {cursor}
+                ORDER BY r.created_at DESC, r.run_id DESC LIMIT ?""",
+            params,
+        )
+        return [dict(row) for row in rows]
+
+
+def get_run(path: str | Path, run_id: str) -> dict | None:
+    """Return the run and its ordered targets from one SQLite snapshot."""
+    with _read(path) as conn:
+        if conn is None:
+            return None
+        row = conn.execute(
+            """SELECT run_id, scenario, request_id, params, parent_run_id, status, created_at
+               FROM runs WHERE run_id = ?""",
+            (run_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        report = dict(row)
+        report["schema_version"] = SCHEMA_VERSION
+        report["params"] = json.loads(row["params"]) if row["params"] is not None else None
+        targets = []
+        for target in conn.execute(
+            "SELECT device_id, status, result FROM run_targets WHERE run_id = ? ORDER BY ord",
+            (run_id,),
+        ):
+            entry = dict(target)
+            result = entry.pop("result")
+            if result is not None:
+                entry["result"] = json.loads(result)
+            targets.append(entry)
+        report["targets"] = targets
+        return report

@@ -1,0 +1,116 @@
+"""Build an allowlisted support report and save it as a local ZIP archive."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+import zipfile
+from collections.abc import Mapping
+
+from desktop import readiness_scenario as scenario
+from desktop.usb_setup_status import USB_SETUP_STATUSES
+
+SCHEMA_VERSION = 1
+_COUNT_KEYS = (
+    "ready_count", "unauthorized_count", "offline_count", "ambiguous_count",
+    "unverified_count", "other_count",
+)
+_TARGET_STATUSES = {"queued", "running", "succeeded", "failed", "cancelled"}
+_RUN_STATUSES = _TARGET_STATUSES | {"partial"}
+_STEPS = {scenario.STEP_TRANSPORT, scenario.STEP_ANDROID_VERSION, scenario.STEP_BATTERY,
+          scenario.STEP_CHECK_THRESHOLD, scenario.STEP_FRAME}
+_CODES = {scenario.USB_DISCONNECTED, scenario.ADB_UNAUTHORIZED, scenario.TIMEOUT,
+          scenario.PROBE_FAILED, scenario.BATTERY_LOW, scenario.INVALID_FRAME, "RUN_INTERRUPTED"}
+_VERSION = re.compile(r"[0-9]{1,3}(?:\.[0-9]{1,3}){1,2}")
+
+
+def _mapping(value, field: str) -> Mapping:
+    if not isinstance(value, Mapping):
+        raise ValueError(f"{field}: expected mapping")
+    return value
+
+
+def _enum(value, allowed, field: str):
+    if not isinstance(value, str) or value not in allowed:
+        raise ValueError(f"{field}: unsupported value")
+    return value
+
+
+def _number(value, maximum: int, field: str) -> int:
+    if type(value) is not int or not 0 <= value <= maximum:
+        raise ValueError(f"{field}: expected bounded integer")
+    return value
+
+
+def _result(raw) -> dict | None:
+    if raw is None:
+        return None
+    result = _mapping(raw, "result")
+    clean = {}
+    for key, allowed in (("code", _CODES), ("step", _STEPS), ("last_ok_step", _STEPS)):
+        value = result.get(key)
+        clean[key] = _enum(value, allowed, key) if value is not None else None
+    battery = result.get("battery")
+    clean["battery"] = _number(battery, 100, "battery") if battery is not None else None
+    safe_retry = result.get("safe_retry")
+    if safe_retry is not None and type(safe_retry) is not bool:
+        raise ValueError("safe_retry: expected boolean")
+    clean["safe_retry"] = safe_retry
+    return clean
+
+
+def _build(setup: Mapping, versions: Mapping, run: Mapping | None, *, labelled: bool) -> dict:
+    setup = _mapping(setup, "setup")
+    versions = _mapping(versions, "versions")
+    clean_setup = {"status": _enum(setup.get("status"), USB_SETUP_STATUSES, "setup.status")}
+    clean_setup.update({key: _number(setup.get(key, 0), 10_000, key) for key in _COUNT_KEYS})
+    tools = {}
+    for tool, version in versions.items():
+        _enum(tool, {"adb", "scrcpy"}, "versions")
+        if not isinstance(version, str) or not _VERSION.fullmatch(version):
+            raise ValueError("Invalid tool version")
+        tools[tool] = version
+
+    clean_run = None
+    if run is not None:
+        run = _mapping(run, "run")
+        clean_run = {"status": _enum(run.get("status"), _RUN_STATUSES, "run.status"), "targets": []}
+        targets = run.get("targets", [])
+        if not isinstance(targets, (tuple, list)) or len(targets) > 10_000:
+            raise ValueError("run.targets: expected a bounded list")
+        for position, item in enumerate(targets, 1):
+            target = _mapping(item, "target")
+            label = f"Device {position}"
+            if labelled and target.get("device_label") != label:
+                raise ValueError("Invalid device label")
+            clean_run["targets"].append({
+                "device_label": label,
+                "status": _enum(target.get("status"), _TARGET_STATUSES, "target.status"),
+                "result": _result(target.get("result")),
+            })
+    return {"schema_version": SCHEMA_VERSION, "setup": clean_setup, "versions": tools, "run": clean_run}
+
+
+def build_support_report(*, setup: Mapping, versions: Mapping, run: Mapping | None = None) -> dict:
+    return _build(setup, versions, run, labelled=False)
+
+
+def write_support_archive(path: str | Path, report: Mapping) -> Path:
+    report = _mapping(report, "report")
+    if type(report.get("schema_version")) is not int or report["schema_version"] != SCHEMA_VERSION:
+        raise ValueError("Unsupported schema_version")
+    clean = _build(report.get("setup"), report.get("versions"), report.get("run"), labelled=True)
+    dest = Path(path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=dest.parent, suffix=".zip.tmp", delete=False) as tmp:
+        staging = Path(tmp.name)
+    try:
+        with zipfile.ZipFile(staging, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("diagnostics.json", json.dumps(clean, indent=2, ensure_ascii=False))
+        os.replace(staging, dest)
+    finally:
+        staging.unlink(missing_ok=True)
+    return dest
