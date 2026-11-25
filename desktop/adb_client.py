@@ -191,6 +191,31 @@ def parse_adb_devices_output(output: str) -> list[DeviceInfo]:
     return devices
 
 
+def apply_windows_usb_enrichment(
+    devices: list[DeviceInfo],
+    transport_types: dict[tuple[str, str], str],
+) -> None:
+    """Уточняет тип подключения устройств на основе типизированного снимка ADB.
+
+    На Windows ``adb devices -l`` не всегда печатает ``usb:<путь>``.
+    Снимок ``host:track-devices-proto-text`` содержит точный ``connection_type``
+    (USB или SOCKET) для каждого транспорта; применяем его к готовому списку.
+
+    Сопоставление строго по паре (serial, transport_id) — изменение одного из
+    полей означает другой транспорт и расхождение игнорируется.
+    """
+    for device in devices:
+        if device.transport_id is None:
+            continue
+        transport_type = transport_types.get((device.serial, device.transport_id))
+        if transport_type == "USB" and not device.is_network and not device.usb_info:
+            device.usb_info = f"transport:{device.transport_id}"
+        elif transport_type == "SOCKET":
+            device.usb_info = None
+            device.is_network = True
+            device.connection_type = "Сетевое (ADB TCP/IP)"
+
+
 class AdbClient:
     """Безопасный клиент для взаимодействия с локальным сервером ADB."""
 
@@ -244,14 +269,7 @@ class AdbClient:
             not device.usb_info and not device.is_network for device in devices
         ):
             transport_types = read_local_transport_types()
-            for device in devices:
-                transport_type = transport_types.get((device.serial, device.transport_id))
-                if transport_type == "USB" and not device.is_network and not device.usb_info:
-                    device.usb_info = f"transport:{device.transport_id}"
-                elif transport_type == "SOCKET":
-                    device.usb_info = None
-                    device.is_network = True
-                    device.connection_type = "Сетевое (ADB TCP/IP)"
+            apply_windows_usb_enrichment(devices, transport_types)
         return devices
 
     def start_server(self) -> bool:

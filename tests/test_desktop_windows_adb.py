@@ -15,7 +15,7 @@ def test_reads_first_typed_adb_snapshot(monkeypatch):
     frame = b"OKAY" + f"{len(snapshot):04x}".encode() + snapshot
     with patch("desktop.windows_adb.socket.create_connection") as connect:
         conn = connect.return_value.__enter__.return_value
-        conn.makefile.return_value = BytesIO(frame + b"0000")
+        conn.recv.side_effect = BytesIO(frame + b"0000").read
         assert read_local_transport_types() == {("USB_A", "5"): "USB", ("REMOTE", "7"): "SOCKET"}
     conn.sendall.assert_called_once_with(b"001dhost:track-devices-proto-text")
 
@@ -24,7 +24,7 @@ def test_reads_first_typed_adb_snapshot(monkeypatch):
 def test_does_not_use_malformed_or_truncated_snapshot(frame, monkeypatch):
     monkeypatch.setattr("desktop.windows_adb.os.environ", {})
     conn = MagicMock()
-    conn.makefile.return_value = BytesIO(frame)
+    conn.recv.side_effect = BytesIO(frame).read
     with patch("desktop.windows_adb.socket.create_connection") as connect:
         connect.return_value.__enter__.return_value = conn
         assert not read_local_transport_types()
@@ -35,3 +35,14 @@ def test_does_not_cross_check_an_alternate_adb_server(monkeypatch):
     with patch("desktop.windows_adb.socket.create_connection") as connect:
         assert not read_local_transport_types()
         connect.assert_not_called()
+
+
+def test_partial_reads_share_one_deadline(monkeypatch):
+    monkeypatch.setattr("desktop.windows_adb.os.environ", {})
+    clock = iter((0.0, 0.1, 0.2, 0.7, 1.1))
+    monkeypatch.setattr("desktop.windows_adb.monotonic", lambda: next(clock))
+    with patch("desktop.windows_adb.socket.create_connection") as connect:
+        conn = connect.return_value.__enter__.return_value
+        conn.recv.return_value = b"OK"
+        assert read_local_transport_types(timeout=1.0) == {}
+        conn.recv.assert_called_once_with(8)

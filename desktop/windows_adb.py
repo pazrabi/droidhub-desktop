@@ -6,9 +6,28 @@ import json
 import os
 import re
 import socket
+from time import monotonic
 
 
-def read_local_transport_types() -> dict[tuple[str, str], str]:
+def _remaining(deadline: float) -> float:
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise TimeoutError
+    return remaining
+
+
+def _receive_exactly(conn: socket.socket, size: int, deadline: float) -> bytes:
+    chunks = bytearray()
+    while len(chunks) < size:
+        conn.settimeout(_remaining(deadline))
+        chunk = conn.recv(size - len(chunks))
+        if not chunk:
+            break
+        chunks.extend(chunk)
+    return bytes(chunks)
+
+
+def read_local_transport_types(timeout: float = 1.0) -> dict[tuple[str, str], str]:
     # Query the same stock local ADB server as "adb devices -l". Alternative
     # server endpoints may have independent transport IDs, so skip enrichment.
     if any(os.environ.get(key) for key in (
@@ -17,15 +36,16 @@ def read_local_transport_types() -> dict[tuple[str, str], str]:
         return {}
 
     request = b"host:track-devices-proto-text"
+    deadline = monotonic() + timeout
     try:
-        with socket.create_connection(("127.0.0.1", 5037), timeout=1.0) as conn:
+        with socket.create_connection(("127.0.0.1", 5037), timeout=_remaining(deadline)) as conn:
+            conn.settimeout(_remaining(deadline))
             conn.sendall(f"{len(request):04x}".encode("ascii") + request)
-            with conn.makefile("rb") as reader:
-                header = re.fullmatch(rb"OKAY([0-9a-fA-F]{4})", reader.read(8))
-                if header is None:
-                    return {}
-                size = int(header[1], 16)
-                payload = reader.read(size)
+            header = re.fullmatch(rb"OKAY([0-9a-fA-F]{4})", _receive_exactly(conn, 8, deadline))
+            if header is None:
+                return {}
+            size = int(header[1], 16)
+            payload = _receive_exactly(conn, size, deadline)
     except OSError:
         return {}
     if len(payload) != size:

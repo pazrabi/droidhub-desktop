@@ -5,14 +5,21 @@ from __future__ import annotations
 from io import BytesIO
 import re
 import subprocess
+import sys
 from time import monotonic
 
-from desktop.adb_client import DeviceInfo, NO_CONSOLE, parse_adb_devices_output
+from desktop.adb_client import (
+    DeviceInfo,
+    NO_CONSOLE,
+    apply_windows_usb_enrichment,
+    parse_adb_devices_output,
+)
 from desktop.readiness_scenario import (
     ADB_UNAUTHORIZED, INVALID_FRAME, MAX_FRAME_PIXELS,
     PROBE_FAILED, TIMEOUT, USB_DISCONNECTED, ProbeError,
 )
 from desktop.usb_screen import MAX_PNG_BYTES
+from desktop.windows_adb import read_local_transport_types
 
 
 class USBReadinessProbe:
@@ -50,6 +57,20 @@ class USBReadinessProbe:
 
     def _transport(self, device_id: str, deadline: float) -> DeviceInfo:
         devices = parse_adb_devices_output(self._adb(["devices", "-l"], deadline))
+        # Единый источник классификации USB/SOCKET для Windows: применяем то же
+        # уточнение, что и AdbClient.list_devices(), до проверки usb_info.
+        # Уточнение нужно только если есть устройства без явного usb: и не сетевые.
+        if sys.platform == "win32" and any(
+            not d.usb_info and not d.is_network for d in devices
+        ):
+            # Проверяем бюджет до TCP-коннекта: просроченный дедлайн запрещает вызов.
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise ProbeError(TIMEOUT)
+            transport_types = read_local_transport_types(timeout=min(remaining, 1.0))
+            if monotonic() >= deadline:
+                raise ProbeError(TIMEOUT)
+            apply_windows_usb_enrichment(devices, transport_types)
         matches = [device for device in devices if device.serial == device_id]
         if not matches:
             raise ProbeError(USB_DISCONNECTED)
