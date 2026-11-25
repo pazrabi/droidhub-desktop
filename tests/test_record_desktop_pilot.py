@@ -18,10 +18,13 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import selectors
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from typing import Callable
 import unittest
 from unittest import mock
 
@@ -53,6 +56,63 @@ class TestPilotRecorder(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.tmp_dir.cleanup()
+
+    def _cleanup_subprocess(self, proc: subprocess.Popen[str]) -> None:
+        """Гарантированно завершает дочерний процесс и закрывает его каналы."""
+        try:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(timeout=5.0)
+        finally:
+            for stream in (proc.stdin, proc.stdout):
+                if stream is not None:
+                    stream.close()
+
+    def _start_ready_subprocess(self, script: str, *, timeout: float = 5.0) -> subprocess.Popen[str]:
+        """Запускает дочерний процесс и детерминированно ждёт сигнала готовности 'ready'."""
+        proc = subprocess.Popen(
+            [sys.executable, "-c", script],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+        )
+        self.addCleanup(self._cleanup_subprocess, proc)
+
+        assert proc.stdout is not None
+        selector = selectors.DefaultSelector()
+        try:
+            selector.register(proc.stdout, selectors.EVENT_READ)
+            deadline = time.monotonic() + timeout
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Дочерний процесс не подтвердил готовность до истечения дедлайна")
+                events = selector.select(timeout=remaining)
+                if not events:
+                    raise TimeoutError("Дочерний процесс не подтвердил готовность до истечения дедлайна")
+                line = proc.stdout.readline()
+                if not line:
+                    raise AssertionError(
+                        f"Дочерний процесс завершился до сигнала готовности (код={proc.poll()})"
+                    )
+                if line.strip() == "ready":
+                    return proc
+        finally:
+            selector.close()
+
+    def _run_with_shutdown_action(self, recorder: PilotRecorder, action: Callable[[], None]):
+        """Выполняет действие при входе в фазу ожидания закрытия."""
+        wait_for_shutdown = recorder._wait_for_desktop_shutdown
+
+        def synchronized_wait():
+            action()
+            return wait_for_shutdown()
+
+        with mock.patch.object(recorder, "_wait_for_desktop_shutdown", side_effect=synchronized_wait) as wait:
+            summary = recorder.run()
+        wait.assert_called_once()
+        return summary
 
     def test_short_run_recording_and_soak_report_reading(self) -> None:
         """Короткий прогон на имитаторах и прямое чтение отчётчиком soak_report."""
@@ -417,7 +477,7 @@ class TestPilotRecorder(unittest.TestCase):
         def mock_usb(_s: str) -> bool:
             return usb_polls.pop(0) if usb_polls else True
 
-        t_start = time.monotonic()
+        shutdown_entered = threading.Event()
 
         with open(self.output_jsonl, "x", encoding="utf-8") as f:
             recorder = PilotRecorder(
@@ -431,15 +491,23 @@ class TestPilotRecorder(unittest.TestCase):
                 max_duration_sec=0.25,
                 sample_interval=0.03,
                 poll_interval=0.01,
-                desktop_shutdown_timeout=0.1,
+                desktop_shutdown_timeout=0.5,
                 run_diagnostics_fn=lambda *a, **kw: mock_report,
                 get_run_fn=lambda _p, rid: db_store.get(rid),
                 check_usb_fn=mock_usb,
                 get_rss_fn=mock_rss,
-                is_alive_fn=lambda _p: (time.monotonic() - t_start) < 0.28,  # Desktop закрывается после наблюдения
-                get_exit_code_fn=lambda _p: 0 if (time.monotonic() - t_start) >= 0.28 else None,
+                # Desktop остаётся живым весь основной цикл и закрывается в фазе ожидания выхода
+                is_alive_fn=lambda _p: not shutdown_entered.is_set(),
+                get_exit_code_fn=lambda _p: 0 if shutdown_entered.is_set() else None,
                 get_children_fn=lambda _p: 0,
             )
+            orig_wait = recorder._wait_for_desktop_shutdown
+
+            def mark_shutdown_wait():
+                shutdown_entered.set()
+                return orig_wait()
+
+            recorder._wait_for_desktop_shutdown = mark_shutdown_wait
             summary = recorder.run()
 
         self.assertEqual(summary["runs_recorded"], 1)
@@ -558,7 +626,9 @@ class TestPilotRecorder(unittest.TestCase):
                 buf[0] = 54321
                 return 1  # 1 процесс
 
-        with mock.patch("ctypes.CDLL", return_value=MockLibc()):
+        with mock.patch("scripts.record_desktop_pilot.sys.platform", "darwin"), mock.patch(
+            "ctypes.CDLL", return_value=MockLibc()
+        ):
             count = get_remaining_children_count(1234)
             self.assertEqual(count, 1, "При возврате 1 функция должна возвращать 1, а не 0")
 
@@ -803,8 +873,9 @@ class TestPilotRecorder(unittest.TestCase):
         mock_report = {"run_id": "r-deadline", "status": "succeeded"}
         db_store = {"r-deadline": {"run_id": "r-deadline", "status": "succeeded"}}
 
-        def slow_diag(*_a, **_kw):
-            time.sleep(0.04)
+        def diag_crossing_deadline(*_a, **_kw):
+            # Детерминированно переводим часы начала назад, чтобы дедлайн наступил во время диагностики
+            recorder.start_mono -= 10.0
             return mock_report
 
         with open(self.output_jsonl, "x", encoding="utf-8") as f:
@@ -815,9 +886,9 @@ class TestPilotRecorder(unittest.TestCase):
                 track_device="DEVICE_SERIAL_A",
                 desktop_pid=12345,
                 runs_limit=1,
-                max_duration_sec=0.02,  # Дедлайн наступит пока slow_diag работает
+                max_duration_sec=5.0,
                 poll_interval=0.005,
-                run_diagnostics_fn=slow_diag,
+                run_diagnostics_fn=diag_crossing_deadline,
                 get_run_fn=lambda _p, rid: db_store.get(rid),
                 check_usb_fn=lambda _s: True,
                 get_rss_fn=lambda _p: 140.0,
@@ -842,9 +913,9 @@ class TestPilotRecorder(unittest.TestCase):
                 track_device="DEVICE_SERIAL_A",
                 desktop_pid=12345,
                 runs_limit=1,
-                max_duration_sec=0.02,
+                max_duration_sec=5.0,
                 poll_interval=0.005,
-                run_diagnostics_fn=slow_diag,
+                run_diagnostics_fn=diag_crossing_deadline,
                 get_run_fn=lambda _p, _rid: None,  # SQLite не подтверждает запуск!
                 check_usb_fn=lambda _s: True,
                 get_rss_fn=lambda _p: 140.0,
@@ -861,132 +932,134 @@ class TestPilotRecorder(unittest.TestCase):
 
     def test_clean_desktop_shutdown_on_real_subprocess(self) -> None:
         """Проверка штатного закрытия Desktop на реальном отдельном тестовом процессе (код выхода 0)."""
-        import threading
-
-        # Запускаем реальный процесс Desktop с перехватом SIGTERM для чистого выхода (код 0)
+        # Запускаем реальный процесс Desktop с перехватом SIGTERM и сигналом готовности
         script = (
             "import signal, sys, time\n"
             "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\n"
-            "time.sleep(10)\n"
+            "sys.stdout.write('ready\\n')\n"
+            "sys.stdout.flush()\n"
+            "time.sleep(30)\n"
         )
-        proc = subprocess.Popen([sys.executable, "-c", script])
-        try:
-            # Через 0.1 с штатно завершаем процесс
-            def close_proc_later():
-                time.sleep(0.1)
+        proc = self._start_ready_subprocess(script)
+
+        with open(self.output_jsonl, "x", encoding="utf-8") as f:
+            recorder = PilotRecorder(
+                f,
+                db_path=self.db_path,
+                devices=self.target_serials,
+                track_device="DEVICE_SERIAL_A",
+                desktop_proc=proc,
+                is_long=True,
+                runs_limit=1,
+                max_duration_sec=0.05,
+                poll_interval=0.01,
+                desktop_shutdown_timeout=2.0,
+                run_diagnostics_fn=lambda *a, **kw: {"run_id": "r-proc", "status": "succeeded"},
+                get_run_fn=lambda _p, rid: {"run_id": rid, "status": "succeeded"},
+                check_usb_fn=lambda _s: True,
+                get_rss_fn=lambda _p: 155.0,
+                get_children_fn=lambda _p: 0,
+            )
+
+            def terminate_cleanly() -> None:
                 proc.terminate()
-                proc.wait()
+                proc.wait(timeout=5.0)
 
-            timer_thread = threading.Thread(target=close_proc_later, daemon=True)
-            timer_thread.start()
+            summary = self._run_with_shutdown_action(recorder, terminate_cleanly)
 
-            with open(self.output_jsonl, "x", encoding="utf-8") as f:
-                recorder = PilotRecorder(
-                    f,
-                    db_path=self.db_path,
-                    devices=self.target_serials,
-                    track_device="DEVICE_SERIAL_A",
-                    desktop_proc=proc,
-                    is_long=True,
-                    runs_limit=1,
-                    max_duration_sec=0.05,
-                    poll_interval=0.01,
-                    desktop_shutdown_timeout=2.0,
-                    run_diagnostics_fn=lambda *a, **kw: {"run_id": "r-proc", "status": "succeeded"},
-                    get_run_fn=lambda _p, rid: {"run_id": rid, "status": "succeeded"},
-                    check_usb_fn=lambda _s: True,
-                    get_rss_fn=lambda _p: 155.0,
-                    get_children_fn=lambda _p: 0,
-                )
-                summary = recorder.run()
-
-            timer_thread.join()
-
-            self.assertTrue(summary["has_shutdown"], "При штатном закрытии процесса должен записаться shutdown")
-            self.assertEqual(summary["remaining_children"], 0)
-            soak_rep = parse_soak_file(self.output_jsonl, warmup_sec=0.0)
-            self.assertTrue(soak_rep.input_completeness.is_complete)
-            self.assertEqual(soak_rep.shutdown.remaining_children, 0)
-            self.assertEqual(soak_rep.shutdown.crashes, 0)
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait()
+        self.assertTrue(summary["has_shutdown"], "При штатном закрытии процесса должен записаться shutdown")
+        self.assertEqual(summary["remaining_children"], 0)
+        soak_rep = parse_soak_file(self.output_jsonl, warmup_sec=0.0)
+        self.assertTrue(soak_rep.input_completeness.is_complete)
+        self.assertEqual(soak_rep.shutdown.remaining_children, 0)
+        self.assertEqual(soak_rep.shutdown.crashes, 0)
 
     def test_forced_kill_of_desktop_subprocess_detected_as_crash(self) -> None:
         """Принудительное завершение наблюдаемого процесса (kill -9) в окне ожидания фиксируется как crash."""
-        import threading
-
         out_kill = Path(self.tmp_dir.name) / "output_kill.jsonl"
         db_kill = Path(self.tmp_dir.name) / "test_kill.sqlite3"
 
-        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"])
-        try:
-            def kill_proc_later():
-                time.sleep(0.1)
+        script = (
+            "import sys, time\n"
+            "sys.stdout.write('ready\\n')\n"
+            "sys.stdout.flush()\n"
+            "time.sleep(30)\n"
+        )
+        proc = self._start_ready_subprocess(script)
+
+        with open(out_kill, "x", encoding="utf-8") as f:
+            recorder = PilotRecorder(
+                f,
+                db_path=db_kill,
+                devices=self.target_serials,
+                track_device="DEVICE_SERIAL_A",
+                desktop_proc=proc,
+                is_long=True,
+                runs_limit=1,
+                max_duration_sec=0.05,
+                poll_interval=0.01,
+                desktop_shutdown_timeout=2.0,
+                run_diagnostics_fn=lambda *a, **kw: {"run_id": "r-kill", "status": "succeeded"},
+                get_run_fn=lambda _p, rid: {"run_id": rid, "status": "succeeded"},
+                check_usb_fn=lambda _s: True,
+                get_rss_fn=lambda _p: 155.0,
+                get_children_fn=lambda _p: 0,
+            )
+
+            def force_kill() -> None:
                 proc.kill()  # Отправляет SIGKILL (код выхода -9)
-                proc.wait()
+                proc.wait(timeout=5.0)
 
-            timer_thread = threading.Thread(target=kill_proc_later, daemon=True)
-            timer_thread.start()
+            summary = self._run_with_shutdown_action(recorder, force_kill)
 
-            with open(out_kill, "x", encoding="utf-8") as f:
-                recorder = PilotRecorder(
-                    f,
-                    db_path=db_kill,
-                    devices=self.target_serials,
-                    track_device="DEVICE_SERIAL_A",
-                    desktop_proc=proc,
-                    is_long=True,
-                    runs_limit=1,
-                    max_duration_sec=0.05,
-                    poll_interval=0.01,
-                    desktop_shutdown_timeout=2.0,
-                    run_diagnostics_fn=lambda *a, **kw: {"run_id": "r-kill", "status": "succeeded"},
-                    get_run_fn=lambda _p, rid: {"run_id": rid, "status": "succeeded"},
-                    check_usb_fn=lambda _s: True,
-                    get_rss_fn=lambda _p: 155.0,
-                    get_children_fn=lambda _p: 0,
-                )
-                summary = recorder.run()
-
-            timer_thread.join()
-
-            self.assertEqual(summary["crashes"], 1, "Принудительный выход с кодом -9 должен учитываться как сбой")
-            self.assertTrue(summary["has_shutdown"], "Для подтверждённого завершения (сбоя) должна создаваться запись shutdown")
-            soak_rep = parse_soak_file(out_kill, warmup_sec=0.0)
-            self.assertEqual(soak_rep.status, "fail", "Статус отчёта должен быть fail из-за зафиксированного сбоя")
-            self.assertEqual(soak_rep.shutdown.crashes, 1)
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait()
+        self.assertEqual(summary["crashes"], 1, "Принудительный выход с кодом -9 должен учитываться как сбой")
+        self.assertTrue(summary["has_shutdown"], "Для подтверждённого завершения (сбоя) должна создаваться запись shutdown")
+        soak_rep = parse_soak_file(out_kill, warmup_sec=0.0)
+        self.assertEqual(soak_rep.status, "fail", "Статус отчёта должен быть fail из-за зафиксированного сбоя")
+        self.assertEqual(soak_rep.shutdown.crashes, 1)
 
     def test_managed_desktop_exit_before_deadline_counts_as_failure(self) -> None:
+        """Раннее завершение управляемого процесса до дедлайна наблюдения фиксируется как сбой."""
         output = Path(self.tmp_dir.name) / "early_exit.jsonl"
         database = Path(self.tmp_dir.name) / "early_exit.sqlite3"
-        with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.15)"]) as process:
-            with output.open("x", encoding="utf-8") as handle:
-                recorder = PilotRecorder(
-                    handle,
-                    db_path=database,
-                    devices=self.target_serials,
-                    track_device=self.target_serials[0],
-                    desktop_proc=process,
-                    is_long=True,
-                    runs_limit=1,
-                    max_duration_sec=0.6,
-                    poll_interval=0.01,
-                    run_diagnostics_fn=lambda *a, **kw: {"run_id": "early", "status": "succeeded"},
-                    get_run_fn=lambda _path, run_id: {"run_id": run_id, "status": "succeeded"},
-                    check_usb_fn=lambda _serial: True,
-                    get_rss_fn=lambda _pid: 155.0,
-                    get_children_fn=lambda _pid: 0,
-                )
-                report = recorder.run()
-            self.assertEqual(process.wait(timeout=2), 0)
+        script = (
+            "import sys\n"
+            "sys.stdout.write('ready\\n')\n"
+            "sys.stdout.flush()\n"
+            "sys.stdin.read(1)\n"
+        )
+        process = self._start_ready_subprocess(script)
+
+        def trigger_early_exit(*_a, **_kw):
+            # Закрываем stdin уже внутри основного цикла наблюдения, чтобы процесс вышел с кодом 0 до дедлайна
+            if process.stdin is not None and not process.stdin.closed:
+                process.stdin.close()
+            process.wait(timeout=5.0)
+            return {"run_id": "early", "status": "succeeded"}
+
+        with output.open("x", encoding="utf-8") as handle:
+            recorder = PilotRecorder(
+                handle,
+                db_path=database,
+                devices=self.target_serials,
+                track_device=self.target_serials[0],
+                desktop_proc=process,
+                is_long=True,
+                runs_limit=1,
+                max_duration_sec=0.4,
+                poll_interval=0.01,
+                desktop_shutdown_timeout=1.0,
+                run_diagnostics_fn=trigger_early_exit,
+                get_run_fn=lambda _path, run_id: {"run_id": run_id, "status": "succeeded"},
+                check_usb_fn=lambda _serial: True,
+                get_rss_fn=lambda _pid: 155.0,
+                get_children_fn=lambda _pid: 0,
+            )
+            report = recorder.run()
+        self.assertEqual(process.wait(timeout=2.0), 0)
 
         self.assertEqual(report["crashes"], 1)
+        self.assertTrue(report["has_shutdown"])
         self.assertEqual(parse_soak_file(output, warmup_sec=0.0).status, "fail")
 
     def test_external_pid_disappearance_leaves_journal_incomplete(self) -> None:
@@ -994,7 +1067,7 @@ class TestPilotRecorder(unittest.TestCase):
         out_ext = Path(self.tmp_dir.name) / "output_ext.jsonl"
         db_ext = Path(self.tmp_dir.name) / "test_ext.sqlite3"
 
-        t_start = time.monotonic()
+        shutdown_entered = threading.Event()
         with open(out_ext, "x", encoding="utf-8") as f:
             recorder = PilotRecorder(
                 f,
@@ -1006,14 +1079,22 @@ class TestPilotRecorder(unittest.TestCase):
                 runs_limit=1,
                 max_duration_sec=0.05,
                 poll_interval=0.01,
-                desktop_shutdown_timeout=0.2,
+                desktop_shutdown_timeout=0.5,
                 run_diagnostics_fn=lambda *a, **kw: {"run_id": "r-ext", "status": "succeeded"},
                 get_run_fn=lambda _p, rid: {"run_id": rid, "status": "succeeded"},
                 check_usb_fn=lambda _s: True,
                 get_rss_fn=lambda _p: 155.0,
-                is_alive_fn=lambda _p: (time.monotonic() - t_start) < 0.08,  # Исчезает в окне ожидания
+                # Внешний PID жив во время наблюдения и исчезает в окне ожидания выхода
+                is_alive_fn=lambda _p: not shutdown_entered.is_set(),
                 get_children_fn=lambda _p: 0,
             )
+            orig_wait = recorder._wait_for_desktop_shutdown
+
+            def mark_shutdown_wait():
+                shutdown_entered.set()
+                return orig_wait()
+
+            recorder._wait_for_desktop_shutdown = mark_shutdown_wait
             summary = recorder.run()
 
         self.assertFalse(summary["has_shutdown"], "Для внешнего PID без подтверждения кода выхода shutdown не должен создаваться")
@@ -1023,65 +1104,60 @@ class TestPilotRecorder(unittest.TestCase):
 
     def test_unrelated_process_termination_does_not_affect_desktop(self) -> None:
         """Завершение стороннего процесса не подменяет закрытие наблюдаемого Desktop."""
-        import threading
-
         out_unrel = Path(self.tmp_dir.name) / "output_unrel.jsonl"
         db_unrel = Path(self.tmp_dir.name) / "test_unrel.sqlite3"
 
         script_desktop = (
             "import signal, sys, time\n"
             "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\n"
-            "time.sleep(10)\n"
+            "sys.stdout.write('ready\\n')\n"
+            "sys.stdout.flush()\n"
+            "time.sleep(30)\n"
         )
-        desktop_proc = subprocess.Popen([sys.executable, "-c", script_desktop])
-        other_proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"])
+        script_other = (
+            "import sys, time\n"
+            "sys.stdout.write('ready\\n')\n"
+            "sys.stdout.flush()\n"
+            "time.sleep(30)\n"
+        )
+        desktop_proc = self._start_ready_subprocess(script_desktop)
+        other_proc = self._start_ready_subprocess(script_other)
 
-        try:
-            def kill_other_then_clean_desktop():
-                time.sleep(0.08)
-                other_proc.kill()
-                other_proc.wait()
-                time.sleep(0.08)
+        def kill_other_during_observation(*_a, **_kw):
+            # Убиваем сторонний процесс в фазе активного наблюдения за Desktop
+            other_proc.kill()
+            other_proc.wait(timeout=5.0)
+            return {"run_id": "r-unrelated", "status": "succeeded"}
+
+        with open(out_unrel, "x", encoding="utf-8") as f:
+            recorder = PilotRecorder(
+                f,
+                db_path=db_unrel,
+                devices=self.target_serials,
+                track_device="DEVICE_SERIAL_A",
+                desktop_proc=desktop_proc,
+                is_long=True,
+                runs_limit=1,
+                max_duration_sec=0.05,
+                poll_interval=0.01,
+                desktop_shutdown_timeout=2.0,
+                run_diagnostics_fn=kill_other_during_observation,
+                get_run_fn=lambda _p, rid: {"run_id": rid, "status": "succeeded"},
+                check_usb_fn=lambda _s: True,
+                get_rss_fn=lambda _p: 155.0,
+                get_children_fn=lambda _p: 0,
+            )
+
+            def terminate_desktop_cleanly() -> None:
                 desktop_proc.terminate()
-                desktop_proc.wait()
+                desktop_proc.wait(timeout=5.0)
 
-            timer_thread = threading.Thread(target=kill_other_then_clean_desktop, daemon=True)
-            timer_thread.start()
+            summary = self._run_with_shutdown_action(recorder, terminate_desktop_cleanly)
 
-            with open(out_unrel, "x", encoding="utf-8") as f:
-                recorder = PilotRecorder(
-                    f,
-                    db_path=db_unrel,
-                    devices=self.target_serials,
-                    track_device="DEVICE_SERIAL_A",
-                    desktop_proc=desktop_proc,
-                    is_long=True,
-                    runs_limit=1,
-                    max_duration_sec=0.05,
-                    poll_interval=0.01,
-                    desktop_shutdown_timeout=2.0,
-                    run_diagnostics_fn=lambda *a, **kw: {"run_id": "r-unrelated", "status": "succeeded"},
-                    get_run_fn=lambda _p, rid: {"run_id": rid, "status": "succeeded"},
-                    check_usb_fn=lambda _s: True,
-                    get_rss_fn=lambda _p: 155.0,
-                    get_children_fn=lambda _p: 0,
-                )
-                summary = recorder.run()
-
-            timer_thread.join()
-
-            self.assertTrue(summary["has_shutdown"], "После закрытия целевого Desktop должен быть shutdown")
-            self.assertEqual(summary["crashes"], 0, "Гибель стороннего процесса не должна учитываться как сбой Desktop")
-            soak_rep = parse_soak_file(out_unrel, warmup_sec=0.0)
-            self.assertEqual(soak_rep.shutdown.crashes, 0)
-        finally:
-            if desktop_proc.poll() is None:
-                desktop_proc.kill()
-                desktop_proc.wait()
-            if other_proc.poll() is None:
-                other_proc.kill()
-                other_proc.wait()
-
+        self.assertTrue(summary["has_shutdown"], "После закрытия целевого Desktop должен быть shutdown")
+        self.assertEqual(summary["crashes"], 0, "Гибель стороннего процесса не должна учитываться как сбой Desktop")
+        soak_rep = parse_soak_file(out_unrel, warmup_sec=0.0)
+        self.assertEqual(soak_rep.shutdown.crashes, 0)
 
 if __name__ == "__main__":
     unittest.main()
