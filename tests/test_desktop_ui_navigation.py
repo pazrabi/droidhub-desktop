@@ -173,6 +173,26 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
             start.assert_not_called()
         self.assertIn("В очереди на запуск окон scrcpy: 5", self.app.status_msg_label.cget("text"))
 
+    def test_inspector_and_external_queue_do_not_share_one_phone(self) -> None:
+        serial = "PHONE_A"
+        self.app._render_devices([make_device(serial)])
+        panel = self.app.inspector_panel
+        with (
+            patch.object(self.app.launch_queue, "is_queued_or_launching", return_value=True),
+            patch.object(panel, "set_devices", wraps=panel.set_devices) as open_inspector,
+        ):
+            self.app._open_inspector_devices([(serial, None)], return_tab=self.app.park_view)
+            open_inspector.assert_not_called()
+
+        with patch("desktop.device_inspector.DeviceScreenSlot.start_stream"):
+            self.app._open_inspector_devices([(serial, None)], return_tab=self.app.park_view)
+        self.assertTrue(panel.has_active_serial(serial))
+        with patch.object(self.app.launch_queue, "enqueue") as enqueue:
+            self.app._launch_scrcpy([serial])
+            enqueue.assert_not_called()
+        self.app._close_inspector()
+        self.assertFalse(panel.has_active_serial(serial))
+
     def test_tab_switch_preserves_slots_mode_and_park_selection(self) -> None:
         """Переключение между вкладками сохраняет слоты, активный телефон, режим и выборку в Парке."""
         inspector = self.app.inspector_panel

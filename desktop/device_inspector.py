@@ -825,17 +825,17 @@ class DeviceScreenSlot(tk.Frame):
         return "break"
 
     def _on_copy(self, _event: tk.Event) -> str:
-        if self._worker:
+        if self._worker and self._has_live_frame():
             self._worker.copy_text()
         return "break"
 
     def _on_cut(self, _event: tk.Event) -> str:
-        if self._worker:
+        if self._worker and self._has_live_frame():
             self._worker.copy_text(cut=True)
         return "break"
 
     def _on_select_all(self, _event: tk.Event) -> str:
-        if self._worker:
+        if self._worker and self._has_live_frame():
             self._worker.send_key(29, 0x1000)  # Android Ctrl+A
         return "break"
 
@@ -854,7 +854,7 @@ class DeviceScreenSlot(tk.Frame):
         if event.keysym == "Escape" and self.on_escape is not None:
             self.on_escape()
             return "break"
-        if not self._worker:
+        if not self._worker or not self._has_live_frame():
             return
         keysym = event.keysym
         if keysym in ("Tab", "ISO_Left_Tab") and event.state & self._shortcut_mask:
@@ -868,19 +868,22 @@ class DeviceScreenSlot(tk.Frame):
             self.send_text(event.char)
             return "break"
 
+    def _has_live_frame(self) -> bool:
+        return self._last_pil_frame is not None
+
     def send_key(self, keycode: int) -> None:
-        if self._worker:
+        if self._worker and self._has_live_frame():
             self._worker.send_key(keycode)
 
     def send_text(self, text: str) -> None:
-        if self._worker:
+        if self._worker and self._has_live_frame():
             self._worker.send_text(text)
 
     def paste_text(self, text: str) -> bool:
-        return self._worker is not None and self._worker.paste_text(text)
+        return self._worker is not None and self._has_live_frame() and self._worker.paste_text(text)
 
     def open_url(self, url: str) -> None:
-        if self._worker:
+        if self._worker and self._has_live_frame():
             self._worker.open_url(url)
 
     def wait_for_usb(self, state: str) -> None:
@@ -927,6 +930,8 @@ class DeviceInspectorPanel(ttk.Frame):
         self.adb_client = adb_client or AdbClient()
         self.scrcpy_manager = scrcpy_manager
         self.on_back = on_back
+        self._targets_lock = threading.RLock()
+        self._active_serials: set[str] = set()
 
         self.current_serial: str | None = None
         self.current_name: str | None = None
@@ -1162,6 +1167,8 @@ class DeviceInspectorPanel(ttk.Frame):
 
         self.stop()
         self._device_targets = parsed_devices
+        with self._targets_lock:
+            self._active_serials = {serial for serial, _ in parsed_devices} if self.embedded_mode else set()
         if usb_connections is not None:
             self._usb_connections = usb_connections.copy()
         if hasattr(self, "_empty_screen_placeholder"):
@@ -1272,6 +1279,11 @@ class DeviceInspectorPanel(ttk.Frame):
     def target_serials(self) -> tuple[str, ...]:
         return tuple(serial for serial, _ in self._device_targets)
 
+    def has_active_serial(self, serial: str) -> bool:
+        """Потокобезопасная проверка, открыто ли устройство во встроенном инспекторе (без Tk)."""
+        with self._targets_lock:
+            return serial in self._active_serials
+
     def set_active_device(self, serial: str) -> None:
         """Делает выбранный слот экрана активным (фокус ввода)."""
         self.active_serial = serial
@@ -1291,6 +1303,8 @@ class DeviceInspectorPanel(ttk.Frame):
             slot.stop_stream()
             slot.destroy()
             self._device_targets = [target for target in self._device_targets if target[0] != serial]
+            with self._targets_lock:
+                self._active_serials.discard(serial)
             self._usb_connections.pop(serial, None)
 
         if not self.slots:
@@ -1317,6 +1331,8 @@ class DeviceInspectorPanel(ttk.Frame):
                     self.scrcpy_manager.stop(serial)
         self._external_sessions.clear()
         self._device_targets.clear()
+        with self._targets_lock:
+            self._active_serials.clear()
         self._usb_connections.clear()
 
         self.active_serial = None

@@ -3,38 +3,38 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from datetime import datetime
 from queue import Empty, SimpleQueue
-from threading import Thread
+from threading import Event, Thread
 import tkinter as tk
-from tkinter import ttk
+from tkinter import messagebox, ttk
 from typing import Protocol
 
 
-class ProxyResult(Protocol):
-    @property
-    def serial(self) -> str: ...
-
-    @property
-    def ok(self) -> bool: ...
-
-    @property
-    def message(self) -> str: ...
+from desktop.network_profiles import NetworkResult
+from desktop.usb_proxy import validate_proxy_endpoint
 
 
-RunAction = Callable[[str, str | None], Sequence[ProxyResult]]
+class RunAction(Protocol):
+    def __call__(
+        self, action: str, endpoint: str | None, *, cancelled: Callable[[], bool],
+    ) -> Sequence[NetworkResult]: ...
+
+
 ACTION_STATUS = {
     "read": "Чтение настроек…",
     "apply": "Применение прокси…",
     "clear": "Сброс прокси…",
+    "restore": "Восстановление прежнего прокси…",
 }
 
 
 def _run_action(
     run: RunAction, action: str, endpoint: str | None,
-    results: SimpleQueue[Sequence[ProxyResult] | None],
+    results: SimpleQueue[Sequence[NetworkResult] | None], cancelled: Event,
 ) -> None:
     try:
-        results.put(run(action, endpoint))
+        results.put(run(action, endpoint, cancelled=cancelled.is_set))
     except Exception:
         results.put(None)
 
@@ -42,16 +42,19 @@ def _run_action(
 class USBProxyDialog(tk.Toplevel):
     def __init__(
         self, parent: tk.Misc, targets: Sequence[tuple[str, str]], run_action: RunAction,
+        *, excluded: Sequence[str] = (),
     ) -> None:
         super().__init__(parent)
         self._run_action = run_action
         self._targets = dict(targets)
-        self._results: SimpleQueue[Sequence[ProxyResult] | None] = SimpleQueue()
+        self._excluded = tuple(excluded)
+        self._results: SimpleQueue[Sequence[NetworkResult] | None] = SimpleQueue()
+        self._cancelled = Event()
         self._action: str | None = None
         self._poll_timer: str | None = None
 
         self.title("HTTP-прокси Android")
-        self.minsize(610, 300)
+        self.minsize(880, 340)
         self.transient(parent.winfo_toplevel())
         self.protocol("WM_DELETE_WINDOW", self._request_close)
         self.bind("<Destroy>", self._on_destroy, add="+")
@@ -71,11 +74,13 @@ class USBProxyDialog(tk.Toplevel):
         table = ttk.Frame(body)
         table.pack(fill=tk.BOTH, expand=True)
         self.tree = ttk.Treeview(
-            table, columns=("model", "serial", "result"), show="headings",
+            table, columns=("model", "serial", "assigned", "observed", "checked", "result"), show="headings",
             height=min(8, max(2, len(self._targets))),
         )
         for column, title, width in (
-            ("model", "Модель", 116), ("serial", "Серийный номер", 140), ("result", "Прокси", 330),
+            ("model", "Модель", 105), ("serial", "Серийный номер", 125),
+            ("assigned", "Назначено", 125), ("observed", "Прочитано", 125),
+            ("checked", "Время", 70), ("result", "Результат", 300),
         ):
             self.tree.heading(column, text=title)
             self.tree.column(column, width=width, stretch=column == "result")
@@ -85,8 +90,13 @@ class USBProxyDialog(tk.Toplevel):
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
         for serial, model in self._targets.items():
-            self.tree.insert("", tk.END, iid=serial, values=(model, serial, "—"))
+            self.tree.insert("", tk.END, iid=serial, values=(model, serial, "—", "—", "—", "—"))
 
+        ttk.Label(
+            body,
+            text="Управление по USB · Wi-Fi, DNS, VPN и исходящий маршрут Android не проверены.",
+            anchor="w",
+        ).pack(fill=tk.X, pady=(8, 0))
         self.status = ttk.Label(body, anchor="w")
         self.status.pack(fill=tk.X, pady=8)
 
@@ -95,16 +105,22 @@ class USBProxyDialog(tk.Toplevel):
         read = ttk.Button(actions, text="Обновить", command=lambda: self._start("read"))
         apply = ttk.Button(actions, text="Применить", style="Primary.TButton", command=lambda: self._start("apply"))
         clear = ttk.Button(actions, text="Сбросить", command=lambda: self._start("clear"))
-        for button in (read, apply, clear):
+        restore = ttk.Button(
+            actions, text="Восстановить прежний", command=lambda: self._start("restore"),
+        )
+        for button in (read, apply, clear, restore):
             button.pack(side=tk.LEFT, padx=(0, 6))
         self._close = ttk.Button(actions, text="Закрыть", command=self._request_close)
         self._close.pack(side=tk.RIGHT)
-        self._controls = (self.entry, paste, read, apply, clear)
+        self._cancel = ttk.Button(actions, text="Отменить оставшиеся", command=self._cancel_remaining)
+        self._cancel.pack(side=tk.RIGHT, padx=6)
+        self._cancel.state(["disabled"])
+        self._controls = (self.entry, paste, read, apply, clear, restore)
         self._start("read")
 
     @property
     def is_writing(self) -> bool:
-        return self._action in {"apply", "clear"}
+        return self._action in {"apply", "clear", "restore"}
 
     def _paste(self, _event: tk.Event | None = None) -> str:
         if self.entry.instate(["!disabled"]):
@@ -116,21 +132,46 @@ class USBProxyDialog(tk.Toplevel):
             self.entry.insert(0, value)
         return "break"
 
+    def _cancel_remaining(self) -> None:
+        self._cancelled.set()
+        self._cancel.state(["disabled"])
+        self.status.config(text="Отмена оставшихся действий. Ожидаем ответ на уже отправленный запрос…")
+
     def _start(self, action: str) -> None:
         if self._action is not None:
             return
         endpoint = self.entry.get().strip() if action == "apply" else None
-        if action == "apply" and not endpoint:
-            self.status.config(text="Введите адрес прокси с портом.")
+        if action == "apply" and not validate_proxy_endpoint(endpoint):
+            self.status.config(text="Введите HTTP-прокси в формате host:port.")
             return
+        if action != "read" and (len(self._targets) > 1 or self._excluded):
+            actions = {
+                "apply": f"Применить прокси {endpoint}",
+                "clear": "Сбросить прокси",
+                "restore": "Восстановить прежний прокси",
+            }
+            targets = "\n".join(f"{model} · {serial}" for serial, model in self._targets.items())
+            if self._excluded:
+                targets += "\n\nПропущены: " + ", ".join(self._excluded)
+            if not messagebox.askyesno(
+                "Подтверждение для группы",
+                f"{actions[action]} на перечисленных телефонах?",
+                detail=targets, parent=self,
+            ):
+                return
         self._action = action
+        self._cancelled.clear()
         for control in self._controls:
             control.state(["disabled"])
         if self.is_writing:
             self._close.state(["disabled"])
+        if len(self._targets) > 1:
+            self._cancel.state(["!disabled"])
         self.status.config(text=ACTION_STATUS[action])
         Thread(
-            target=_run_action, args=(self._run_action, action, endpoint, self._results), daemon=True,
+            target=_run_action,
+            args=(self._run_action, action, endpoint, self._results, self._cancelled),
+            daemon=True,
         ).start()
         self._poll_timer = self.after(60, self._poll)
 
@@ -143,6 +184,7 @@ class USBProxyDialog(tk.Toplevel):
             return
 
         self._action = None
+        self._cancel.state(["disabled"])
         for control in (*self._controls, self._close):
             control.state(["!disabled"])
         if results is None:
@@ -150,17 +192,36 @@ class USBProxyDialog(tk.Toplevel):
             return
         by_serial = {result.serial: result for result in results}
         done = 0
+        unknown = 0
         for serial in self._targets:
             result = by_serial.get(serial)
             if result is None:
                 message = "Ошибка. Нет результата для устройства."
+            elif result.status == "unknown":
+                message = result.message or "Исход неизвестен. Перечитайте настройки."
+                unknown += 1
+            elif result.status == "cancelled":
+                message = result.message
             elif result.ok:
                 message = result.message or "Готово."
                 done += 1
             else:
                 message = f"Ошибка. {result.message or 'Нет подробностей.'}"
+            if result is not None:
+                assigned = "Отключён" if result.assigned == ":0" else result.assigned or "—"
+                observed = "Отключён" if result.observed == ":0" else result.observed or "—"
+                checked = (
+                    datetime.fromisoformat(result.checked_at).astimezone().strftime("%H:%M:%S")
+                    if result.checked_at is not None else "—"
+                )
+                self.tree.set(serial, "assigned", assigned)
+                self.tree.set(serial, "observed", observed)
+                self.tree.set(serial, "checked", checked)
             self.tree.set(serial, "result", message)
-        self.status.config(text=f"Успешно на {done} из {len(self._targets)} устройств")
+        summary = f"Успешно на {done} из {len(self._targets)} устройств"
+        if unknown:
+            summary += f" · Исход неизвестен на {unknown}"
+        self.status.config(text=summary)
 
     def _request_close(self) -> None:
         if not self.is_writing:

@@ -224,11 +224,14 @@ def test_clipboard_packets_and_fragmented_utf8_reply(tmp_path):
 def test_paste_routes_to_focused_screen_or_selected_form_target(inspector):
     panel, _, _ = inspector
     a, b = panel.slots.values()
+    assert not b.paste_text("Нет кадра нового подключения")
+    b._worker.paste_text.assert_not_called()
     text = "Привет 👋"
     root = panel.winfo_toplevel()
     panel.pack()
     root.deiconify()
     root.update()
+    a._last_pil_frame = b._last_pil_frame = Image.new("RGB", (2, 2))
     with patch.object(b, "clipboard_get", return_value=text):
         b.canvas.event_generate("<<Paste>>")
     b._worker.paste_text.assert_called_once_with(text)

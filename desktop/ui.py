@@ -55,7 +55,7 @@ from desktop.usb_bridge import publish_presence
 from desktop.usb_diagnostics import summarize_usb_devices
 from desktop.usb_presence_client import USBPresenceClient, USBPresenceClientError
 from desktop.usb_preview import _device_connection_key
-from desktop.usb_proxy import run_proxy_action
+from desktop.network_profiles import NetworkProfiles
 from desktop.usb_setup_status import assess_usb_setup
 from desktop.usb_setup_view import UsbSetupView
 
@@ -216,9 +216,11 @@ class DesktopApp:
                     manager=mgr,
                     get_device_fn=getattr(self.controller, "get_device", None),
                 )
+        self._inspector_handoff: frozenset[str] = frozenset()
         if self.launch_queue is not None:
             self.launch_queue.is_video_active_fn = self._is_video_active_for_serial
             self.launch_queue.get_title_fn = self._get_device_title
+            self.launch_queue.is_inspector_active_fn = self._is_inspector_active_for_serial
 
         self._feedback_message: str | None = None
         self._feedback_style: str = "Status.TLabel"
@@ -327,6 +329,7 @@ class DesktopApp:
             on_open_screen=self._open_screen_from_card,
             on_diagnostics=self._show_phone_diagnostics,
             on_rename=self._rename_phone,
+            on_network=self._open_network_from_card,
         )
         self.phone_card.configure(width=320)
         self.phone_card.pack_propagate(False)
@@ -932,6 +935,8 @@ class DesktopApp:
         if selected_tab == previous_tab:
             return
         self._active_notebook_tab = selected_tab
+        if previous_tab == str(self.inspector_panel):
+            self._inspector_handoff = frozenset()
         for extra in self._extra_tabs:
             if str(extra) != selected_tab and self.notebook.tab(extra, "state") != "hidden":
                 self.notebook.hide(extra)
@@ -1036,6 +1041,7 @@ class DesktopApp:
         else:
             targets = list(self._link_usb_devices)
 
+        targets = [d for d in targets if not self._is_inspector_active_for_serial(d.serial)]
         target_sig = (
             tuple(
                 (
@@ -1219,6 +1225,7 @@ class DesktopApp:
             ),
             busy=busy,
         )
+        state["can_configure_network"] = state["usb_state"] == "ready" and self.controller.adb_info.found
         state["usb_state"] = _CARD_USB_LABELS[state["usb_state"]]
         state["hub_state"] = _CARD_HUB_LABELS[state["hub_state"]]
         state["reason"] = _CARD_REASONS.get(state["reason"])
@@ -1248,6 +1255,13 @@ class DesktopApp:
         self._refresh_phone_card()
         if self.phone_card.get_device_id() == serial and self.phone_card.is_open_screen_enabled():
             self._open_park_screen(serial)
+
+    def _open_network_from_card(self, serial: str) -> None:
+        devices = [d for d in self._link_usb_devices if d.serial == serial]
+        if self._phone_usb_state(serial) == "ready" and len(devices) == 1:
+            self._open_usb_proxy_dialog(devices)
+        else:
+            self._set_feedback("Для сетевой настройки подтвердите USB-подключение.", style="Warning.TLabel")
 
     def _show_phone_diagnostics(self, serial: str) -> None:
         self._preview_support_report(parent=self.root, serial=serial)
@@ -1496,13 +1510,54 @@ class DesktopApp:
     def _open_inspector_devices(
         self, devices: list[tuple[str, str | None]], *, return_tab: ttk.Frame
     ) -> None:
+        blocked: list[str] = []
+        allowed: list[tuple[str, str | None]] = []
+        mgr = getattr(self.controller, "scrcpy_manager", None)
+        for serial, name in devices:
+            is_pending = bool(
+                self.launch_queue is not None and self.launch_queue.is_queued_or_launching(serial)
+            )
+            is_live = bool(mgr is not None and mgr.is_running(serial))
+            if is_pending or is_live:
+                blocked.append(serial)
+            else:
+                allowed.append((serial, name))
+
+        if blocked:
+            self._set_feedback(
+                f"Нельзя открыть инспектор: для {', '.join(blocked)} уже запущен или ожидает внешний scrcpy.",
+                style="Warning.TLabel",
+                duration=6.0,
+            )
+        if not allowed:
+            return
+
         self._inspector_return_tab = return_tab
-        connections = None
-        if self._usb_inventory_state == "ok":
-            connections = self._inspector_usb_connections(serial for serial, _ in devices)
-        self.inspector_panel.set_devices(devices, usb_connections=connections)
+        handoff = frozenset(serial for serial, _ in allowed)
+        self._inspector_handoff = handoff
         self.notebook.select(self.inspector_panel)
         self._on_preview_tab_changed(None)
+        deadline = time.monotonic() + 5
+
+        def open_after_preview() -> None:
+            if self._is_closing or self._inspector_handoff is not handoff:
+                return
+            if any(self._is_video_active_for_serial(serial) for serial in handoff):
+                if time.monotonic() < deadline:
+                    self.root.after(50, open_after_preview)
+                    return
+                self._close_inspector()
+                self._set_feedback("Предпросмотр ещё удерживает экран. Повторите открытие.", style="Warning.TLabel")
+                return
+            try:
+                current = None
+                if self._usb_inventory_state == "ok":
+                    current = self._inspector_usb_connections(handoff)
+                self.inspector_panel.set_devices(allowed, usb_connections=current)
+            finally:
+                self._inspector_handoff = frozenset()
+
+        open_after_preview()
 
     def _inspector_usb_connections(
         self, serials: Iterable[str],
@@ -1516,11 +1571,12 @@ class DesktopApp:
         }
 
     def _close_inspector(self) -> None:
+        self._inspector_handoff = frozenset()
         self.inspector_panel.stop()
         self.notebook.select(getattr(self, "_inspector_return_tab", self.park_view))
         self._on_preview_tab_changed(None)
 
-    def _open_usb_proxy_dialog(self, devices: list[DeviceInfo]) -> None:
+    def _open_usb_proxy_dialog(self, devices: list[DeviceInfo], excluded: tuple[str, ...] = ()) -> None:
         for dialog in self._open_dialogs:
             if isinstance(dialog, USBProxyDialog):
                 dialog.lift()
@@ -1534,8 +1590,9 @@ class DesktopApp:
 
         targets = [(device.serial, device.model_display) for device in devices]
         serials = [serial for serial, _ in targets]
-        run_action = partial(run_proxy_action, AdbClient(adb_path), serials)
-        window = USBProxyDialog(self.root, targets, run_action)
+        profiles = NetworkProfiles(AdbClient(adb_path), get_default_storage_dir() / "network-profiles.sqlite3")
+        run_action = partial(profiles.run, serials)
+        window = USBProxyDialog(self.root, targets, run_action, excluded=excluded)
         self._open_dialogs.append(window)
         window.bind("<Destroy>", lambda event: self._on_dialog_destroy(event, window), add="+")
 
@@ -1709,6 +1766,12 @@ class DesktopApp:
         worker = self._preview_worker
         return worker is not None and worker.has_video_for({serial})
 
+    def _is_inspector_active_for_serial(self, serial: str) -> bool:
+        panel = getattr(self, "inspector_panel", None)
+        return serial in getattr(self, "_inspector_handoff", ()) or (
+            panel is not None and panel.has_active_serial(serial)
+        )
+
     def _get_device_title(self, serial: str) -> str | None:
         local_name = self._local_device_names.get(serial)
         if local_name:
@@ -1848,6 +1911,7 @@ class DesktopApp:
 
         eligible: list[str] = []
         network_skipped: list[str] = []
+        inspector_skipped: list[str] = []
 
         for serial in serials:
             if is_network_serial(serial):
@@ -1857,13 +1921,20 @@ class DesktopApp:
             if dev and dev.is_network:
                 network_skipped.append(serial)
                 continue
+            if DesktopApp._is_inspector_active_for_serial(self, serial):
+                inspector_skipped.append(serial)
+                continue
             eligible.append(serial)
 
-        if not eligible and network_skipped:
+        skipped = []
+        if network_skipped:
+            skipped.append(f"Сетевые ADB: {len(network_skipped)}")
+        if inspector_skipped:
+            skipped.append(f"Открыты в инспекторе: {', '.join(inspector_skipped)}")
+        suffix = (" · " + " · ".join(skipped)) if skipped else ""
+        if not eligible:
             self._set_feedback(
-                "Сетевые ADB-устройства не открываются автоматически.",
-                style="Warning.TLabel",
-                duration=6.0,
+                "Нет телефонов для запуска." + suffix, style="Warning.TLabel", duration=6.0,
             )
             return
 
@@ -1885,21 +1956,10 @@ class DesktopApp:
 
         if enqueued:
             msg = f"В очереди на запуск окон scrcpy: {len(enqueued)}"
-            if network_skipped:
-                msg += f" (пропущено сетевых устройств: {len(network_skipped)})"
-            self._set_feedback(
-                msg,
-                duration=8.0,
-            )
+            self._set_feedback(msg + suffix, duration=8.0)
         else:
-            if network_skipped:
-                msg = f"Выбранные устройства уже запущены или находятся в очереди (пропущено сетевых устройств: {len(network_skipped)})."
-            else:
-                msg = "Выбранные устройства уже запущены или находятся в очереди."
-            self._set_feedback(
-                msg,
-                duration=5.0,
-            )
+            msg = "Выбранные устройства уже запущены или находятся в очереди."
+            self._set_feedback(msg + suffix, duration=5.0)
 
         self.trigger_refresh()
 

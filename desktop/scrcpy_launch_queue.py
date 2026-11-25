@@ -51,6 +51,8 @@ class ScrcpyLaunchQueue:
         on_status_change: Callable[[str, str, str | None], None] | None = None,
         *,
         validate_target_fn: Callable[[str, str | None], str | None] | None = None,
+        is_inspector_active_fn: Callable[[str], bool] | None = None,
+        handoff_timeout_s: float = 5.0,
     ) -> None:
         self.manager = manager
         self.get_device_fn = get_device_fn
@@ -58,6 +60,8 @@ class ScrcpyLaunchQueue:
         self.get_title_fn = get_title_fn
         self.on_status_change = on_status_change
         self.validate_target_fn = validate_target_fn
+        self.is_inspector_active_fn = is_inspector_active_fn
+        self.handoff_timeout_s = handoff_timeout_s
 
         self._lock = threading.RLock()
         self._cv = threading.Condition(self._lock)
@@ -118,6 +122,11 @@ class ScrcpyLaunchQueue:
 
                 # Дедупликация: уже активно запущено в scrcpy_manager
                 if self.manager.is_running(serial):
+                    continue
+
+                # Исключаем устройства, открытые во встроенном инспекторе
+                if self.is_inspector_active_fn and self.is_inspector_active_fn(serial):
+                    logger.info("Пропуск %s: устройство открыто во встроенном инспекторе", serial)
                     continue
 
                 title = None
@@ -347,7 +356,7 @@ class ScrcpyLaunchQueue:
 
                 # 2. Ожидание завершения потока предварительного просмотра (handoff)
                 if self.is_video_active_fn:
-                    wait_start = time.time()
+                    wait_start = time.monotonic()
                     while self._running and self.is_video_active_fn(serial):
                         with self._lock:
                             if not self._running or (
@@ -355,7 +364,7 @@ class ScrcpyLaunchQueue:
                                 and self._items[serial].state == "cancelled"
                             ):
                                 break
-                        if time.time() - wait_start > 5.0:
+                        if time.monotonic() - wait_start > self.handoff_timeout_s:
                             break
                         time.sleep(0.05)
 
@@ -365,6 +374,22 @@ class ScrcpyLaunchQueue:
                     ):
                         self._finish_launch(serial, False, "Запуск отменен.")
                         continue
+
+                if self.is_video_active_fn and self.is_video_active_fn(serial):
+                    self._finish_launch(
+                        serial,
+                        False,
+                        f"Предпросмотр всё ещё удерживает видеопоток устройства {serial}.",
+                    )
+                    continue
+
+                if self.is_inspector_active_fn and self.is_inspector_active_fn(serial):
+                    self._finish_launch(
+                        serial,
+                        False,
+                        f"Устройство {serial} открыто во встроенном инспекторе.",
+                    )
+                    continue
 
                 # Ревалидация устройства после ожидания handoff
                 if self.get_device_fn:

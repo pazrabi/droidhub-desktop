@@ -502,3 +502,89 @@ def test_launch_queue_cleans_in_flight_on_queue_stop():
 
     # stop() должен вызвать stop(serial)
     mock_mgr.stop.assert_called_with("DEV_STOP_MID")
+
+
+def test_launch_queue_rejects_handoff_when_preview_still_active_after_deadline():
+    """Тест: если предпросмотр удерживает поток дольше дедлайна, запуск scrcpy отклоняется."""
+    mock_mgr = MagicMock(spec=ScrcpyManager)
+    mock_mgr.is_running.return_value = False
+    mock_mgr.start.return_value = (True, None)
+
+    devices = {"DEV_1": make_dev("DEV_1")}
+    queue = ScrcpyLaunchQueue(
+        mock_mgr,
+        get_device_fn=devices.get,
+        is_video_active_fn=lambda s: True,
+        handoff_timeout_s=0.05,
+    )
+
+    try:
+        accepted = queue.enqueue(["DEV_1"])
+        assert accepted == ["DEV_1"]
+
+        start_t = time.time()
+        fb = None
+        while time.time() - start_t < 2.0:
+            fb = queue.get_feedback("DEV_1")
+            if fb and fb.state == "failed":
+                break
+            time.sleep(0.02)
+
+        assert fb is not None
+        assert fb.state == "failed"
+        assert fb.error is not None and "Предпросмотр" in fb.error
+        mock_mgr.start.assert_not_called()
+    finally:
+        queue.stop()
+
+
+def test_launch_queue_rejects_inspector_active_serial_in_enqueue_and_worker():
+    """Тест: устройство во встроенном инспекторе отклоняется при постановке в очередь и в воркере."""
+    mock_mgr = MagicMock(spec=ScrcpyManager)
+    mock_mgr.is_running.return_value = False
+    mock_mgr.start.return_value = (True, None)
+
+    active_in_inspector: set[str] = {"DEV_INSP"}
+    release_blocker = threading.Event()
+
+    def slow_start(serial, title=None, extra_args=None):
+        if serial == "DEV_BLOCKER":
+            release_blocker.wait(timeout=2.0)
+        return True, None
+
+    mock_mgr.start.side_effect = slow_start
+
+    devices = {
+        "DEV_INSP": make_dev("DEV_INSP"),
+        "DEV_BLOCKER": make_dev("DEV_BLOCKER"),
+        "DEV_2": make_dev("DEV_2"),
+    }
+    queue = ScrcpyLaunchQueue(
+        mock_mgr,
+        get_device_fn=devices.get,
+        is_inspector_active_fn=lambda s: s in active_in_inspector,
+    )
+
+    try:
+        # DEV_INSP уже в инспекторе — не принимается в очередь
+        assert queue.enqueue(["DEV_INSP"]) == []
+
+        # Ставим DEV_BLOCKER и DEV_2; пока DEV_BLOCKER запускается, DEV_2 открывается в инспекторе
+        assert queue.enqueue(["DEV_BLOCKER", "DEV_2"]) == ["DEV_BLOCKER", "DEV_2"]
+        active_in_inspector.add("DEV_2")
+        release_blocker.set()
+
+        start_t = time.time()
+        fb2 = None
+        while time.time() - start_t < 2.0:
+            fb2 = queue.get_feedback("DEV_2")
+            if fb2 and fb2.state == "failed":
+                break
+            time.sleep(0.02)
+
+        assert fb2 is not None
+        assert fb2.state == "failed"
+        assert fb2.error is not None and "инспекторе" in fb2.error
+    finally:
+        release_blocker.set()
+        queue.stop()

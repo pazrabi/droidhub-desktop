@@ -36,6 +36,7 @@ class PhoneCardView(ttk.Frame):
         on_open_screen: Callable[[str], None] | None = None,
         on_diagnostics: Callable[[str], None] | None = None,
         on_rename: Callable[[str], None] | None = None,
+        on_network: Callable[[str], None] | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(parent, **kwargs)
@@ -43,6 +44,7 @@ class PhoneCardView(ttk.Frame):
         self.on_open_screen = on_open_screen
         self.on_diagnostics = on_diagnostics
         self.on_rename = on_rename
+        self.on_network = on_network
 
         self._snapshot: dict[str, Any] | None = None
 
@@ -248,6 +250,13 @@ class PhoneCardView(ttk.Frame):
         )
         self._btn_diag.pack(side=tk.LEFT, expand=True, fill=tk.X)
 
+        if self.on_network is not None:
+            self._btn_network = ttk.Button(
+                self._content_frame, text="Сеть Android…", style="Quiet.TButton",
+                command=self._handle_network,
+            )
+            self._btn_network.pack(side=tk.BOTTOM, fill=tk.X, pady=(6, 0))
+
         self.bind("<Configure>", self._on_configure)
 
     def _bind_keys(self) -> None:
@@ -291,6 +300,11 @@ class PhoneCardView(ttk.Frame):
         dev_id = self._get_target_id()
         if dev_id and self.on_diagnostics:
             self.on_diagnostics(dev_id)
+
+    def _handle_network(self) -> None:
+        target = self._get_target_id()
+        if target is not None and self.on_network is not None:
+            self.on_network(target)
 
     def _handle_rename(self) -> None:
         dev_id = self._get_target_id()
@@ -387,6 +401,9 @@ class PhoneCardView(ttk.Frame):
             self._btn_check.configure(state="normal", style="Primary.TButton")
         else:
             self._btn_check.configure(state="disabled", style="Quiet.TButton")
+
+        if self.on_network is not None:
+            self._btn_network.configure(state="normal" if snap.get("can_configure_network") else "disabled")
 
         if can_open_screen:
             self._btn_screen.configure(state="normal")
