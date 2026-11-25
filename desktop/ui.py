@@ -21,6 +21,7 @@ from uuid import uuid4
 
 from desktop import theme
 from desktop.adb_client import AdbClient, DeviceInfo, is_network_serial
+from desktop.android_network import inspect_android_network
 from desktop.autopilot_panel import AutopilotPanel
 from desktop.controller import AppController
 from desktop.device_aliases import DeviceAliasError, DeviceAliasStore
@@ -1611,9 +1612,13 @@ class DesktopApp:
 
         targets = [(device.serial, device.model_display) for device in devices]
         serials = [serial for serial, _ in targets]
-        profiles = NetworkProfiles(AdbClient(adb_path), get_default_storage_dir() / "network-profiles.sqlite3")
+        adb = AdbClient(adb_path)
+        profiles = NetworkProfiles(adb, get_default_storage_dir() / "network-profiles.sqlite3")
         run_action = partial(profiles.run, serials)
-        window = USBProxyDialog(self.root, targets, run_action, excluded=excluded, profiles=profiles)
+        window = USBProxyDialog(
+            self.root, targets, run_action, excluded=excluded, profiles=profiles,
+            read_network=partial(inspect_android_network, adb),
+        )
         self._open_dialogs.append(window)
         window.bind("<Destroy>", lambda event: self._on_dialog_destroy(event, window), add="+")
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from datetime import datetime
+from functools import partial
 from queue import Empty, SimpleQueue
 import sqlite3
 from threading import Event, Thread
@@ -12,6 +13,7 @@ from tkinter import messagebox, simpledialog, ttk
 from typing import Protocol
 
 
+from desktop.android_network import NetworkInspectionResult
 from desktop.network_profiles import NetworkProfiles, NetworkResult
 from desktop.usb_proxy import validate_proxy_endpoint
 
@@ -24,15 +26,19 @@ class RunAction(Protocol):
 
 ACTION_STATUS = {
     "read": "Чтение настроек…",
+    "inspect": "Чтение сетевого состояния Android…",
     "apply": "Применение прокси…",
     "clear": "Сброс прокси…",
     "restore": "Восстановление прежнего прокси…",
 }
 
 
+DialogResult = Sequence[NetworkResult] | NetworkInspectionResult | None
+
+
 def _run_action(
     run: RunAction, action: str, endpoint: str | None,
-    results: SimpleQueue[Sequence[NetworkResult] | None], cancelled: Event,
+    results: SimpleQueue[DialogResult], cancelled: Event,
 ) -> None:
     try:
         results.put(run(action, endpoint, cancelled=cancelled.is_set))
@@ -40,23 +46,35 @@ def _run_action(
         results.put(None)
 
 
+def _inspect_network(
+    reader: Callable[[str], NetworkInspectionResult], serial: str, results: SimpleQueue[DialogResult],
+) -> None:
+    try:
+        results.put(reader(serial))
+    except Exception:
+        results.put(NetworkInspectionResult(serial, message="Не удалось прочитать сетевое состояние."))
+
+
 class USBProxyDialog(tk.Toplevel):
     def __init__(
         self, parent: tk.Misc, targets: Sequence[tuple[str, str]], run_action: RunAction,
         *, excluded: Sequence[str] = (), profiles: NetworkProfiles,
+        read_network: Callable[[str], NetworkInspectionResult] | None = None,
     ) -> None:
         super().__init__(parent)
         self._run_action = run_action
+        self._read_network = read_network
+        self._network_results: dict[str, NetworkInspectionResult] = {}
         self._profiles = profiles
         self._targets = dict(targets)
         self._excluded = tuple(excluded)
-        self._results: SimpleQueue[Sequence[NetworkResult] | None] = SimpleQueue()
+        self._results: SimpleQueue[DialogResult] = SimpleQueue()
         self._cancelled = Event()
         self._action: str | None = None
         self._poll_timer: str | None = None
 
-        self.title("HTTP-прокси Android")
-        self.minsize(880, 340)
+        self.title("Сеть Android")
+        self.minsize(880, 390)
         self.transient(parent.winfo_toplevel())
         self.protocol("WM_DELETE_WINDOW", self._request_close)
         self.bind("<Destroy>", self._on_destroy, add="+")
@@ -90,7 +108,7 @@ class USBProxyDialog(tk.Toplevel):
         table = ttk.Frame(body)
         table.pack(fill=tk.BOTH, expand=True)
         self.tree = ttk.Treeview(
-            table, columns=("model", "serial", "assigned", "observed", "checked", "result"), show="headings",
+            table, columns=("model", "serial", "assigned", "observed", "checked", "result"), show="headings", selectmode="browse",
             height=min(8, max(2, len(self._targets))),
         )
         for column, title, width in (
@@ -108,11 +126,20 @@ class USBProxyDialog(tk.Toplevel):
         for serial, model in self._targets.items():
             self.tree.insert("", tk.END, iid=serial, values=(model, serial, "—", "—", "—", "—"))
 
-        ttk.Label(
-            body,
-            text="Управление по USB · Wi-Fi, DNS, VPN и исходящий маршрут Android не проверены.",
-            anchor="w",
-        ).pack(fill=tk.X, pady=(8, 0))
+        if self._targets:
+            self.tree.selection_set(next(iter(self._targets)))
+        network = ttk.Frame(body)
+        network.pack(fill=tk.X, pady=(8, 0))
+        inspect = None
+        if self._read_network is not None:
+            inspect = ttk.Button(network, text="Wi-Fi, DNS, VPN", command=lambda: self._start("inspect"))
+            inspect.pack(side=tk.RIGHT, padx=(8, 0), anchor=tk.N)
+        self._network_summary = ttk.Label(network, anchor="w", justify=tk.LEFT, wraplength=700)
+        self._network_summary.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.tree.bind("<<TreeviewSelect>>", self._show_network_summary, add="+")
+        ttk.Label(body, text="Управление по USB · Исходящий маршрут Android не проверен.").pack(
+            fill=tk.X, pady=(4, 0),
+        )
         self.status = ttk.Label(body, anchor="w")
         self.status.pack(fill=tk.X, pady=8)
 
@@ -132,7 +159,47 @@ class USBProxyDialog(tk.Toplevel):
         self._cancel.pack(side=tk.RIGHT, padx=6)
         self._cancel.state(["disabled"])
         self._controls = (self.entry, paste, self._saved_profile, save, read, apply, clear, restore)
+        if inspect is not None:
+            self._controls += (inspect,)
+        self._show_network_summary()
         self._start("read")
+
+    def _show_network_summary(self, _event: tk.Event | None = None) -> None:
+        selection = self.tree.selection()
+        result = self._network_results.get(selection[0]) if selection else None
+        if result is None:
+            self._network_summary.configure(text="Wi-Fi, DNS и VPN не проверены.")
+            return
+        reading = result.snapshot
+        if reading is None:
+            self._network_summary.configure(text=result.message)
+            return
+        connectivity = reading.connectivity
+        transport = {
+            "WIFI": "Wi-Fi", "CELLULAR": "Мобильная сеть", "ETHERNET": "Ethernet",
+            "VPN": "VPN", "BLUETOOTH": "Bluetooth", "NONE": "Нет сети по умолчанию",
+        }.get(connectivity.default_transport, "Не проверено")
+        if reading.wifi_connected is True:
+            wifi = reading.wifi_ssid or "Подключён · имя сети недоступно"
+        else:
+            wifi = "Нет подключения" if reading.wifi_connected is False else "Не проверено"
+        if connectivity.dns_servers is None:
+            dns = "Не проверено"
+        else:
+            dns = ", ".join(connectivity.dns_servers) or "Список пуст"
+        mode = {
+            "off": "выкл.", "opportunistic": "авто", "hostname": "задан хост", "unset": "режим не задан",
+        }.get(reading.private_dns_mode, "режим не прочитан")
+        if connectivity.private_dns_active is True:
+            mode += ", активен на этой сети"
+        elif connectivity.private_dns_active is False:
+            mode += ", неактивен на этой сети"
+        vpn = {True: "Обнаружен", False: "В списке Android отсутствует", None: "Не проверено"}[connectivity.vpn]
+        timestamp = reading.checked_at.astimezone().strftime("%H:%M:%S")
+        self._network_summary.configure(text=(
+            f"Сеть Android по умолчанию · {transport}   |   Wi-Fi · {wifi}   |   Проверено в {timestamp}\n"
+            f"DNS сети · {dns}   |   Private DNS · {mode}   |   VPN · {vpn}"
+        ))
 
     def _load_profiles(self) -> None:
         self._saved_endpoints = self._profiles.saved_proxy_profiles()
@@ -190,7 +257,7 @@ class USBProxyDialog(tk.Toplevel):
         if action == "apply" and not validate_proxy_endpoint(endpoint):
             self.status.config(text="Введите HTTP-прокси в формате host:port.")
             return
-        if action != "read" and (len(self._targets) > 1 or self._excluded):
+        if action in {"apply", "clear", "restore"} and (len(self._targets) > 1 or self._excluded):
             actions = {
                 "apply": f"Применить прокси {endpoint}",
                 "clear": "Сбросить прокси",
@@ -205,20 +272,26 @@ class USBProxyDialog(tk.Toplevel):
                 detail=targets, parent=self,
             ):
                 return
+        if action == "inspect":
+            selected = self.tree.selection()
+            reader = self._read_network
+            if reader is None or not selected:
+                return
+            worker = partial(_inspect_network, reader, selected[0], self._results)
+        else:
+            worker = partial(
+                _run_action, self._run_action, action, endpoint, self._results, self._cancelled,
+            )
         self._action = action
         self._cancelled.clear()
         for control in self._controls:
             control.state(["disabled"])
         if self.is_writing:
             self._close.state(["disabled"])
-        if len(self._targets) > 1:
+        if len(self._targets) > 1 and action != "inspect":
             self._cancel.state(["!disabled"])
         self.status.config(text=ACTION_STATUS[action])
-        Thread(
-            target=_run_action,
-            args=(self._run_action, action, endpoint, self._results, self._cancelled),
-            daemon=True,
-        ).start()
+        Thread(target=worker, daemon=True).start()
         self._poll_timer = self.after(60, self._poll)
 
     def _poll(self) -> None:
@@ -233,6 +306,11 @@ class USBProxyDialog(tk.Toplevel):
         self._cancel.state(["disabled"])
         for control in (*self._controls, self._close):
             control.state(["!disabled"])
+        if isinstance(results, NetworkInspectionResult):
+            self._network_results[results.serial] = results
+            self._show_network_summary()
+            self.status.config(text="Сетевое состояние прочитано." if results.snapshot else results.message)
+            return
         if results is None:
             self.status.config(text="Не удалось выполнить запрос. Повторите действие.")
             return
