@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import logging
 import queue
+import re
 import threading
 from typing import Callable
 
 from desktop.adb_client import AdbClient, AdbClientError, DeviceInfo
 from desktop.binaries import BinaryInfo, find_adb, find_scrcpy, get_installation_guide
 from desktop.hub_client import HubClient, HubClientError, HubDevice
+from desktop.link_service import is_valid_usb_device
 from desktop.scrcpy_launch_queue import ScrcpyLaunchQueue
 from desktop.scrcpy_manager import ScrcpyManager
 
@@ -43,6 +45,7 @@ class AppController:
         self.launch_queue = ScrcpyLaunchQueue(
             manager=self.scrcpy_manager,
             get_device_fn=self.get_device,
+            validate_target_fn=self._check_scrcpy_usb_target,
         )
 
         self._devices: list[DeviceInfo] = []
@@ -70,6 +73,33 @@ class AppController:
             for dev in self._devices:
                 if dev.serial == serial:
                     return dev
+        return None
+
+    def _check_scrcpy_usb_target(self, serial: str, expected_transport: str | None) -> str | None:
+        """Проверяет выбранное USB-подключение по свежему списку перед запуском scrcpy."""
+        if not re.fullmatch(r"[1-9][0-9]*", expected_transport or ""):
+            return "USB-подключение не подтверждено. Обновите «Парк» и выберите телефон заново."
+
+        try:
+            devices = self.adb_client.list_devices()
+        except (AdbClientError, OSError):
+            return "Не удалось получить свежий список ADB. Проверьте подключение ADB."
+
+        matches = [device for device in devices if device.serial == serial]
+        if not matches:
+            return "Телефон отключён. Проверьте USB-кабель и выберите телефон заново."
+        if len(matches) != 1:
+            return "ADB обнаружил несколько подключений с одним серийным номером. Проверьте подключения."
+
+        device = matches[0]
+        if device.state == "unauthorized" and device.usb_info and not device.is_network:
+            return "Разрешите отладку по USB на телефоне и повторите запуск."
+        if device.state == "offline":
+            return "Телефон не отвечает по ADB. Проверьте USB-кабель или переподключите телефон."
+        if serial.startswith("emulator-") or not is_valid_usb_device(device):
+            return "Телефон не готов к управлению по USB. Проверьте подключение и статус в «Парке»."
+        if device.transport_id != expected_transport:
+            return "USB-подключение изменилось. Обновите «Парк» и выберите телефон заново."
         return None
 
     def refresh_binaries(

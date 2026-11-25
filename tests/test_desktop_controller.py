@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import queue
 import threading
 import time
 from unittest.mock import MagicMock, patch
 
-from desktop.adb_client import DeviceInfo
+import pytest
+
+from desktop.adb_client import AdbClientError, DeviceInfo
 from desktop.binaries import BinaryInfo
 from desktop.controller import AppController
 from desktop.hub_client import HubClientError, HubDevice
@@ -503,3 +506,138 @@ def test_controller_hub_fetch_async_stale_preserves_previous_active_devices():
         assert q.empty()
         # Старые активные устройства сохранены!
         assert ctrl.hub_devices == [old_dev]
+
+
+@pytest.fixture
+def scrcpy_controller():
+    with (
+        patch("desktop.controller.find_adb", return_value=BinaryInfo(name="adb", found=True, path="/fake/adb")),
+        patch("desktop.controller.find_scrcpy", return_value=BinaryInfo(name="scrcpy", found=True, path="/fake/scrcpy")),
+    ):
+        ctrl = AppController()
+    finished = threading.Event()
+    ctrl.launch_queue.on_status_change = lambda *_: finished.set()
+    try:
+        yield ctrl, finished
+    finally:
+        ctrl.launch_queue.stop()
+
+
+@pytest.mark.parametrize(("case", "failure"), [
+    ("same", None),
+    ("changed", "USB-подключение изменилось"),
+    ("duplicate", "несколько подключений"),
+    ("adb_error", "свежий список ADB"),
+    ("disconnected", "Телефон отключён"),
+    ("unauthorized", "Разрешите отладку"),
+    ("offline", "не отвечает по ADB"),
+    ("no_usb", "не готов к управлению по USB"),
+    ("network", "не готов к управлению по USB"),
+    ("emulator", "не готов к управлению по USB"),
+    ("no_expected", "USB-подключение не подтверждено"),
+])
+def test_controller_revalidates_scrcpy_target_with_fresh_adb(scrcpy_controller, case, failure):
+    ctrl, finished = scrcpy_controller
+    serial = "emulator-5554" if case == "emulator" else "PHONE_A"
+    chosen = replace(make_device(serial), transport_id="7", usb_info="1-2")
+    ctrl._devices = [replace(chosen, transport_id=None) if case == "no_expected" else chosen]
+    unplugged = replace(chosen, transport_id="8", state="offline", is_ready=False)
+    fresh = {
+        "changed": [replace(chosen, transport_id="9")],
+        "duplicate": [chosen, unplugged],
+        "disconnected": [],
+        "unauthorized": [replace(chosen, state="unauthorized", is_ready=False)],
+        "offline": [replace(chosen, state="offline", is_ready=False)],
+        "no_usb": [replace(chosen, usb_info=None)],
+        "network": [replace(chosen, is_network=True)],
+    }.get(case, [chosen])
+
+    with (
+        patch.object(ctrl.adb_client, "list_devices", return_value=fresh) as read_adb,
+        patch.object(ctrl.scrcpy_manager, "start", return_value=(True, None)) as start,
+    ):
+        if case == "adb_error":
+            read_adb.side_effect = AdbClientError("не удалось прочитать список")
+        assert ctrl.enqueue_device_scrcpy(chosen.serial)
+        assert finished.wait(5)
+        item = ctrl.launch_queue.get_feedback(chosen.serial)
+        if case == "no_expected":
+            read_adb.assert_not_called()
+        else:
+            read_adb.assert_called_once_with()
+        if failure is None:
+            assert item.state == "success"
+            start.assert_called_once()
+        else:
+            assert item.state == "failed"
+            assert failure in item.error
+            start.assert_not_called()
+
+
+def test_scrcpy_retry_keeps_transport_until_explicit_new_launch(scrcpy_controller):
+    ctrl, finished = scrcpy_controller
+    chosen = replace(make_device("PHONE_A"), transport_id="7", usb_info="1-2")
+    replacement = replace(chosen, transport_id="9")
+    ctrl._devices = [chosen]
+    handoff = threading.Event()
+    resume = threading.Event()
+
+    def finish_handoff(_serial):
+        handoff.set()
+        assert resume.wait(5)
+        return False
+
+    ctrl.launch_queue.is_video_active_fn = finish_handoff
+    with (
+        patch.object(ctrl.adb_client, "list_devices", return_value=[replacement]),
+        patch.object(ctrl.scrcpy_manager, "start", return_value=(True, None)) as start,
+    ):
+        try:
+            assert ctrl.launch_queue.enqueue(chosen.serial, extra_args=["--stay-awake"])
+            assert handoff.wait(5)
+            ctrl._devices = [replacement]
+        finally:
+            resume.set()
+        assert finished.wait(5)
+        assert ctrl.launch_queue.get_feedback(chosen.serial).state == "failed"
+
+        finished.clear()
+        assert ctrl.launch_queue.retry_failed(chosen.serial) == [chosen.serial]
+        assert finished.wait(5)
+        assert ctrl.launch_queue.get_feedback(chosen.serial).expected_transport == "7"
+        assert ctrl.launch_queue.get_feedback(chosen.serial).state == "failed"
+        start.assert_not_called()
+
+        finished.clear()
+        assert ctrl.enqueue_device_scrcpy(chosen.serial)
+        assert finished.wait(5)
+        assert ctrl.launch_queue.get_feedback(chosen.serial).expected_transport == "9"
+        assert ctrl.launch_queue.get_feedback(chosen.serial).state == "success"
+        start.assert_called_once()
+
+
+def test_scrcpy_cancel_during_fresh_adb_read_does_not_start(scrcpy_controller):
+    ctrl, finished = scrcpy_controller
+    chosen = replace(make_device("PHONE_A"), transport_id="7", usb_info="1-2")
+    ctrl._devices = [chosen]
+    reading = threading.Event()
+    resume = threading.Event()
+
+    def read_devices():
+        reading.set()
+        assert resume.wait(5)
+        return [chosen]
+
+    with (
+        patch.object(ctrl.adb_client, "list_devices", side_effect=read_devices),
+        patch.object(ctrl.scrcpy_manager, "start") as start,
+    ):
+        try:
+            assert ctrl.enqueue_device_scrcpy(chosen.serial)
+            assert reading.wait(5)
+            assert ctrl.launch_queue.cancel(chosen.serial) == [chosen.serial]
+        finally:
+            resume.set()
+        assert finished.wait(5)
+        assert ctrl.launch_queue.get_feedback(chosen.serial).state == "cancelled"
+        start.assert_not_called()

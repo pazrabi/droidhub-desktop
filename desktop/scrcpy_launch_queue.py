@@ -36,6 +36,7 @@ class LaunchItem:
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
     extra_args: tuple[str, ...] = ()
+    expected_transport: str | None = None
 
 
 class ScrcpyLaunchQueue:
@@ -48,12 +49,15 @@ class ScrcpyLaunchQueue:
         is_video_active_fn: Callable[[str], bool] | None = None,
         get_title_fn: Callable[[str], str | None] | None = None,
         on_status_change: Callable[[str, str, str | None], None] | None = None,
+        *,
+        validate_target_fn: Callable[[str, str | None], str | None] | None = None,
     ) -> None:
         self.manager = manager
         self.get_device_fn = get_device_fn
         self.is_video_active_fn = is_video_active_fn
         self.get_title_fn = get_title_fn
         self.on_status_change = on_status_change
+        self.validate_target_fn = validate_target_fn
 
         self._lock = threading.RLock()
         self._cv = threading.Condition(self._lock)
@@ -100,11 +104,10 @@ class ScrcpyLaunchQueue:
                 if is_network_serial(serial):
                     logger.info("Пропуск %s: сетевое ADB-устройство", serial)
                     continue
-                if self.get_device_fn:
-                    dev = self.get_device_fn(serial)
-                    if dev and dev.is_network:
-                        logger.info("Пропуск %s: сетевое ADB-устройство", serial)
-                        continue
+                dev = self.get_device_fn(serial) if self.get_device_fn else None
+                if dev and dev.is_network:
+                    logger.info("Пропуск %s: сетевое ADB-устройство", serial)
+                    continue
 
                 # Дедупликация: уже в очереди или сейчас запускается
                 if serial in self._queue or serial == self._current_serial:
@@ -123,7 +126,12 @@ class ScrcpyLaunchQueue:
                 elif self.get_title_fn:
                     title = self.get_title_fn(serial)
 
-                item = LaunchItem(serial=serial, title=title, extra_args=options)
+                item = LaunchItem(
+                    serial=serial,
+                    title=title,
+                    extra_args=options,
+                    expected_transport=dev.transport_id if dev is not None else None,
+                )
                 self._items[serial] = item
                 self._queue.append(serial)
                 accepted.append(serial)
@@ -214,7 +222,11 @@ class ScrcpyLaunchQueue:
             accepted: list[str] = []
             for item in items:
                 titles = {item.serial: item.title} if item.extra_args and item.title else None
-                accepted.extend(self.enqueue(item.serial, titles=titles, extra_args=item.extra_args))
+                queued = self.enqueue(item.serial, titles=titles, extra_args=item.extra_args)
+                if queued:
+                    # Воркер получит запись с исходным ID после освобождения блокировки.
+                    self._items[item.serial].expected_transport = item.expected_transport
+                    accepted.extend(queued)
             return accepted
 
     def clear_feedback(self, serial: str | None = None) -> None:
@@ -368,6 +380,17 @@ class ScrcpyLaunchQueue:
                 if self.manager.is_running(serial):
                     self._finish_launch(serial, True, None)
                     continue
+
+                if self.validate_target_fn is not None:
+                    error = self.validate_target_fn(serial, item.expected_transport)
+                    with self._lock:
+                        cancelled = not self._running or item.state == "cancelled"
+                    if cancelled:
+                        self._finish_launch(serial, False, "Запуск отменён.")
+                        continue
+                    if error is not None:
+                        self._finish_launch(serial, False, error)
+                        continue
 
                 # 4. Запуск через ScrcpyManager
                 if options:
