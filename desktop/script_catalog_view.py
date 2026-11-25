@@ -238,22 +238,16 @@ class ScriptCatalogView(ttk.Frame):
     def _setup_ui(self) -> None:
         """Формирует раскладку и виджеты каталога."""
         # Верхний заголовок блока каталога
-        header_frame = ttk.Frame(self, padding=(16, 12, 16, 6))
+        header_frame = ttk.Frame(self, padding=(8, 12, 8, 6))
         header_frame.pack(fill=tk.X, side=tk.TOP)
-
-        title_lbl = ttk.Label(
-            header_frame,
-            text="Каталог сценариев",
-            font=("Helvetica", 12, "bold"),
-        )
-        title_lbl.pack(anchor=tk.W)
+        ttk.Label(header_frame, text="Каталог сценариев", style="Title.TLabel").pack(anchor=tk.W)
 
         # Холст с вертикальной прокруткой для гарантированной адаптации на 940x540
-        self._canvas = tk.Canvas(self, background=theme.BACKGROUND, borderwidth=0, highlightthickness=0)
+        self._canvas = tk.Canvas(self, borderwidth=0, highlightthickness=0)
         self._scrollbar = ttk.Scrollbar(self, orient=tk.VERTICAL, command=self._canvas.yview)
         self._canvas.configure(yscrollcommand=self._scrollbar.set)
 
-        self._cards_container = ttk.Frame(self._canvas, padding=(12, 6, 12, 12))
+        self._cards_container = ttk.Frame(self._canvas, padding=(0, 6, 0, 12))
         self._canvas_window = self._canvas.create_window(
             (0, 0), window=self._cards_container, anchor="nw"
         )
@@ -282,35 +276,27 @@ class ScriptCatalogView(ttk.Frame):
         for idx, card in enumerate(cards):
             row, col = divmod(idx, 2)
 
-            card_frame = ttk.LabelFrame(
-                self._cards_container,
-                text=f" {card.title} ",
-                padding=(14, 10, 14, 10),
-            )
+            card_frame = ttk.Frame(self._cards_container, padding=(18, 16), style="Surface.TFrame")
             card_frame.grid(row=row, column=col, padx=8, pady=8, sticky="nsew")
             self._card_frames[card.id] = card_frame
 
+            title = ttk.Label(card_frame, text=card.title, style="Title.Surface.TLabel")
+            title.pack(anchor=tk.W, pady=(0, 6))
             desc_lbl = ttk.Label(
-                card_frame,
-                text=card.description,
-                font=("Helvetica", 9),
-                wraplength=380,
-                justify=tk.LEFT,
+                card_frame, text=card.description, style="Status.Surface.TLabel",
+                wraplength=320, justify=tk.LEFT,
             )
-            desc_lbl.pack(anchor=tk.W, fill=tk.BOTH, expand=True, pady=(0, 8))
-
-            btn_frame = ttk.Frame(card_frame)
-            btn_frame.pack(fill=tk.X, side=tk.BOTTOM)
+            desc_lbl.pack(anchor=tk.W, fill=tk.BOTH, expand=True, pady=(0, 15))
 
             btn = ttk.Button(
-                btn_frame,
+                card_frame,
                 text="Открыть",
                 command=lambda cid=card.id: self._trigger_open(cid),
             )
             btn.pack(side=tk.RIGHT)
             self._card_buttons[card.id] = btn
 
-            labels = [desc_lbl]
+            labels = [title, desc_lbl]
             self._bind_card_navigation(card.id, idx, card_frame, btn, labels)
 
     def _bind_card_navigation(

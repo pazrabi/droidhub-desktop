@@ -37,6 +37,7 @@ try:
 except ImportError:
     av = None
 
+from desktop import theme
 from desktop.adb_client import AdbClient
 from desktop.process_flags import NO_CONSOLE
 from desktop.scrcpy_manager import ScrcpyManager, ScrcpySession
@@ -966,8 +967,7 @@ class DeviceInspectorPanel(ttk.Frame):
         self.lbl_title = ttk.Label(
             header,
             text="Выберите телефоны для управления",
-            font=("Helvetica", 14, "bold"),
-            foreground=TEXT,
+            style="Brand.TLabel",
         )
         self.lbl_title.pack(side=tk.LEFT)
 
@@ -987,8 +987,7 @@ class DeviceInspectorPanel(ttk.Frame):
         self.lbl_status.pack(side=tk.RIGHT, padx=10)
 
         # Разделитель
-        sep = ttk.Separator(self, orient=tk.HORIZONTAL)
-        sep.pack(fill=tk.X, padx=10, pady=(0, 10))
+        tk.Frame(self, height=1, bg=theme.BORDER_SUBTLE).pack(fill=tk.X, padx=10, pady=(0, 10))
 
         # Главная рабочая область
         workspace = ttk.Frame(self, padding=(12, 0, 12, 12))
@@ -998,35 +997,15 @@ class DeviceInspectorPanel(ttk.Frame):
         self.screens_container = tk.Frame(workspace, bg=BACKGROUND)
         self.screens_container.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 15))
 
-        self._empty_screen_placeholder = tk.Frame(
-            self.screens_container,
-            bg=SURFACE,
-            highlightthickness=1,
-            highlightbackground=BORDER,
-            padx=32,
-            pady=28,
-        )
-        glyph = tk.Canvas(self._empty_screen_placeholder, width=64, height=64, bg=SURFACE, highlightthickness=0)
-        glyph.create_rectangle(2, 2, 62, 62, fill="#121724", outline=BORDER, width=1)
-        glyph.create_rectangle(20, 10, 44, 54, outline=ACCENT, width=1.5, fill=BACKGROUND)
-        glyph.create_oval(30, 14, 34, 18, fill=ACCENT, outline="")
-        glyph.create_rectangle(24, 22, 40, 42, fill="#0B261D", outline="#134E3E", width=1)
-        glyph.create_line(28, 48, 36, 48, fill="#33F7B3", width=1.5)
+        self._empty_screen_placeholder = tk.Frame(self.screens_container, bg=BACKGROUND)
+        glyph = tk.Canvas(self._empty_screen_placeholder, width=48, height=48, bg=BACKGROUND, highlightthickness=0)
+        theme.draw_phone(glyph)
         glyph.pack(pady=(0, 12))
-        tk.Label(
+        ttk.Label(self._empty_screen_placeholder, text="Нет активного экрана", style="Brand.TLabel").pack()
+        ttk.Label(
             self._empty_screen_placeholder,
-            text="Нет активного экрана",
-            font=("Helvetica", 13, "bold"),
-            fg=TEXT,
-            bg=SURFACE,
-        ).pack()
-        tk.Label(
-            self._empty_screen_placeholder,
-            text="Выберите устройство в сетке USB и нажмите «Открыть»\nили дважды кликните по карточке телефона.",
-            font=("Helvetica", 11),
-            fg=MUTED,
-            bg=SURFACE,
-            justify="center",
+            text="Дважды нажмите на карточку телефона в Парке.",
+            style="Status.TLabel", justify=tk.CENTER,
         ).pack(pady=(6, 0))
         self._empty_screen_placeholder.place(relx=0.5, rely=0.5, anchor="center")
 
@@ -1034,59 +1013,59 @@ class DeviceInspectorPanel(ttk.Frame):
         self.screen_container = self.screens_container
 
         # Правая панель инструментов
-        ctrl_frame = ttk.Frame(workspace, width=280)
-        ctrl_frame.pack(side=tk.RIGHT, fill=tk.Y, padx=(5, 0))
+        ctrl_frame = ttk.Frame(workspace)
+        ctrl_frame.pack(side=tk.RIGHT, fill=tk.Y, padx=(5, 0), before=self.screens_container)
 
         # Индикатор активного устройства
         self.lbl_active_device = ttk.Label(
             ctrl_frame,
             text="Активное: не выбрано",
-            font=("Helvetica", 11, "italic"),
+            style="Status.TLabel",
             foreground=ACCENT,
         )
-        self.lbl_active_device.pack(anchor=tk.W, pady=(0, 6))
+        self.lbl_active_device.pack(anchor=tk.W, pady=(0, 4))
 
         chk_broadcast = ttk.Checkbutton(
             ctrl_frame,
             text="Отправлять ввод на все экраны",
             variable=self.var_broadcast_all,
         )
-        chk_broadcast.pack(anchor=tk.W, pady=(0, 10))
+        chk_broadcast.pack(anchor=tk.W, pady=(0, 4))
 
         # Секция системных клавиш
-        lbl_nav = ttk.Label(ctrl_frame, text="Аппаратные клавиши", font=("Helvetica", 12, "bold"))
-        lbl_nav.pack(anchor=tk.W, pady=(0, 8))
+        lbl_nav = ttk.Label(ctrl_frame, text="Аппаратные клавиши", style="Header.TLabel")
+        lbl_nav.pack(anchor=tk.W, pady=(0, 4))
 
-        nav_row1 = ttk.Frame(ctrl_frame)
-        nav_row1.pack(fill=tk.X, pady=2)
-        ttk.Button(nav_row1, text="Назад ◀", command=lambda: self._send_key(4)).pack(side=tk.LEFT, expand=True, fill=tk.X, padx=2)
-        ttk.Button(nav_row1, text="Домой ⬤", command=lambda: self._send_key(3)).pack(side=tk.LEFT, expand=True, fill=tk.X, padx=2)
-        ttk.Button(nav_row1, text="Меню ◼", command=lambda: self._send_key(187)).pack(side=tk.LEFT, expand=True, fill=tk.X, padx=2)
+        key_grid = ttk.Frame(ctrl_frame)
+        key_grid.pack(fill=tk.X, pady=2)
+        key_grid.columnconfigure((0, 1, 2), weight=1, uniform="hardware_keys")
+        keys = (("Назад", 4), ("Домой", 3), ("Недавние", 187),
+                ("Питание", 26), ("Громк. +", 24), ("Громк. −", 25))
+        for index, (label, keycode) in enumerate(keys):
+            row, column = divmod(index, 3)
+            ttk.Button(
+                key_grid, text=label, style="Compact.TButton",
+                command=lambda code=keycode: self._send_key(code),
+            ).grid(row=row, column=column, sticky="ew", padx=2, pady=2)
 
-        nav_row2 = ttk.Frame(ctrl_frame)
-        nav_row2.pack(fill=tk.X, pady=4)
-        ttk.Button(nav_row2, text="Питание ⏻", command=lambda: self._send_key(26)).pack(side=tk.LEFT, expand=True, fill=tk.X, padx=2)
-        ttk.Button(nav_row2, text="Громк. +", command=lambda: self._send_key(24)).pack(side=tk.LEFT, expand=True, fill=tk.X, padx=2)
-        ttk.Button(nav_row2, text="Громк. -", command=lambda: self._send_key(25)).pack(side=tk.LEFT, expand=True, fill=tk.X, padx=2)
-
-        ttk.Separator(ctrl_frame, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=12)
+        tk.Frame(ctrl_frame, height=1, bg=theme.BORDER_SUBTLE).pack(fill=tk.X, pady=6)
 
         # Секция ввода текста
-        lbl_text = ttk.Label(ctrl_frame, text="Ввод текста", font=("Helvetica", 12, "bold"))
-        lbl_text.pack(anchor=tk.W, pady=(0, 6))
+        lbl_text = ttk.Label(ctrl_frame, text="Ввод текста", style="Header.TLabel")
+        lbl_text.pack(anchor=tk.W, pady=(0, 4))
 
         self.entry_text = ttk.Entry(ctrl_frame)
         self.entry_text.pack(fill=tk.X, pady=2)
         _bind_edit_shortcuts(self.entry_text)
         self.entry_text.bind("<Return>", lambda e: self._on_send_text())
 
-        ttk.Button(ctrl_frame, text="Отправить текст ↵", command=self._on_send_text).pack(fill=tk.X, pady=(2, 8))
+        ttk.Button(ctrl_frame, text="Отправить текст", style="Compact.TButton", command=self._on_send_text).pack(fill=tk.X, pady=(2, 3))
 
-        ttk.Separator(ctrl_frame, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=12)
+        tk.Frame(ctrl_frame, height=1, bg=theme.BORDER_SUBTLE).pack(fill=tk.X, pady=6)
 
         # Секция перехода по ссылке
-        lbl_url = ttk.Label(ctrl_frame, text="Открыть URL", font=("Helvetica", 12, "bold"))
-        lbl_url.pack(anchor=tk.W, pady=(0, 6))
+        lbl_url = ttk.Label(ctrl_frame, text="Открыть URL", style="Header.TLabel")
+        lbl_url.pack(anchor=tk.W, pady=(0, 4))
 
         self.entry_url = ttk.Entry(ctrl_frame)
         self.entry_url.pack(fill=tk.X, pady=2)
@@ -1094,17 +1073,17 @@ class DeviceInspectorPanel(ttk.Frame):
         self.entry_url.insert(0, "https://")
         self.entry_url.bind("<Return>", lambda e: self._on_open_url())
 
-        ttk.Button(ctrl_frame, text="Открыть в браузере ↗", command=self._on_open_url).pack(fill=tk.X, pady=(2, 8))
+        ttk.Button(ctrl_frame, text="Открыть в браузере", style="Compact.TButton", command=self._on_open_url).pack(fill=tk.X, pady=(2, 3))
 
-        ttk.Separator(ctrl_frame, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=12)
+        tk.Frame(ctrl_frame, height=1, bg=theme.BORDER_SUBTLE).pack(fill=tk.X, pady=6)
 
         # Быстрые действия
-        lbl_actions = ttk.Label(ctrl_frame, text="Управление экранами", font=("Helvetica", 12, "bold"))
-        lbl_actions.pack(anchor=tk.W, pady=(0, 6))
+        lbl_actions = ttk.Label(ctrl_frame, text="Управление экранами", style="Header.TLabel")
+        lbl_actions.pack(anchor=tk.W, pady=(0, 4))
 
-        ttk.Button(ctrl_frame, text="Перезапустить потоки ↺", command=self._restart_stream).pack(fill=tk.X, pady=2)
+        ttk.Button(ctrl_frame, text="Перезапустить потоки", style="Compact.TButton", command=self._restart_stream).pack(fill=tk.X, pady=2)
         self.btn_save_frame = ttk.Button(
-            ctrl_frame, text="Сохранить кадр…", command=self._save_frame, state=tk.DISABLED,
+            ctrl_frame, text="Сохранить кадр…", style="Compact.TButton", command=self._save_frame, state=tk.DISABLED,
         )
         self.btn_save_frame.pack(fill=tk.X, pady=2)
 

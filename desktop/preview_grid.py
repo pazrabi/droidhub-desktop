@@ -29,7 +29,7 @@ UNAUTHORIZED_INSTRUCTION: str = "Разблокируйте устройство
 # Размеры портретной области и слота карточки
 PREVIEW_WIDTH = 132
 PREVIEW_HEIGHT = 270
-CARD_SLOT_WIDTH = 154
+CARD_SLOT_WIDTH = 150
 
 
 class _TreeAdapter:
@@ -107,13 +107,13 @@ class PreviewCard(tk.Frame):
     ) -> None:
         super().__init__(
             master,
-            bg=theme.SURFACE,
-            highlightbackground=theme.BORDER,
-            highlightcolor="#60A5FA",
+            bg=theme.CARD_BG,
+            highlightbackground=theme.BORDER_SUBTLE,
+            highlightcolor=theme.ACCENT,
             highlightthickness=1,
             bd=0,
-            padx=5,
-            pady=5,
+            padx=3,
+            pady=4,
         )
         self._device = device
         self._on_toggle = on_toggle
@@ -205,20 +205,51 @@ class PreviewCard(tk.Frame):
         self._update_header()
 
     def _create_widgets(self) -> None:
+        # Имя и заряд видны над превью даже при прокрутке сетки.
+        self._footer = tk.Frame(self, bg=theme.CARD_BG)
+        self._footer.pack(fill=tk.X, padx=2, pady=(2, 4))
+
+        self._labels_muted = not self._device.is_ready
+        self._model_label = tk.Label(
+            self._footer,
+            text=self._device.model_display,
+            font=theme.BOLD_FONT,
+            fg=theme.MUTED if self._labels_muted else theme.TEXT,
+            bg=theme.CARD_BG,
+            anchor="w",
+        )
+        self._model_label.pack(fill=tk.X)
+
+        self._serial_label = tk.Label(
+            self._footer,
+            text=self._device.serial,
+            font=theme.MONO_FONT,
+            fg=theme.MUTED,
+            bg=theme.CARD_BG,
+            anchor="w",
+        )
+        self._battery_label = tk.Label(
+            self._footer, font=theme.SMALL_FONT, fg=theme.MUTED, bg=theme.CARD_BG,
+        )
+        self._battery_label.pack(side=tk.RIGHT)
+        self._serial_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self._footer.configure(height=self._model_label.winfo_reqheight() + self._serial_label.winfo_reqheight())
+        self._footer.pack_propagate(False)
+
         self._header = ParkCardHeader(
             self,
             on_toggle=self._on_check_clicked,
-            bg=theme.SURFACE,
+            bg=theme.CARD_BG,
             text_color=theme.TEXT,
             muted_color=theme.MUTED,
             usb_color=theme.TEXT,
-            hub_color="#60A5FA",
+            hub_color=theme.ACCENT,
             border_color=theme.BORDER,
         )
         self._header.pack(fill=tk.X, padx=2, pady=(0, 4))
         self._update_header()
 
-        # Портретное место фиксированного размера около 132x270 (Phone screen bezel)
+        # Портретная область кадра сохраняет пропорции экрана телефона.
         self._preview_frame = tk.Frame(
             self,
             width=PREVIEW_WIDTH,
@@ -230,26 +261,6 @@ class PreviewCard(tk.Frame):
         )
         self._preview_frame.pack_propagate(False)
         self._preview_frame.pack(padx=2, pady=2)
-
-        # Phone notch / speaker simulation
-        self._speaker_notch = tk.Frame(
-            self._preview_frame,
-            width=26,
-            height=3,
-            bg="#222B3D",
-            bd=0,
-        )
-        self._speaker_notch.place(relx=0.5, y=5, anchor="n")
-
-        # Bottom home indicator pill simulation
-        self._home_indicator = tk.Frame(
-            self._preview_frame,
-            width=36,
-            height=2,
-            bg="#2A3245",
-            bd=0,
-        )
-        self._home_indicator.place(relx=0.5, rely=0.97, anchor="s")
 
         self._preview_label = tk.Label(
             self._preview_frame,
@@ -264,37 +275,6 @@ class PreviewCard(tk.Frame):
         )
         self._preview_label.place(relx=0.5, rely=0.5, anchor="center")
 
-        # Нижняя панель: подпись модели и серийный номер
-        self._footer = tk.Frame(self, bg=theme.SURFACE)
-        self._footer.pack(fill=tk.X, padx=2, pady=(4, 2))
-
-        self._labels_muted = not self._device.is_ready
-        self._model_label = tk.Label(
-            self._footer,
-            text=self._device.model_display,
-            font=theme.BOLD_FONT,
-            fg=theme.MUTED if self._labels_muted else theme.TEXT,
-            bg=theme.SURFACE,
-            anchor="w",
-        )
-        self._model_label.pack(fill=tk.X)
-
-        self._serial_label = tk.Label(
-            self._footer,
-            text=self._device.serial,
-            font=theme.MONO_FONT,
-            fg=theme.MUTED,
-            bg=theme.SURFACE,
-            anchor="w",
-        )
-        self._battery_label = tk.Label(
-            self._footer, font=theme.SMALL_FONT, fg=theme.MUTED, bg=theme.SURFACE,
-        )
-        self._battery_label.pack(side=tk.RIGHT)
-        self._serial_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        self._footer.configure(height=self._model_label.winfo_reqheight() + self._serial_label.winfo_reqheight())
-        self._footer.pack_propagate(False)
-
     def _bind_events(self) -> None:
         # Двойной клик по любому элементу карточки (кроме чекбокса)
         for w in (
@@ -303,8 +283,6 @@ class PreviewCard(tk.Frame):
             self._header.status_label,
             self._preview_frame,
             self._preview_label,
-            self._speaker_notch,
-            self._home_indicator,
             self._footer,
             self._model_label,
             self._serial_label,
@@ -318,11 +296,11 @@ class PreviewCard(tk.Frame):
 
     def _on_mouse_enter(self, _event: tk.Event) -> None:
         if not self._is_selected:
-            self.config(highlightbackground="#334155")
+            self.config(highlightbackground=theme.BORDER)
 
     def _on_mouse_leave(self, _event: tk.Event) -> None:
         if not self._is_selected:
-            self.config(highlightbackground=theme.BORDER)
+            self.config(highlightbackground=theme.BORDER_SUBTLE)
 
     def _on_check_clicked(self) -> None:
         self._on_toggle(self.serial)
@@ -332,8 +310,8 @@ class PreviewCard(tk.Frame):
         if self._is_selected == selected:
             return
         self._is_selected = selected
-        bg = theme.SELECTED if selected else theme.SURFACE
-        border = theme.ACCENT if selected else theme.BORDER
+        bg = theme.SELECTED if selected else theme.CARD_BG
+        border = theme.ACCENT if selected else theme.BORDER_SUBTLE
         self.config(bg=bg, highlightbackground=border, highlightthickness=1)
         self._footer.config(bg=bg)
         self._model_label.config(bg=bg)
@@ -434,7 +412,7 @@ class PreviewCard(tk.Frame):
         state_raw = getattr(device, "state", "").lower()
         if state_raw == "hub_only":
             state, color = {
-                "online": ("Онлайн", "#60A5FA"),
+                "online": ("Онлайн", theme.ACCENT),
                 "stale": ("Данные устарели", theme.MUTED),
             }.get(self._hub_status, ("Нет связи", theme.MUTED))
         elif state_raw in ("offline", "disconnected"):
@@ -547,7 +525,8 @@ class PreviewGrid(tk.Frame):
         self._canvas_width: int = 0
         self._listbox_snapshot: tuple[tuple[str, str, str, str], ...] | None = None
 
-        self._create_widgets(group_store)
+        self._saved_groups_window: tk.Toplevel | None = None
+        self._create_widgets()
         self.reload_groups()
 
     @property
@@ -556,16 +535,16 @@ class PreviewGrid(tk.Frame):
             self._tree_adapter = _TreeAdapter(self)
         return self._tree_adapter
 
-    def _create_widgets(self, group_store: DeviceGroupStore | None) -> None:
+    def _create_widgets(self) -> None:
         workspace = tk.Frame(self, bg=theme.BACKGROUND)
-        workspace.pack(fill=tk.BOTH, expand=True, pady=(14, 0))
+        workspace.pack(fill=tk.BOTH, expand=True)
 
         self._left_pane = tk.Frame(
             workspace,
             bg=theme.SURFACE,
-            width=246,
+            width=252,
             highlightthickness=1,
-            highlightbackground=theme.BORDER,
+            highlightbackground=theme.BORDER_SUBTLE,
         )
         self._left_pane.pack_propagate(False)
         self._left_pane.pack(side=tk.LEFT, fill=tk.Y)
@@ -583,7 +562,7 @@ class PreviewGrid(tk.Frame):
         title_lbl = tk.Label(
             self._left_pane,
             text="Устройства",
-            font=theme.BOLD_FONT,
+            font=theme.BRAND_FONT,
             fg=theme.TEXT,
             bg=theme.SURFACE,
             anchor="w",
@@ -593,16 +572,7 @@ class PreviewGrid(tk.Frame):
             self._left_pane, text="Выбрано: 0", font=theme.SMALL_FONT,
             bg=theme.SURFACE, fg=theme.MUTED, anchor="w",
         )
-        self._selection_label.pack(fill=tk.X, padx=14, pady=(0, 10))
-
-        if group_store is not None:
-            self._group_panel = DeviceGroupPanel(
-                self._left_pane,
-                store=group_store,
-                get_selected=self.visible_ready_selection,
-                select_serials=self.select_group,
-            )
-            self._group_panel.pack(fill=tk.X, padx=10, pady=(0, 10))
+        self._selection_label.pack(fill=tk.X, padx=14, pady=(0, 8))
 
         list_frame = tk.Frame(self._left_pane, bg=theme.SURFACE)
         list_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=(0, 8))
@@ -612,15 +582,16 @@ class PreviewGrid(tk.Frame):
             list_frame,
             bg=theme.RECESS,
             fg=theme.TEXT,
+            height=2,
             bd=0,
             relief=tk.FLAT,
-            selectbackground="#1E293B",
+            selectbackground=theme.RAISED,
             selectforeground=theme.TEXT,
-            activestyle="dotbox",
+            activestyle="none",
             highlightthickness=1,
-            highlightbackground=theme.BORDER,
-            highlightcolor="#60A5FA",
-            font=theme.SMALL_FONT,
+            highlightbackground=theme.BORDER_SUBTLE,
+            highlightcolor=theme.ACCENT,
+            font=theme.BODY_FONT,
             exportselection=False,
             takefocus=True,
             yscrollcommand=list_scroll.set,
@@ -634,6 +605,12 @@ class PreviewGrid(tk.Frame):
         self._listbox.bind("<Double-Button-1>", self._on_listbox_return)
         self._listbox.bind("<Button-1>", self._on_listbox_click)
 
+        if self._group_store is not None:
+            ttk.Button(
+                self._left_pane, text="Сохранённые группы…", style="Compact.TButton",
+                command=self._show_saved_groups,
+            ).pack(fill=tk.X, padx=10, pady=(0, 5))
+
         self._open_btn = ttk.Button(
             self._left_pane,
             text="Открыть выбранные",
@@ -641,43 +618,46 @@ class PreviewGrid(tk.Frame):
             state="disabled",
             command=self._on_open_selected,
         )
-        self._open_btn.pack(fill=tk.X, padx=10, pady=(4, 6))
+        self._open_btn.pack(fill=tk.X, padx=10, pady=(0, 5))
         self._open_btn.bind("<Return>", lambda e: self._open_btn.invoke())
 
+        actions = ttk.Frame(self._left_pane, style="Surface.TFrame")
+        actions.pack(fill=tk.X, padx=10, pady=(0, 5))
         self._close_btn = ttk.Button(
-            self._left_pane,
+            actions,
             text="Закрыть выбранные",
             command=self._on_close_selected,
-            style="Danger.TButton",
+            style="Compact.TButton",
             state="disabled",
         )
-        self._close_btn.pack(fill=tk.X, padx=10, pady=(0, 6))
+        self._close_btn.pack(side=tk.LEFT, fill=tk.X, expand=True)
         self._close_btn.bind("<Return>", self._on_close_return)
 
         self._proxy_btn = ttk.Button(
-            self._left_pane,
+            actions,
             text="HTTP-прокси…",
-            style="Quiet.TButton",
+            style="Compact.TButton",
             command=self._on_configure_proxy,
             state="disabled",
         )
         if self._configure_proxy is not None:
-            self._proxy_btn.pack(fill=tk.X, padx=10, pady=(0, 10))
+            self._proxy_btn.pack(side=tk.RIGHT, padx=(4, 0))
 
         self._btn_run_script_side = ttk.Button(
             self._left_pane,
             text="Запустить проверку…",
+            style="Compact.TButton",
             command=self.run_script_for_selected,
         )
         self._btn_run_script_side.pack(fill=tk.X, padx=10, pady=(0, 6))
 
         # Хост для PhoneCardView
         self.details_host = tk.Frame(self._left_pane, bg=theme.SURFACE)
-        self.details_host.pack(fill=tk.BOTH, expand=False, padx=4, pady=(2, 4))
+        self.details_host.pack(fill=tk.X, side=tk.BOTTOM, padx=10, pady=(0, 10), before=list_frame)
 
         # Прокручиваемая сетка справа
         self._right_pane = tk.Frame(workspace, bg=theme.BACKGROUND)
-        self._right_pane.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True, padx=(16, 0))
+        self._right_pane.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True, padx=(16, 14), pady=(11, 7))
 
         self._create_toolbar()
 
@@ -697,62 +677,21 @@ class PreviewGrid(tk.Frame):
         self._cards_container = tk.Frame(self._canvas, bg=theme.BACKGROUND)
         self._canvas_window = self._canvas.create_window((0, 0), window=self._cards_container, anchor="nw")
 
-        # Инновационная карточка приветствия / пустого состояния
-        self._empty_state = tk.Frame(
-            self._canvas,
-            bg=theme.SURFACE,
-            highlightbackground=theme.BORDER,
-            highlightthickness=1,
-            padx=32,
-            pady=28,
-        )
-        glyph = tk.Canvas(self._empty_state, width=76, height=76, bg=theme.SURFACE, highlightthickness=0)
-        # Внешний контейнер со свечением
-        glyph.create_rectangle(4, 4, 72, 72, fill="#121724", outline=theme.BORDER, width=1)
-        # Силуэт смартфона
-        glyph.create_rectangle(24, 12, 52, 60, outline=theme.ACCENT, width=1.5, fill=theme.RECESS)
-        # Вырез камеры и динамик
-        glyph.create_oval(36, 16, 40, 20, fill=theme.ACCENT, outline="")
-        # Свечение экрана
-        glyph.create_rectangle(28, 24, 48, 48, fill=theme.SELECTED, outline="#134E3E", width=1)
-        # Центральный узел соединения
-        glyph.create_oval(35, 33, 41, 39, fill=theme.ACCENT, outline="")
-        glyph.create_line(30, 54, 46, 54, fill=theme.ACCENT_HOVER, width=1.5)
-        glyph.pack(pady=(0, 14))
+        self._empty_state = tk.Frame(self._canvas, bg=theme.BACKGROUND)
+        glyph = tk.Canvas(self._empty_state, width=48, height=48, bg=theme.BACKGROUND, highlightthickness=0)
+        theme.draw_phone(glyph)
+        glyph.pack(pady=(0, 12))
 
         self._empty_label = tk.Label(
-            self._empty_state,
-            bg=theme.SURFACE,
-            fg=theme.TEXT,
-            font=theme.TITLE_FONT,
+            self._empty_state, bg=theme.BACKGROUND, fg=theme.TEXT, font=theme.BRAND_FONT,
+            wraplength=380, justify="center",
         )
         self._empty_label.pack()
-
         self._empty_hint = tk.Label(
-            self._empty_state,
-            bg=theme.SURFACE,
-            fg=theme.MUTED,
-            font=theme.BODY_FONT,
-            wraplength=440,
-            justify="center",
+            self._empty_state, bg=theme.BACKGROUND, fg=theme.MUTED, font=theme.BODY_FONT,
+            wraplength=380, justify="center",
         )
-        self._empty_hint.pack(pady=(6, 14))
-
-        steps_frame = tk.Frame(self._empty_state, bg=theme.SURFACE)
-        steps_frame.pack(fill=tk.X, pady=(2, 0))
-        for step_txt in ("🔌 1. Подключите USB", "⚙ 2. Отладка по USB", "⚡ 3. Экран 60 FPS"):
-            step_lbl = tk.Label(
-                steps_frame,
-                text=step_txt,
-                bg="#131926",
-                fg=theme.ACCENT,
-                font=theme.SMALL_FONT,
-                padx=8,
-                pady=5,
-                highlightthickness=1,
-                highlightbackground=theme.BORDER,
-            )
-            step_lbl.pack(side=tk.LEFT, padx=3, expand=True, fill=tk.X)
+        self._empty_hint.pack(pady=(6, 0))
         self._relayout_cards()
 
         self._cards_container.bind("<Configure>", self._on_cards_configure)
@@ -813,22 +752,29 @@ class PreviewGrid(tk.Frame):
 
     def _create_toolbar(self) -> None:
         """Создает компактную панель управления над сеткой карточек."""
-        heading = ttk.Frame(self._right_pane, padding=(4, 1, 4, 10))
+        heading = ttk.Frame(self._right_pane, padding=(4, 0, 4, 3))
         heading.pack(fill=tk.X)
         ttk.Label(heading, text="Экраны устройств", style="Title.TLabel").pack(side=tk.LEFT)
-        self._count_label = ttk.Label(heading, text="Всего: 0", style="Status.TLabel")
-        self._count_label.pack(side=tk.RIGHT)
-        self._badge_attention = ttk.Label(heading, text="Внимание: 0", style="Status.TLabel")
-        self._badge_attention.pack(side=tk.RIGHT, padx=(0, 12))
-        self._badge_ready = ttk.Label(heading, text="Готовы по USB: 0", style="Status.TLabel")
-        self._badge_ready.pack(side=tk.RIGHT, padx=(0, 12))
+        if self.on_setup:
+            ttk.Button(
+                heading, text="Подключить телефон…", style="Primary.TButton", command=self.on_setup,
+            ).pack(side=tk.RIGHT)
 
-        self._toolbar = ttk.Frame(self._right_pane, padding=(4, 0, 0, 10))
+        counters = ttk.Frame(self._right_pane, padding=(5, 0, 0, 8))
+        counters.pack(fill=tk.X)
+        self._count_label = ttk.Label(counters, text="Всего: 0", style="Status.TLabel")
+        self._count_label.pack(side=tk.LEFT)
+        self._badge_ready = ttk.Label(counters, text="Готовы по USB: 0", style="Status.TLabel")
+        self._badge_ready.pack(side=tk.LEFT, padx=(16, 0))
+        self._badge_attention = ttk.Label(counters, text="Внимание: 0", style="Status.TLabel")
+        self._badge_attention.pack(side=tk.LEFT, padx=(16, 0))
+
+        self._toolbar = ttk.Frame(self._right_pane, padding=(4, 0, 0, 8))
         self._toolbar.pack(fill=tk.X)
         ttk.Label(self._toolbar, text="Поиск", style="Status.TLabel").pack(side=tk.LEFT, padx=(0, 6))
 
         self._search_var = tk.StringVar(self)
-        self._search_entry = ttk.Entry(self._toolbar, textvariable=self._search_var, width=12)
+        self._search_entry = ttk.Entry(self._toolbar, textvariable=self._search_var, width=15, style="Search.TEntry")
         self._search_entry.pack(side=tk.LEFT, padx=(0, 6))
         self._search_var.trace_add("write", self._apply_filters)
 
@@ -853,15 +799,18 @@ class PreviewGrid(tk.Frame):
         )
         self._btn_manage_groups.pack(side=tk.LEFT, padx=(0, 6))
 
+        selection = ttk.Frame(self._right_pane, padding=(4, 6, 0, 0))
+        selection.pack(fill=tk.X, side=tk.BOTTOM)
+        tk.Frame(selection, height=1, bg=theme.BORDER_SUBTLE).pack(fill=tk.X, pady=(0, 4))
         self._deselect_btn = ttk.Button(
-            self._toolbar, text="Снять выбор", style="Quiet.TButton", command=self.deselect_all,
+            selection, text="Снять выбор", style="Quiet.TButton", command=self.deselect_all,
         )
         self._deselect_btn.pack(side=tk.RIGHT)
         self._select_visible_btn = ttk.Button(
-            self._toolbar, text="Выбрать видимые", style="Quiet.TButton", command=self.select_visible,
+            selection, text="Выбрать видимые", style="Quiet.TButton", command=self.select_visible,
         )
         self._select_visible_btn.pack(side=tk.RIGHT, padx=(6, 4))
-        tk.Frame(self._right_pane, height=1, bg=theme.BORDER).pack(fill=tk.X, padx=(4, 0), pady=(0, 8))
+        tk.Frame(self._right_pane, height=1, bg=theme.BORDER_SUBTLE).pack(fill=tk.X, padx=(4, 0), pady=(0, 6))
 
     @property
     def visible_devices(self) -> list[DeviceInfo]:
@@ -1428,8 +1377,12 @@ class PreviewGrid(tk.Frame):
     def _update_badges(self) -> None:
         ready_count = sum(self._is_device_ready(device) for device in self._devices_by_serial.values())
         attention_count = sum(self._needs_attention(device) for device in self._devices_by_serial.values())
-        self._badge_ready.config(text=f"Готовы по USB: {ready_count}")
-        self._badge_attention.config(text=f"Внимание: {attention_count}")
+        self._badge_ready.config(
+            text=f"Готовы по USB: {ready_count}", style="Success.TLabel" if ready_count else "Status.TLabel",
+        )
+        self._badge_attention.config(
+            text=f"Внимание: {attention_count}", style="Warning.TLabel" if attention_count else "Status.TLabel",
+        )
 
     def _on_group_combobox_selected(self, _event: tk.Event) -> None:
         chosen = self._group_var.get()
@@ -1522,12 +1475,6 @@ class PreviewGrid(tk.Frame):
             self._group_combobox["values"] = vals
             if self._group_var.get() not in vals:
                 self._group_var.set("Все устройства")
-        if hasattr(self, "_group_panel"):
-            if hasattr(self._group_panel, "_refresh"):
-                self._group_panel._refresh()
-            elif hasattr(self._group_panel, "reload"):
-                self._group_panel.reload()
-
 
     def get_groups(self) -> dict[str, tuple[str, ...]]:
         """Возвращает словарь всех групп и их состава."""
@@ -1537,6 +1484,34 @@ class PreviewGrid(tk.Frame):
             except DeviceGroupError:
                 pass
         return dict(self._groups)
+
+    def _show_saved_groups(self) -> None:
+        if self._group_store is None:
+            return
+        if self._saved_groups_window is not None:
+            self._saved_groups_window.lift()
+            return
+
+        window = tk.Toplevel(self)
+        self._saved_groups_window = window
+        window.title("Сохранённые группы")
+        window.transient(self.winfo_toplevel())
+        window.minsize(270, 132)
+        window.configure(background=theme.SURFACE)
+        panel = DeviceGroupPanel(
+            window, store=self._group_store,
+            get_selected=self.visible_ready_selection, select_serials=self.select_group,
+        )
+        panel.pack(fill=tk.BOTH, expand=True, padx=16, pady=16)
+
+        def close() -> None:
+            self._saved_groups_window = None
+            window.destroy()
+            self.reload_groups()
+
+        window.protocol("WM_DELETE_WINDOW", close)
+        window.bind("<Escape>", lambda _event: close())
+        window.focus_set()
 
     def open_group_manager(self) -> GroupManagerDialog | None:
         """Открывает диалог управления группами."""
@@ -1694,7 +1669,7 @@ class PreviewGrid(tk.Frame):
                 checked = serial in self._selected_serials
                 self._listbox.itemconfigure(
                     index, foreground=fg, background=bg,
-                    selectforeground=fg, selectbackground=bg if checked else "#1E293B",
+                    selectforeground=fg, selectbackground=bg if checked else theme.RAISED,
                 )
                 if serial == selected:
                     self._listbox.selection_set(index)
@@ -1732,7 +1707,7 @@ class PreviewGrid(tk.Frame):
                 self._empty_hint.config(text="Подключите телефон по USB и разрешите отладку на его экране.")
             else:
                 self._empty_label.config(text="Нет устройств, соответствующих фильтру")
-                self._empty_hint.config(text="Измените поисковый запрос или выберите другой статус.")
+                self._empty_hint.config(text="Измените поиск, статус или группу.")
             self._empty_state.place(relx=0.5, rely=0.43, anchor="center")
             return
 

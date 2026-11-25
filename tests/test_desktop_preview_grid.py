@@ -1200,19 +1200,19 @@ def test_stable_layout_and_listbox_skip_redundant_rebuilds(tk_root, monkeypatch)
     assert listbox_delete_calls == []
 
 
-def test_row_and_card_colors_only_checked_green_and_unavailable_muted(tk_root):
-    """Зеленый только у отмеченных, фокус списка нейтрально-синий, неготовые приглушены и подписаны."""
+def test_row_and_card_colors_only_checked_accent_and_unavailable_muted(tk_root):
+    """Акцент у отмеченных, нейтральный фокус списка, приглушённые подписи недоступных устройств."""
     grid = PreviewGrid(tk_root, open_devices=lambda _: None)
     ready = make_device("READY_1", is_ready=True, model="Pixel 8")
     unauth = make_device("UNAUTH_1", is_ready=False, state="unauthorized", model="Pixel 7")
     offline = make_device("OFF_1", is_ready=False, state="offline", model="Galaxy S23")
     grid.set_devices([ready, unauth, offline])
 
-    # Фокус/текущая строка списка не использует зеленый цвет выделения
+    # Фокус/текущая строка списка отличается от отметки устройства
     assert grid._listbox.cget("selectbackground") != theme.SELECTED
     assert grid._listbox.cget("selectforeground") != theme.ACCENT
 
-    # Неотмеченный готовый элемент нейтральный (без зеленого и без янтарного)
+    # Неотмеченный готовый элемент нейтральный
     assert grid._listbox.itemcget(0, "foreground") == theme.TEXT
     assert grid._listbox.itemcget(0, "background") == theme.RECESS
 
@@ -1230,12 +1230,12 @@ def test_row_and_card_colors_only_checked_green_and_unavailable_muted(tk_root):
     assert unauth_card._header.status_label.cget("fg") == theme.MUTED
     assert unauth_card._model_label.cget("fg") == theme.MUTED
 
-    # Hover по неотмеченной карточке не делает её зеленой/выбранной
+    # Hover по неотмеченной карточке не выделяет её как отмеченную
     ready_card._on_mouse_enter(None)
     assert ready_card.cget("bg") == theme.SURFACE
     assert ready_card.cget("highlightbackground") != theme.ACCENT
 
-    # Отмечаем готовое устройство — зеленый появляется только у него
+    # Отмечаем готовое устройство — акцент появляется только у него
     grid._toggle_selection("READY_1")
     assert grid._listbox.itemcget(0, "foreground") == theme.ACCENT
     assert grid._listbox.itemcget(0, "background") == theme.SELECTED

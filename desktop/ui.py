@@ -153,8 +153,8 @@ class DesktopApp:
         self.controller = controller or AppController()
 
         self.root.title("DroidHub")
-        width = max(940, min(1280, root.winfo_screenwidth() - 72))
-        height = max(540, min(840, root.winfo_screenheight() - 112))
+        width = max(940, min(1040, root.winfo_screenwidth() - 72))
+        height = max(540, min(620, root.winfo_screenheight() - 112))
         self.root.geometry(f"{width}x{height}")
         self.root.minsize(940, 540)
 
@@ -267,24 +267,26 @@ class DesktopApp:
             self._cleanup()
 
     def _create_widgets(self) -> None:
-        header = ttk.Frame(self.root, padding=(20, 12, 20, 10))
+        header = ttk.Frame(self.root, padding=(16, 8))
         header.pack(fill=tk.X)
-        mark = tk.Canvas(header, width=36, height=36, background=theme.BACKGROUND, highlightthickness=0)
+        header.columnconfigure((0, 2), weight=1, uniform="toolbar_wings")
+
+        brand = ttk.Frame(header)
+        brand.grid(row=0, column=0, sticky="w")
+        mark = tk.Canvas(brand, width=32, height=32, background=theme.BACKGROUND, highlightthickness=0)
         theme.draw_mark(mark)
         mark.pack(side=tk.LEFT, padx=(0, 8))
-        
-        brand_box = ttk.Frame(header)
-        brand_box.pack(side=tk.LEFT)
-        ttk.Label(brand_box, text="DroidHub", style="Brand.TLabel").pack(side=tk.LEFT)
+        ttk.Label(brand, text="DroidHub", style="Brand.TLabel").pack(side=tk.LEFT)
 
-        # Меню «Дополнительно» (технические настройки и справка)
-        self.extra_menu_btn = ttk.Menubutton(header, text="Дополнительно ▾", style="Quiet.TButton")
-        self.extra_menu_btn.pack(side=tk.RIGHT)
+        navigation = ttk.Frame(header)
+        navigation.grid(row=0, column=1)
+        self.extra_menu_btn = ttk.Menubutton(header, text="Дополнительно", style="Toolbar.TMenubutton")
+        self.extra_menu_btn.grid(row=0, column=2, sticky="e")
         self.extra_menu = tk.Menu(self.extra_menu_btn, tearoff=0)
         self.extra_menu_btn["menu"] = self.extra_menu
 
         self.extra_menu.add_command(
-            label="⚙ Пути к утилитам…",
+            label="Пути к утилитам…",
             command=self.show_paths_dialog,
         )
         self.extra_menu.add_command(
@@ -292,13 +294,15 @@ class DesktopApp:
             command=self._open_gateway_lab,
         )
         self.extra_menu.add_command(
-            label="❓ Справка",
+            label="Справка",
             command=self.show_help_dialog,
         )
 
-        bottom_frame = ttk.Frame(self.root, padding=(20, 8))
+        tk.Frame(self.root, height=1, bg=theme.BORDER_SUBTLE).pack(fill=tk.X)
+
+        bottom_frame = ttk.Frame(self.root, padding=(18, 6))
         bottom_frame.pack(fill=tk.X, side=tk.BOTTOM)
-        tk.Frame(self.root, height=1, bg=theme.BORDER).pack(fill=tk.X, side=tk.BOTTOM)
+        tk.Frame(self.root, height=1, bg=theme.BORDER_SUBTLE).pack(fill=tk.X, side=tk.BOTTOM)
 
         self.summary_label = ttk.Label(bottom_frame, text="Поиск устройств…", style="Status.TLabel")
         self.summary_label.pack(side=tk.LEFT)
@@ -311,8 +315,8 @@ class DesktopApp:
         self.status_msg_label.pack(side=tk.RIGHT, padx=(8, 4))
         self._update_binary_status_labels()
 
-        self.notebook = ttk.Notebook(self.root)
-        self.notebook.pack(fill=tk.BOTH, expand=True, padx=20, pady=(2, 12))
+        self.notebook = ttk.Notebook(self.root, style="Workspace.TNotebook")
+        self.notebook.pack(fill=tk.BOTH, expand=True)
 
         # Основной путь: строго «Парк» → «Скрипты» → «Экран телефона»
         self.preview_grid = PreviewGrid(
@@ -339,12 +343,10 @@ class DesktopApp:
             on_rename=self._rename_phone,
             on_network=self._open_network_from_card,
         )
-        self.phone_card.configure(width=320)
-        self.phone_card.pack_propagate(False)
         self.phone_card.pack(fill=tk.BOTH, expand=True)
         self.preview_grid.tree.bind("<<TreeviewSelect>>", self._refresh_phone_card, add="+")
 
-        self.tab_scripts = ttk.Notebook(self.notebook)
+        self.tab_scripts = ttk.Notebook(self.notebook, padding=(18, 10, 18, 10))
         self.notebook.add(self.tab_scripts, text="Скрипты")
 
         self.script_catalog_view = ScriptCatalogView(
@@ -384,7 +386,22 @@ class DesktopApp:
             scrcpy_manager=getattr(self.controller, "scrcpy_manager", None),
             on_back=self._close_inspector,
         )
-        self.notebook.add(self.inspector_panel, text="📱 Экран телефона")
+        self.notebook.add(self.inspector_panel, text="Экран телефона")
+
+        self._navigation_buttons = {}
+        for page, label in (
+            (self.park_view, "Парк"),
+            (self.tab_scripts, "Скрипты"),
+            (self.inspector_panel, "Экран телефона"),
+        ):
+            button = ttk.Button(
+                navigation, text=label, style="Nav.TButton",
+                command=lambda tab=page: self.notebook.select(tab),
+            )
+            button.pack(side=tk.LEFT, padx=2)
+            button.bind("<Return>", lambda _event, control=button: control.invoke())
+            self._navigation_buttons[str(page)] = button
+        self._navigation_buttons[str(self.park_view)].configure(style="Current.Nav.TButton")
 
         # Внутренние скрытые вкладки (для совместимости со старыми хранилищами и тестами)
         self.tab_usb = ttk.Frame(self.notebook, padding=(0, 12, 0, 0))
@@ -942,6 +959,8 @@ class DesktopApp:
         if selected_tab == previous_tab:
             return
         self._active_notebook_tab = selected_tab
+        for page, button in self._navigation_buttons.items():
+            button.configure(style="Current.Nav.TButton" if page == selected_tab else "Nav.TButton")
         if previous_tab == str(self.inspector_panel):
             self._inspector_handoff = frozenset()
         for extra in self._extra_tabs:

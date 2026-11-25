@@ -57,21 +57,12 @@ class PhoneCardView(ttk.Frame):
     # -------------------------------------------------------------------------
 
     def _create_widgets(self) -> None:
-        # Корневой контейнер-карточка с рамкой в теме DroidHub
-        self._card = ttk.LabelFrame(
-            self,
-            text=" КАРТОЧКА ТЕЛЕФОНА ",
-            padding="12 10 12 10",
-        )
-        self._card.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
+        self._card = ttk.Frame(self, padding=(8, 7))
+        self._card.pack(fill=tk.BOTH, expand=True)
+        ttk.Label(self._card, text="Карточка телефона", style="Header.TLabel").pack(anchor=tk.W, pady=(0, 4))
 
-        # 1. Пустое состояние
         self._empty_label = ttk.Label(
-            self._card,
-            text="Выберите телефон в Парке",
-            font=theme.BODY_FONT,
-            style="Status.TLabel",
-            justify=tk.CENTER,
+            self._card, text="Выберите телефон в Парке", style="Status.TLabel",
         )
 
         # 2. Рабочее содержимое карточки
@@ -91,10 +82,9 @@ class PhoneCardView(ttk.Frame):
 
         self._btn_rename = ttk.Button(
             title_line,
-            text="✎ Имя",
+            text="Имя…",
             style="Compact.TButton",
             command=self._handle_rename,
-            width=5,
         )
         self._btn_rename.pack(side=tk.RIGHT)
         self._lbl_name.pack(side=tk.LEFT, fill=tk.X, expand=True)
@@ -111,7 +101,7 @@ class PhoneCardView(ttk.Frame):
 
         # Группы и последнее наблюдение
         meta_line = ttk.Frame(self._content_frame)
-        meta_line.pack(fill=tk.X, pady=(0, 8))
+        meta_line.pack(fill=tk.X, pady=(0, 4))
 
         self._lbl_groups = ttk.Label(
             meta_line,
@@ -130,12 +120,12 @@ class PhoneCardView(ttk.Frame):
         self._lbl_busy.pack(side=tk.RIGHT)
 
         # Разделитель
-        sep1 = ttk.Separator(self._content_frame, orient=tk.HORIZONTAL)
-        sep1.pack(fill=tk.X, pady=(0, 8))
+        sep1 = tk.Frame(self._content_frame, height=1, bg=theme.BORDER_SUBTLE)
+        sep1.pack(fill=tk.X, pady=(0, 4))
 
         # Блок маршрутов: USB и Hub раздельно
         routes_box = ttk.Frame(self._content_frame)
-        routes_box.pack(fill=tk.X, pady=(0, 6))
+        routes_box.pack(fill=tk.X, pady=(0, 3))
 
         # Маршрут USB
         usb_line = ttk.Frame(routes_box)
@@ -145,7 +135,7 @@ class PhoneCardView(ttk.Frame):
             usb_line,
             text="USB:",
             font=theme.BOLD_FONT,
-            width=6,
+            width=5,
             anchor=tk.W,
         )
         lbl_usb_prefix.pack(side=tk.LEFT)
@@ -165,7 +155,7 @@ class PhoneCardView(ttk.Frame):
             hub_line,
             text="Hub:",
             font=theme.BOLD_FONT,
-            width=6,
+            width=5,
             anchor=tk.W,
         )
         lbl_hub_prefix.pack(side=tk.LEFT)
@@ -185,7 +175,7 @@ class PhoneCardView(ttk.Frame):
             battery_line,
             text="Заряд:",
             font=theme.BOLD_FONT,
-            width=6,
+            width=5,
             anchor=tk.W,
         )
         lbl_bat_prefix.pack(side=tk.LEFT)
@@ -207,8 +197,8 @@ class PhoneCardView(ttk.Frame):
         self._lbl_last_seen.pack(anchor=tk.W, pady=(2, 0))
 
         # Разделитель
-        sep2 = ttk.Separator(self._content_frame, orient=tk.HORIZONTAL)
-        sep2.pack(fill=tk.X, pady=6)
+        sep2 = tk.Frame(self._content_frame, height=1, bg=theme.BORDER_SUBTLE)
+        sep2.pack(fill=tk.X, pady=3)
 
         # Блок причины недоступности или ошибки
         self._reason_frame = ttk.Frame(self._content_frame, padding="6 4 6 4")
@@ -229,7 +219,7 @@ class PhoneCardView(ttk.Frame):
         self._btn_check = ttk.Button(
             self._actions_frame,
             text="Проверить",
-            style="Primary.TButton",
+            style="Compact.TButton",
             command=self._handle_check,
         )
         self._btn_check.pack(side=tk.LEFT, padx=(0, 4), expand=True, fill=tk.X)
@@ -237,7 +227,7 @@ class PhoneCardView(ttk.Frame):
         self._btn_screen = ttk.Button(
             self._actions_frame,
             text="Экран",
-            style="TButton",
+            style="Compact.TButton",
             command=self._handle_open_screen,
         )
         self._btn_screen.pack(side=tk.LEFT, padx=(0, 4), expand=True, fill=tk.X)
@@ -245,17 +235,17 @@ class PhoneCardView(ttk.Frame):
         self._btn_diag = ttk.Button(
             self._actions_frame,
             text="Диагностика",
-            style="Quiet.TButton",
+            style="Compact.TButton",
             command=self._handle_diagnostics,
         )
         self._btn_diag.pack(side=tk.LEFT, expand=True, fill=tk.X)
 
         if self.on_network is not None:
             self._btn_network = ttk.Button(
-                self._content_frame, text="Сеть Android…", style="Quiet.TButton",
+                self._content_frame, text="Сеть Android…", style="Compact.TButton",
                 command=self._handle_network,
             )
-            self._btn_network.pack(side=tk.BOTTOM, fill=tk.X, pady=(6, 0))
+            self._btn_network.pack(side=tk.BOTTOM, fill=tk.X, pady=(3, 0))
 
         self.bind("<Configure>", self._on_configure)
 
@@ -318,7 +308,7 @@ class PhoneCardView(ttk.Frame):
     def _render_view(self) -> None:
         if self._snapshot is None:
             self._content_frame.pack_forget()
-            self._empty_label.pack(fill=tk.BOTH, expand=True, pady=40)
+            self._empty_label.pack(anchor=tk.W, pady=(0, 3))
             return
 
         self._empty_label.pack_forget()
@@ -397,10 +387,7 @@ class PhoneCardView(ttk.Frame):
             self._lbl_reason.configure(text="")
 
         # 7. Доступность кнопок действий
-        if can_check:
-            self._btn_check.configure(state="normal", style="Primary.TButton")
-        else:
-            self._btn_check.configure(state="disabled", style="Quiet.TButton")
+        self._btn_check.configure(state="normal" if can_check else "disabled")
 
         if self.on_network is not None:
             self._btn_network.configure(state="normal" if snap.get("can_configure_network") else "disabled")

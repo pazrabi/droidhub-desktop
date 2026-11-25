@@ -18,18 +18,18 @@ class DeviceGroupPanel(ttk.Frame):
         get_selected: Callable[[], Sequence[str]],
         select_serials: Callable[[Sequence[str]], None],
     ) -> None:
-        super().__init__(master)
+        super().__init__(master, style="Surface.TFrame")
         self._store = store
         self._get_selected = get_selected
         self._select_serials = select_serials
         self._groups: dict[str, tuple[str, ...]] = {}
 
-        ttk.Label(self, text="Сохранённые группы").pack(anchor=tk.W)
+        ttk.Label(self, text="Сохранённые группы", style="Status.Surface.TLabel").pack(anchor=tk.W)
         self._combobox = ttk.Combobox(self, state="readonly", width=16, postcommand=self._refresh)
         self._combobox.pack(fill=tk.X, pady=(3, 4))
         self._combobox.bind("<<ComboboxSelected>>", self._update_buttons)
 
-        actions = ttk.Frame(self)
+        actions = ttk.Frame(self, style="Surface.TFrame")
         actions.pack(fill=tk.X)
         self._select = ttk.Button(actions, text="Выбрать", style="Compact.TButton", command=self._apply)
         self._select.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 2))

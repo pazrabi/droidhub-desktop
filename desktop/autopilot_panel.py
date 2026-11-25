@@ -38,6 +38,7 @@ from desktop.theme import (
     ACCENT,
     DANGER,
     WARNING,
+    SUCCESS,
     INFO,
 )
 from hub.automation.social_worker import (
@@ -183,7 +184,7 @@ class AutopilotPanel(ttk.Frame):
             header,
             text="● Готов к запуску",
             font=("Helvetica", 11, "bold"),
-            foreground="#22c55e",
+            foreground=SUCCESS,
         )
         self.lbl_main_status.pack(side=tk.RIGHT, padx=10)
 
@@ -267,34 +268,14 @@ class AutopilotPanel(ttk.Frame):
         btn_box = ttk.Frame(left_col)
         btn_box.pack(fill=tk.X, pady=(10, 0))
 
-        self.btn_start = tk.Button(
-            btn_box,
-            text="▶ Запустить автопилот",
-            font=("Helvetica", 12, "bold"),
-            bg="#10b981",
-            fg="#ffffff",
-            activebackground="#059669",
-            activeforeground="#ffffff",
-            bd=0,
-            padx=16,
-            pady=8,
-            cursor="hand2",
+        self.btn_start = ttk.Button(
+            btn_box, text="Запустить автопилот", style="Primary.TButton",
             command=self._on_start_campaign,
         )
         self.btn_start.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
 
-        self.btn_stop = tk.Button(
-            btn_box,
-            text="⏹ Остановить",
-            font=("Helvetica", 12, "bold"),
-            bg="#374151",
-            fg="#9ca3af",
-            activebackground="#ef4444",
-            activeforeground="#ffffff",
-            bd=0,
-            padx=14,
-            pady=8,
-            state=tk.DISABLED,
+        self.btn_stop = ttk.Button(
+            btn_box, text="Остановить", style="Danger.TButton", state=tk.DISABLED,
             command=self._on_stop_campaign,
         )
         self.btn_stop.pack(side=tk.RIGHT)
@@ -322,13 +303,13 @@ class AutopilotPanel(ttk.Frame):
         self.lbl_stat_total = ttk.Label(stats_frame, text="Устройств: 0", font=("Helvetica", 11, "bold"))
         self.lbl_stat_total.pack(side=tk.LEFT, expand=True)
 
-        self.lbl_stat_success = ttk.Label(stats_frame, text="Успешно: 0", font=("Helvetica", 11, "bold"), foreground="#22c55e")
+        self.lbl_stat_success = ttk.Label(stats_frame, text="Успешно: 0", font=("Helvetica", 11, "bold"), foreground=SUCCESS)
         self.lbl_stat_success.pack(side=tk.LEFT, expand=True)
 
-        self.lbl_stat_likes = ttk.Label(stats_frame, text="Лайков: 0", font=("Helvetica", 11, "bold"), foreground="#ec4899")
+        self.lbl_stat_likes = ttk.Label(stats_frame, text="Лайков: 0", font=("Helvetica", 11, "bold"), foreground=INFO)
         self.lbl_stat_likes.pack(side=tk.LEFT, expand=True)
 
-        self.lbl_stat_captcha = ttk.Label(stats_frame, text="Капч/Ошибок: 0", font=("Helvetica", 11, "bold"), foreground="#eab308")
+        self.lbl_stat_captcha = ttk.Label(stats_frame, text="Капч/Ошибок: 0", font=("Helvetica", 11, "bold"), foreground=WARNING)
         self.lbl_stat_captcha.pack(side=tk.LEFT, expand=True)
 
         self.progressbar = ttk.Progressbar(right_col, mode="determinate")
@@ -472,9 +453,9 @@ class AutopilotPanel(ttk.Frame):
         self._is_running = True
         self._stop_event.clear()
 
-        self.btn_start.config(state=tk.DISABLED, bg="#374151")
-        self.btn_stop.config(state=tk.NORMAL, bg="#ef4444", fg="#ffffff")
-        self.lbl_main_status.config(text=f"● Кампания запущена ({len(selected_serials)} устройств)", foreground="#38bdf8")
+        self.btn_start.config(state=tk.DISABLED)
+        self.btn_stop.config(state=tk.NORMAL)
+        self.lbl_main_status.config(text=f"● Кампания запущена ({len(selected_serials)} устройств)", foreground=INFO)
 
         # Очистка таблицы
         for item in self.tree.get_children():
@@ -671,8 +652,8 @@ class AutopilotPanel(ttk.Frame):
 
     def _on_campaign_finished(self, success: int, likes: int, captchas: int) -> None:
         self._is_running = False
-        self.btn_start.config(state=tk.NORMAL, bg="#10b981")
-        self.btn_stop.config(state=tk.DISABLED, bg="#374151", fg="#9ca3af")
+        self.btn_start.config(state=tk.NORMAL)
+        self.btn_stop.config(state=tk.DISABLED)
 
         self.lbl_stat_success.config(text=f"Успешно: {success}")
         self.lbl_stat_likes.config(text=f"Лайков: {likes}")
@@ -680,6 +661,6 @@ class AutopilotPanel(ttk.Frame):
         self.progressbar.config(value=self.progressbar["maximum"])
 
         status_text = "● Кампания завершена" if not self._stop_event.is_set() else "● Кампания остановлена пользователем"
-        color = "#22c55e" if not self._stop_event.is_set() else WARNING
+        color = SUCCESS if not self._stop_event.is_set() else WARNING
         self.lbl_main_status.config(text=status_text, foreground=color)
         self._log(f"=== Кампания завершена. Успешно: {success}, Лайков: {likes}, Капч/Ошибок: {captchas} ===")
