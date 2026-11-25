@@ -28,6 +28,7 @@ from desktop.device_groups import DeviceGroupError, DeviceGroupStore
 from desktop.device_inspector import DeviceInspectorPanel
 from desktop.device_links import DeviceLinkError, LinkRegistry
 from desktop.diagnostic_phone_picker import DiagnosticPhonePicker
+from desktop.gateway_lab_dialog import GatewayLabDialog
 from desktop.hub_client import HubClient, HubClientError, HubDevice
 from desktop.hub_connection_settings import HubConnectionSettings, HubConnectionStore, HubSettingsError
 from desktop.link_panel import DeviceLinkPanel
@@ -282,6 +283,10 @@ class DesktopApp:
         self.extra_menu.add_command(
             label="⚙ Пути к утилитам…",
             command=self.show_paths_dialog,
+        )
+        self.extra_menu.add_command(
+            label="Шлюз стенда · Симуляция…",
+            command=self._open_gateway_lab,
         )
         self.extra_menu.add_command(
             label="❓ Справка",
@@ -1577,6 +1582,15 @@ class DesktopApp:
         self.inspector_panel.stop()
         self.notebook.select(getattr(self, "_inspector_return_tab", self.park_view))
         self._on_preview_tab_changed(None)
+
+    def _open_gateway_lab(self) -> None:
+        for dialog in self._open_dialogs:
+            if isinstance(dialog, GatewayLabDialog):
+                dialog.lift()
+                return
+        dialog = GatewayLabDialog(self.root)
+        self._open_dialogs.append(dialog)
+        dialog.bind("<Destroy>", lambda event: self._on_dialog_destroy(event, dialog), add="+")
 
     def _open_selected_usb_proxy_dialog(self, devices: list[DeviceInfo]) -> None:
         included = {device.serial for device in devices}

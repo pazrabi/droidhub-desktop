@@ -115,8 +115,8 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
         self.assertEqual(self.app.notebook.select(), str(self.app.preview_grid))
         self.assertIs(self.app.park_view, self.app.preview_grid)
 
-    def test_menu_extra_strictly_paths_and_help(self) -> None:
-        """В меню «Дополнительно» строго остаются только «Пути к утилитам…» и «Справка»."""
+    def test_menu_extra_lists_only_tools_and_help(self) -> None:
+        """Проверяет порядок инструментов и справки в меню «Дополнительно»."""
         menu = self.app.extra_menu
         items: list[str] = []
         end_idx = menu.index("end")
@@ -130,6 +130,7 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
 
         expected_items = [
             "⚙ Пути к утилитам…",
+            "Шлюз стенда · Симуляция…",
             "❓ Справка",
         ]
         self.assertEqual(items, expected_items)
@@ -172,6 +173,21 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
             enqueue.assert_called_once_with(serials, titles=titles, extra_args=["--stay-awake"])
             start.assert_not_called()
         self.assertIn("В очереди на запуск окон scrcpy: 5", self.app.status_msg_label.cget("text"))
+
+    def test_gateway_rehearsal_opens_from_main_menu_and_reuses_dialog(self) -> None:
+        menu = self.app.extra_menu
+        index = next(
+            i for i in range(menu.index("end") + 1)
+            if menu.entrycget(i, "label") == "Шлюз стенда · Симуляция…"
+        )
+        menu.invoke(index)
+        dialog, = self.app._open_dialogs
+        self.assertIn("Симуляция", dialog.title())
+        self.assertEqual(dialog._phones.get_children(), ("LAB-01", "LAB-02"))
+        menu.invoke(index)
+        self.assertEqual(self.app._open_dialogs, [dialog])
+        dialog.destroy()
+        self.assertEqual(self.app._open_dialogs, [])
 
     def test_inspector_and_external_queue_do_not_share_one_phone(self) -> None:
         serial = "PHONE_A"

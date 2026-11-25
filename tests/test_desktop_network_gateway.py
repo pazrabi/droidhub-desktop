@@ -178,3 +178,97 @@ def test_internet_policy_blocks_both_ip_families_and_preserves_local_traffic() -
     gateway.restore_policy("phone", expected_version=2)
     gateway.record_traffic("phone", ip_version=4, transport="udp", bytes_count=80)
     assert gateway.get_telemetry("phone").counters.egress_bytes == 80
+
+
+def test_restart_resets_telemetry_requires_fresh_evidence_and_invalidates_cas() -> None:
+    gw = SimulatedLabGateway(authorized_network_id="lab-net", identity_ttl=30.0, telemetry_ttl=15.0)
+    gw.bind_device("SYNTH-01", "synth-client-1", "lab-net", on_network=True)
+    gw.record_traffic("SYNTH-01", ip_version=4, transport="tcp", bytes_count=512)
+    old_policy = gw.apply_policy("SYNTH-01", expected_version=1, isolated=True)
+    assert old_policy.version == 2
+
+    gw.advance_time(5.0)
+    gw.restart()
+
+    # До свежего подтверждения клиента операции записи и чтения отклоняются
+    for action in (
+        lambda: gw.get_identity("SYNTH-01"),
+        lambda: gw.apply_policy("SYNTH-01", expected_version=old_policy.version, isolated=False),
+        lambda: gw.restore_policy("SYNTH-01", expected_version=old_policy.version),
+    ):
+        with pytest.raises(GatewayError) as exc_stale:
+            action()
+        assert exc_stale.value.code == GatewayErrorCode.STALE_IDENTITY
+
+    # После переподключения клиента телеметрия сброшена в новое поколение/окно, а старая версия CAS невалидна
+    gw.bind_device("SYNTH-01", "synth-client-1", "lab-net", on_network=True)
+
+    snap = gw.get_telemetry("SYNTH-01")
+    assert snap.counters.generation == 2
+    assert snap.counters.window_started_at == 5.0
+    assert snap.counters.total_bytes == 0
+    assert snap.counters.last_activity_at is None
+
+    with pytest.raises(GatewayError) as exc_cas:
+        gw.apply_policy("SYNTH-01", expected_version=old_policy.version, isolated=False)
+    assert exc_cas.value.code == GatewayErrorCode.CAS_CONFLICT
+
+    with pytest.raises(GatewayError) as exc_restore_cas:
+        gw.restore_policy("SYNTH-01", expected_version=old_policy.version)
+    assert exc_restore_cas.value.code == GatewayErrorCode.CAS_CONFLICT
+
+    fresh_policy = gw.get_policy("SYNTH-01")
+    assert fresh_policy.version == old_policy.version + 1
+    assert fresh_policy.isolated is True
+    updated = gw.apply_policy("SYNTH-01", expected_version=fresh_policy.version, isolated=False)
+    assert updated.isolated is False
+    assert updated.version == fresh_policy.version + 1
+
+
+def test_network_swap_and_off_network_reconnect_invalidate_queued_cas_writes() -> None:
+    gw = SimulatedLabGateway(authorized_network_id="lab-net")
+
+    # Случай 1: смена сети туда и обратно тем же (serial, client_id)
+    gw.bind_device("SYNTH-SWAP", "synth-c-swap", "lab-net", on_network=True)
+    queued_version_swap = gw.get_policy("SYNTH-SWAP").version
+
+    gw.bind_device("SYNTH-SWAP", "synth-c-swap", "guest-wifi", on_network=True)
+    with pytest.raises(GatewayError) as exc_off_net:
+        gw.apply_policy("SYNTH-SWAP", expected_version=queued_version_swap, isolated=True)
+    assert exc_off_net.value.code == GatewayErrorCode.OFF_NETWORK
+
+    gw.bind_device("SYNTH-SWAP", "synth-c-swap", "lab-net", on_network=True)
+    with pytest.raises(GatewayError) as exc_swap_cas:
+        gw.apply_policy("SYNTH-SWAP", expected_version=queued_version_swap, isolated=True)
+    assert exc_swap_cas.value.code == GatewayErrorCode.CAS_CONFLICT
+
+    # Случай 2: наблюдение off-network, затем переподключение в авторизованную сеть
+    gw.bind_device("SYNTH-FLAP", "synth-c-flap", "lab-net", on_network=True)
+    queued_version_flap = gw.get_policy("SYNTH-FLAP").version
+
+    gw.bind_device("SYNTH-FLAP", "synth-c-flap", "lab-net", on_network=False)
+    with pytest.raises(GatewayError) as exc_off_flag:
+        gw.restore_policy("SYNTH-FLAP", expected_version=queued_version_flap)
+    assert exc_off_flag.value.code == GatewayErrorCode.OFF_NETWORK
+
+    gw.bind_device("SYNTH-FLAP", "synth-c-flap", "lab-net", on_network=True)
+    with pytest.raises(GatewayError) as exc_flap_cas:
+        gw.apply_policy("SYNTH-FLAP", expected_version=queued_version_flap, allow_internet=False)
+    assert exc_flap_cas.value.code == GatewayErrorCode.CAS_CONFLICT
+
+    # Актуальная версия после переподключения позволяет выполнить запись
+    current = gw.get_policy("SYNTH-FLAP")
+    applied = gw.apply_policy("SYNTH-FLAP", expected_version=current.version, allow_internet=False)
+    assert applied.allow_internet is False
+
+
+def test_reconfirming_expired_binding_invalidates_previous_policy_version() -> None:
+    gateway = SimulatedLabGateway(identity_ttl=5)
+    network = gateway.authorized_network_id
+    gateway.bind_device("phone", "client", network)
+    version = gateway.get_policy("phone").version
+    gateway.advance_time(6)
+    gateway.bind_device("phone", "client", network)
+    with pytest.raises(GatewayError) as error:
+        gateway.apply_policy("phone", version, allow_internet=False)
+    assert error.value.code == GatewayErrorCode.CAS_CONFLICT

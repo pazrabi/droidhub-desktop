@@ -150,6 +150,7 @@ class _DeviceState:
     policy: DevicePolicy
     baseline_policy: DevicePolicy
     counters: TrafficCounters
+    awaiting_fresh_evidence: bool = False
 
 
 class SimulatedLabGateway:
@@ -228,13 +229,28 @@ class SimulatedLabGateway:
         entries = self._devices.setdefault(serial, [])
         for idx, state in enumerate(entries):
             if state.identity.client_id == client_id:
+                network_changed = state.identity.network_id != network_id
+                connectivity_changed = state.identity.on_network != on_network
+                expired = ts - state.identity.last_seen_at > self.identity_ttl
+                new_evidence = network_changed or connectivity_changed or expired
+                policy = (
+                    replace(state.policy, version=state.policy.version + 1)
+                    if new_evidence and not state.awaiting_fresh_evidence
+                    else state.policy
+                )
                 entries[idx] = _DeviceState(
                     identity=identity,
-                    policy=state.policy,
+                    policy=policy,
                     baseline_policy=state.baseline_policy,
                     counters=state.counters,
+                    awaiting_fresh_evidence=False,
                 )
-                self._emit("identity_refreshed", serial, f"client_id={client_id}")
+                event_kind = "identity_rebound" if new_evidence else "identity_refreshed"
+                self._emit(
+                    event_kind,
+                    serial,
+                    f"client_id={client_id}, network_id={network_id}, on_network={on_network}",
+                )
                 return identity
 
         base = baseline_policy or DevicePolicy()
@@ -278,6 +294,11 @@ class SimulatedLabGateway:
             raise GatewayError(
                 GatewayErrorCode.AMBIGUOUS_IDENTITY,
                 "Клиент шлюза связан с несколькими телефонами.",
+            )
+        if state.awaiting_fresh_evidence:
+            raise GatewayError(
+                GatewayErrorCode.STALE_IDENTITY,
+                f"После перезапуска шлюза требуется свежее подтверждение клиента для '{serial}'.",
             )
         if (self.now() - identity.last_seen_at) > self.identity_ttl:
             raise GatewayError(
@@ -426,3 +447,19 @@ class SimulatedLabGateway:
         state.counters = reset
         self._emit("counters_reset", serial, f"generation={next_gen}")
         return reset
+
+    def restart(self) -> None:
+        """Перезапустить шлюз для репетиции: сбросить телеметрию, версии политик и свежесть клиентов."""
+        ts = self.now()
+        device_count = 0
+        for entries in self._devices.values():
+            for state in entries:
+                device_count += 1
+                state.policy = replace(state.policy, version=state.policy.version + 1)
+                state.counters = TrafficCounters(
+                    generation=state.counters.generation + 1,
+                    telemetry_at=ts,
+                    window_started_at=ts,
+                )
+                state.awaiting_fresh_evidence = True
+        self._emit("gateway_restarted", "*", f"devices={device_count}")
