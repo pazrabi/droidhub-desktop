@@ -314,7 +314,7 @@ class DesktopApp:
                 serials, skipped=feedback
             ),
             close_devices=self._close_preview_devices,
-            configure_proxy=self._open_usb_proxy_dialog,
+            configure_proxy=self._open_selected_usb_proxy_dialog,
             group_store=self._device_groups,
             on_run_script=self._open_scripts,
             on_setup=self.show_usb_setup,
@@ -1550,9 +1550,11 @@ class DesktopApp:
                 self._set_feedback("Предпросмотр ещё удерживает экран. Повторите открытие.", style="Warning.TLabel")
                 return
             try:
-                current = None
-                if self._usb_inventory_state == "ok":
-                    current = self._inspector_usb_connections(handoff)
+                current = (
+                    self._inspector_usb_connections(handoff)
+                    if self._usb_inventory_state == "ok"
+                    else dict.fromkeys(handoff, ("unverified", None))
+                )
                 self.inspector_panel.set_devices(allowed, usb_connections=current)
             finally:
                 self._inspector_handoff = frozenset()
@@ -1576,6 +1578,11 @@ class DesktopApp:
         self.notebook.select(getattr(self, "_inspector_return_tab", self.park_view))
         self._on_preview_tab_changed(None)
 
+    def _open_selected_usb_proxy_dialog(self, devices: list[DeviceInfo]) -> None:
+        included = {device.serial for device in devices}
+        excluded = tuple(sorted(set(self.preview_grid.selected_serials()) - included))
+        self._open_usb_proxy_dialog(devices, excluded=excluded)
+
     def _open_usb_proxy_dialog(self, devices: list[DeviceInfo], excluded: tuple[str, ...] = ()) -> None:
         for dialog in self._open_dialogs:
             if isinstance(dialog, USBProxyDialog):
@@ -1592,7 +1599,7 @@ class DesktopApp:
         serials = [serial for serial, _ in targets]
         profiles = NetworkProfiles(AdbClient(adb_path), get_default_storage_dir() / "network-profiles.sqlite3")
         run_action = partial(profiles.run, serials)
-        window = USBProxyDialog(self.root, targets, run_action, excluded=excluded)
+        window = USBProxyDialog(self.root, targets, run_action, excluded=excluded, profiles=profiles)
         self._open_dialogs.append(window)
         window.bind("<Destroy>", lambda event: self._on_dialog_destroy(event, window), add="+")
 
@@ -1928,7 +1935,7 @@ class DesktopApp:
 
         skipped = []
         if network_skipped:
-            skipped.append(f"Сетевые ADB: {len(network_skipped)}")
+            skipped.append(f"пропущено сетевых устройств: {len(network_skipped)}")
         if inspector_skipped:
             skipped.append(f"Открыты в инспекторе: {', '.join(inspector_skipped)}")
         suffix = (" · " + " · ".join(skipped)) if skipped else ""

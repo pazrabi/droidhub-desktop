@@ -12,7 +12,7 @@ import sqlite3
 from typing import Literal
 from uuid import uuid4
 
-from desktop.adb_client import AdbClient, AdbClientError
+from desktop.adb_client import AdbClient, AdbClientError, DeviceInfo
 from desktop.readiness_runtime import ReadinessBusyError, claim_journal_writer
 from desktop.usb_proxy import UNSET_PROXY, USBProxyError, _setting, _target, validate_proxy_endpoint
 
@@ -62,10 +62,7 @@ class NetworkProfiles:
         try:
             devices = self._adb.list_devices()
         except (AdbClientError, OSError):
-            return [
-                NetworkResult(serial, False, "Не удалось получить список USB-телефонов.", "failed")
-                for serial in unique
-            ]
+            devices = None
 
         results = []
         for serial in unique:
@@ -73,7 +70,7 @@ class NetworkProfiles:
                 results.append(self._cancelled(serial))
                 continue
             try:
-                results.append(self._run_one(serial, _target(devices, serial), action, endpoint, cancelled))
+                results.append(self._run_one(serial, devices, action, endpoint, cancelled))
             except USBProxyError as exc:
                 results.append(NetworkResult(serial, False, str(exc), "failed"))
             except ReadinessBusyError:
@@ -81,6 +78,25 @@ class NetworkProfiles:
             except (AdbClientError, OSError, sqlite3.Error):
                 results.append(NetworkResult(serial, False, "Не удалось открыть журнал или прочитать USB.", "failed"))
         return results
+
+    def saved_proxy_profiles(self) -> dict[str, str]:
+        if not self._path.exists():
+            return {}
+        with closing(sqlite3.connect(self._path, timeout=0.25)) as db:
+            self._open_schema(db)
+            return dict(db.execute("SELECT name, endpoint FROM http_proxy_profiles ORDER BY name"))
+
+    def save_proxy_profile(self, name: str, endpoint: str) -> None:
+        name = name.strip()
+        if not name or len(name) > 60 or not name.isprintable() or not validate_proxy_endpoint(endpoint):
+            raise ValueError("Проверьте имя профиля и адрес прокси.")
+        self._path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with closing(sqlite3.connect(self._path, timeout=0.25)) as db:
+            self._open_schema(db)
+            with db:
+                db.execute("""
+                    INSERT INTO http_proxy_profiles VALUES (?, ?)
+                """, (name, endpoint))
 
     @staticmethod
     def _cancelled(serial: str) -> NetworkResult:
@@ -102,8 +118,16 @@ class NetworkProfiles:
                         updated_at TEXT NOT NULL
                     )
                 """)
-                db.execute("PRAGMA user_version = 1")
-        elif version != 1:
+        if version in {0, 1}:
+            with db:
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS http_proxy_profiles (
+                        name TEXT PRIMARY KEY,
+                        endpoint TEXT NOT NULL
+                    )
+                """)
+                db.execute("PRAGMA user_version = 2")
+        elif version != 2:
             raise sqlite3.OperationalError("Несовместимая версия журнала прокси.")
 
     def _observe(self, transport: str) -> tuple[str | None, str | None]:
@@ -123,7 +147,7 @@ class NetworkProfiles:
         return observed, None
 
     def _run_one(
-        self, serial: str, transport: str, action: str, endpoint: str | None,
+        self, serial: str, devices: Sequence[DeviceInfo] | None, action: str, endpoint: str | None,
         cancelled: Callable[[], bool] | None,
     ) -> NetworkResult:
         self._path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -134,6 +158,9 @@ class NetworkProfiles:
             self._open_schema(db)
             state = db.execute("SELECT * FROM proxy_state WHERE serial = ?", (serial,)).fetchone()
             try:
+                if devices is None:
+                    raise USBProxyError("Не удалось получить список USB-телефонов.")
+                transport = _target(devices, serial)
                 return self._operate(db, state, serial, transport, action, endpoint, cancelled)
             except (USBProxyError, AdbClientError, OSError, sqlite3.Error):
                 if state is not None and state["requested"] is not None:
@@ -188,7 +215,8 @@ class NetworkProfiles:
             return self._cancelled(serial)
         original = state["original"] if state is not None else current
         desired = {"apply": endpoint, "clear": _DISABLED, "restore": original}[action]
-        assert desired is not None
+        if desired != _DISABLED and not validate_proxy_endpoint(desired):
+            raise USBProxyError("В журнале прокси сохранено недопустимое значение.")
         if _target(self._adb.list_devices(), serial) != transport:
             raise USBProxyError("USB-подключение изменилось. Перечитайте настройки.")
 

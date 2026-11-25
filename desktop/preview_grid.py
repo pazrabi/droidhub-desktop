@@ -472,7 +472,7 @@ class PreviewGrid(tk.Frame):
         *,
         open_devices: Callable[[list[str]], None],
         close_devices: Callable[[list[str]], None] | None = None,
-        configure_proxy: Callable[[list[DeviceInfo], tuple[str, ...]], None] | None = None,
+        configure_proxy: Callable[[list[DeviceInfo]], None] | None = None,
         group_store: DeviceGroupStore | None = None,
         on_back: Callable[[], None] | None = None,
         on_run_script: Callable[..., None] | None = None,
@@ -1338,9 +1338,7 @@ class PreviewGrid(tk.Frame):
     def _on_configure_proxy(self) -> None:
         targets = self._proxy_targets()
         if targets and self._configure_proxy is not None:
-            included = {device.serial for device in targets}
-            excluded = tuple(sorted(self._selected_serials - included))
-            self._configure_proxy(targets, excluded)
+            self._configure_proxy(targets)
 
     def _on_card_double_click(self, serial: str) -> None:
         """Двойной клик открывает этот телефон (только если готов)."""

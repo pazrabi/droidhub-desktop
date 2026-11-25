@@ -5,13 +5,14 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from datetime import datetime
 from queue import Empty, SimpleQueue
+import sqlite3
 from threading import Event, Thread
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import messagebox, simpledialog, ttk
 from typing import Protocol
 
 
-from desktop.network_profiles import NetworkResult
+from desktop.network_profiles import NetworkProfiles, NetworkResult
 from desktop.usb_proxy import validate_proxy_endpoint
 
 
@@ -42,10 +43,11 @@ def _run_action(
 class USBProxyDialog(tk.Toplevel):
     def __init__(
         self, parent: tk.Misc, targets: Sequence[tuple[str, str]], run_action: RunAction,
-        *, excluded: Sequence[str] = (),
+        *, excluded: Sequence[str] = (), profiles: NetworkProfiles,
     ) -> None:
         super().__init__(parent)
         self._run_action = run_action
+        self._profiles = profiles
         self._targets = dict(targets)
         self._excluded = tuple(excluded)
         self._results: SimpleQueue[Sequence[NetworkResult] | None] = SimpleQueue()
@@ -70,6 +72,20 @@ class USBProxyDialog(tk.Toplevel):
         paste.pack(side=tk.LEFT)
         if self.tk.call("tk", "windowingsystem") == "aqua":
             self.entry.bind("<Command-v>", self._paste)
+
+        saved = ttk.Frame(body)
+        saved.pack(fill=tk.X, pady=(0, 8))
+        ttk.Label(saved, text="Профиль").pack(side=tk.LEFT, padx=(0, 8))
+        self._saved_profile = ttk.Combobox(saved, state="readonly")
+        self._saved_profile.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
+        self._saved_profile.bind("<<ComboboxSelected>>", self._use_profile)
+        save = ttk.Button(saved, text="Сохранить профиль…", command=self._save_profile)
+        save.pack(side=tk.LEFT)
+        self._saved_endpoints: dict[str, str] = {}
+        try:
+            self._load_profiles()
+        except (OSError, sqlite3.Error):
+            self._saved_profile.state(["disabled"])
 
         table = ttk.Frame(body)
         table.pack(fill=tk.BOTH, expand=True)
@@ -115,8 +131,38 @@ class USBProxyDialog(tk.Toplevel):
         self._cancel = ttk.Button(actions, text="Отменить оставшиеся", command=self._cancel_remaining)
         self._cancel.pack(side=tk.RIGHT, padx=6)
         self._cancel.state(["disabled"])
-        self._controls = (self.entry, paste, read, apply, clear, restore)
+        self._controls = (self.entry, paste, self._saved_profile, save, read, apply, clear, restore)
         self._start("read")
+
+    def _load_profiles(self) -> None:
+        self._saved_endpoints = self._profiles.saved_proxy_profiles()
+        self._saved_profile.configure(values=tuple(self._saved_endpoints))
+
+    def _use_profile(self, _event: tk.Event) -> None:
+        endpoint = self._saved_endpoints.get(self._saved_profile.get())
+        if endpoint is not None:
+            self.entry.delete(0, tk.END)
+            self.entry.insert(0, endpoint)
+
+    def _save_profile(self) -> None:
+        endpoint = self.entry.get().strip()
+        if not validate_proxy_endpoint(endpoint):
+            self.status.config(text="Введите HTTP-прокси в формате host:port.")
+            return
+        name = simpledialog.askstring("Сохранить профиль", "Имя профиля", parent=self)
+        if name is None:
+            return
+        try:
+            self._profiles.save_proxy_profile(name, endpoint)
+            self._load_profiles()
+        except sqlite3.IntegrityError:
+            self.status.config(text="Профиль с таким именем уже существует.")
+            return
+        except (OSError, ValueError, sqlite3.Error):
+            self.status.config(text="Не удалось сохранить профиль. Проверьте имя и доступ к журналу.")
+            return
+        self._saved_profile.set(name.strip())
+        self.status.config(text="Профиль сохранён.")
 
     @property
     def is_writing(self) -> bool:

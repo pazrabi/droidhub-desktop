@@ -69,6 +69,10 @@ def test_read_after_restart_resolves_unknown_and_restores(android):
     recovered = NetworkProfiles(adb, path)
     assert recovered.run(["USB_A"], "restore")[0].status == "unknown"
     assert len(adb.writes) == 1
+    disconnected = adb.devices
+    adb.devices = []
+    assert recovered.run(["USB_A"], "read")[0].status == "unknown"
+    adb.devices = disconnected
     adb.fail_readback = False
     assert recovered.run(["USB_A"], "read")[0].status == "read"
     assert recovered.run(["USB_A"], "restore")[0].status == "restored"
@@ -119,3 +123,24 @@ def test_concurrent_write_on_same_phone_is_rejected(android):
     assert profiles.run(["USB_A"], "apply", "new.example:80")[0].status == "applied"
     assert attempts[0].status == "failed"
     assert len(adb.writes) == 1
+
+
+def test_named_profiles_survive_version_one_journal_and_reopen(android):
+    adb, path = android
+    with sqlite3.connect(path) as db:
+        db.execute("""
+            CREATE TABLE proxy_state (
+                serial TEXT PRIMARY KEY, original TEXT, confirmed TEXT, requested TEXT,
+                action TEXT, operation_id TEXT, transport_id TEXT, updated_at TEXT
+            )
+        """)
+        db.execute("PRAGMA user_version = 1")
+        db.execute("INSERT INTO proxy_state VALUES ('USB_A', ':0', ':0', NULL, 'clear', 'op', '11', 'old')")
+    profiles = NetworkProfiles(adb, path)
+    profiles.save_proxy_profile("Офис", "proxy.example:8080")
+    assert NetworkProfiles(adb, path).saved_proxy_profiles() == {"Офис": "proxy.example:8080"}
+    assert profiles.run(["USB_A"], "restore")[0].status == "restored"
+    with pytest.raises(sqlite3.IntegrityError):
+        profiles.save_proxy_profile("Офис", "other.example:80")
+    with pytest.raises(ValueError):
+        profiles.save_proxy_profile("С паролем", "secret@proxy.example:80")
