@@ -15,6 +15,7 @@ from typing import Protocol
 
 from desktop.android_network import NetworkInspectionResult
 from desktop.network_profiles import NetworkProfiles, NetworkResult
+from desktop.route_check import RouteCheckResult
 from desktop.usb_proxy import validate_proxy_endpoint
 
 
@@ -24,16 +25,21 @@ class RunAction(Protocol):
     ) -> Sequence[NetworkResult]: ...
 
 
+class RunRouteCheck(Protocol):
+    def __call__(self, serial: str, ticket: str, *, cancelled: Event) -> RouteCheckResult: ...
+
+
 ACTION_STATUS = {
     "read": "Чтение настроек…",
     "inspect": "Чтение сетевого состояния Android…",
+    "route": "Ожидаем HTTPS-запрос из браузера Android…",
     "apply": "Применение прокси…",
     "clear": "Сброс прокси…",
     "restore": "Восстановление прежнего прокси…",
 }
 
 
-DialogResult = Sequence[NetworkResult] | NetworkInspectionResult | None
+DialogResult = Sequence[NetworkResult] | NetworkInspectionResult | RouteCheckResult | None
 
 
 def _run_action(
@@ -55,15 +61,27 @@ def _inspect_network(
         results.put(NetworkInspectionResult(serial, message="Не удалось прочитать сетевое состояние."))
 
 
+def _check_route(
+    verify: RunRouteCheck, serial: str, ticket: str, results: SimpleQueue[DialogResult], cancelled: Event,
+) -> None:
+    try:
+        results.put(verify(serial, ticket, cancelled=cancelled))
+    except Exception:
+        results.put(RouteCheckResult(serial, "Не удалось проверить исходящий маршрут."))
+
+
 class USBProxyDialog(tk.Toplevel):
     def __init__(
         self, parent: tk.Misc, targets: Sequence[tuple[str, str]], run_action: RunAction,
         *, excluded: Sequence[str] = (), profiles: NetworkProfiles,
         read_network: Callable[[str], NetworkInspectionResult] | None = None,
+        verify_route: RunRouteCheck | None = None,
     ) -> None:
         super().__init__(parent)
         self._run_action = run_action
         self._read_network = read_network
+        self._verify_route = verify_route
+        self._route_results: dict[str, RouteCheckResult] = {}
         self._network_results: dict[str, NetworkInspectionResult] = {}
         self._profiles = profiles
         self._targets = dict(targets)
@@ -74,7 +92,7 @@ class USBProxyDialog(tk.Toplevel):
         self._poll_timer: str | None = None
 
         self.title("Сеть Android")
-        self.minsize(880, 390)
+        self.minsize(880, 425)
         self.transient(parent.winfo_toplevel())
         self.protocol("WM_DELETE_WINDOW", self._request_close)
         self.bind("<Destroy>", self._on_destroy, add="+")
@@ -136,10 +154,15 @@ class USBProxyDialog(tk.Toplevel):
             inspect.pack(side=tk.RIGHT, padx=(8, 0), anchor=tk.N)
         self._network_summary = ttk.Label(network, anchor="w", justify=tk.LEFT, wraplength=700)
         self._network_summary.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        self.tree.bind("<<TreeviewSelect>>", self._show_network_summary, add="+")
-        ttk.Label(body, text="Управление по USB · Исходящий маршрут Android не проверен.").pack(
-            fill=tk.X, pady=(4, 0),
-        )
+        self.tree.bind("<<TreeviewSelect>>", self._show_target_summary, add="+")
+        route = ttk.Frame(body)
+        route.pack(fill=tk.X, pady=(6, 0))
+        verify = None
+        if self._verify_route is not None:
+            verify = ttk.Button(route, text="Проверить маршрут…", command=lambda: self._start("route"))
+            verify.pack(side=tk.RIGHT, padx=(8, 0), anchor=tk.N)
+        self._route_summary = ttk.Label(route, anchor="w", justify=tk.LEFT, wraplength=650)
+        self._route_summary.pack(side=tk.LEFT, fill=tk.X, expand=True)
         self.status = ttk.Label(body, anchor="w")
         self.status.pack(fill=tk.X, pady=8)
 
@@ -161,8 +184,27 @@ class USBProxyDialog(tk.Toplevel):
         self._controls = (self.entry, paste, self._saved_profile, save, read, apply, clear, restore)
         if inspect is not None:
             self._controls += (inspect,)
-        self._show_network_summary()
+        if verify is not None:
+            self._controls += (verify,)
+        self._show_target_summary()
         self._start("read")
+
+    def _show_target_summary(self, _event: tk.Event | None = None) -> None:
+        self._show_network_summary()
+        self._show_route_summary()
+
+    def _show_route_summary(self) -> None:
+        selection = self.tree.selection()
+        result = self._route_results.get(selection[0]) if selection else None
+        if result is None:
+            self._route_summary.configure(text="Маршрут браузера Android не проверен.")
+        elif result.source_ip is None or result.observed_at is None:
+            self._route_summary.configure(text=result.message)
+        else:
+            observed_at = result.observed_at.astimezone().strftime("%H:%M:%S")
+            self._route_summary.configure(
+                text=f"HTTPS из браузера Android · исходящий IP {result.source_ip} · {observed_at}",
+            )
 
     def _show_network_summary(self, _event: tk.Event | None = None) -> None:
         selection = self.tree.selection()
@@ -248,7 +290,10 @@ class USBProxyDialog(tk.Toplevel):
     def _cancel_remaining(self) -> None:
         self._cancelled.set()
         self._cancel.state(["disabled"])
-        self.status.config(text="Отмена оставшихся действий. Ожидаем ответ на уже отправленный запрос…")
+        message = "Отмена проверки…" if self._action == "route" else (
+            "Отмена оставшихся действий. Ожидаем ответ на уже отправленный запрос…"
+        )
+        self.status.config(text=message)
 
     def _start(self, action: str) -> None:
         if self._action is not None:
@@ -272,7 +317,24 @@ class USBProxyDialog(tk.Toplevel):
                 detail=targets, parent=self,
             ):
                 return
-        if action == "inspect":
+        if action == "route":
+            selected = self.tree.selection()
+            verify_route = self._verify_route
+            if verify_route is None or not selected:
+                return
+            serial = selected[0]
+            ticket = simpledialog.askstring(
+                "Проверка маршрута",
+                f"{self._targets[serial]} · {serial}\n"
+                "Вставьте одноразовый билет. Desktop откроет HTTPS-страницу на этом телефоне.",
+                parent=self, show="*",
+            )
+            if not ticket:
+                return
+            self._route_results.pop(serial, None)
+            self._show_route_summary()
+            worker = partial(_check_route, verify_route, serial, ticket, self._results, self._cancelled)
+        elif action == "inspect":
             selected = self.tree.selection()
             reader = self._read_network
             if reader is None or not selected:
@@ -288,7 +350,12 @@ class USBProxyDialog(tk.Toplevel):
             control.state(["disabled"])
         if self.is_writing:
             self._close.state(["disabled"])
-        if len(self._targets) > 1 and action != "inspect":
+            self._route_results.clear()
+            self._show_route_summary()
+        self._cancel.configure(
+            text="Отменить проверку" if action == "route" else "Отменить оставшиеся",
+        )
+        if action == "route" or (len(self._targets) > 1 and action != "inspect"):
             self._cancel.state(["!disabled"])
         self.status.config(text=ACTION_STATUS[action])
         Thread(target=worker, daemon=True).start()
@@ -310,6 +377,11 @@ class USBProxyDialog(tk.Toplevel):
             self._network_results[results.serial] = results
             self._show_network_summary()
             self.status.config(text="Сетевое состояние прочитано." if results.snapshot else results.message)
+            return
+        if isinstance(results, RouteCheckResult):
+            self._route_results[results.serial] = results
+            self._show_route_summary()
+            self.status.config(text=results.message)
             return
         if results is None:
             self.status.config(text="Не удалось выполнить запрос. Повторите действие.")
@@ -352,6 +424,8 @@ class USBProxyDialog(tk.Toplevel):
             self.destroy()
 
     def _on_destroy(self, event: tk.Event) -> None:
-        if event.widget is self and self._poll_timer is not None:
-            self.after_cancel(self._poll_timer)
-            self._poll_timer = None
+        if event.widget is self:
+            self._cancelled.set()
+            if self._poll_timer is not None:
+                self.after_cancel(self._poll_timer)
+                self._poll_timer = None

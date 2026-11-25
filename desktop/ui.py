@@ -48,6 +48,7 @@ from desktop.readiness_scenario import READINESS, USB_DIAGNOSTICS, run_readiness
 from desktop.readiness_usb_probe import USBReadinessProbe
 from desktop.run_history import RunHistoryError, get_run as read_saved_run, list_runs
 from desktop.run_history_view import RunHistoryView
+from desktop.route_check import verify_android_route
 from desktop.run_store import RunStore
 from desktop.script_catalog_view import ScriptCatalogView
 from desktop.scripts_view import ScriptsView
@@ -1618,6 +1619,7 @@ class DesktopApp:
         window = USBProxyDialog(
             self.root, targets, run_action, excluded=excluded, profiles=profiles,
             read_network=partial(inspect_android_network, adb),
+            verify_route=partial(verify_android_route, adb),
         )
         self._open_dialogs.append(window)
         window.bind("<Destroy>", lambda event: self._on_dialog_destroy(event, window), add="+")
