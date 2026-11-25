@@ -50,6 +50,16 @@ jobs:
           $portable = Join-Path $env:RUNNER_TEMP 'DroidHub portable'
           Move-Item -LiteralPath dist/DroidHub -Destination $portable
           ./desktop/packaging/windows_smoke.ps1 -AppDir $portable
+          @(
+            "commit=$(git rev-parse HEAD)"
+            "scrcpy_archive_sha256=$sha"
+            (python -VV)
+            (python -c "import tkinter; print('Tcl', tkinter.Tcl().call('info', 'patchlevel'))")
+            (& (Join-Path $portable '_internal/tools/adb.exe') version | Select-Object -First 2)
+            (& (Join-Path $portable '_internal/tools/scrcpy.exe') --version | Select-Object -First 1)
+            (Get-Content -LiteralPath desktop/requirements-build.txt)
+            (Get-Content -LiteralPath desktop/requirements.txt)
+          ) | Set-Content -LiteralPath (Join-Path $portable 'build-info.txt') -Encoding utf8
           Compress-Archive -Path (Join-Path $portable '*') -DestinationPath DroidHub-Windows-x64.zip
       - uses: actions/upload-artifact@v4
         with:
