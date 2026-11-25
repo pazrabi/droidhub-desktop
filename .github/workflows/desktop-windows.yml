@@ -54,7 +54,7 @@ jobs:
             "commit=$(git rev-parse HEAD)"
             "scrcpy_archive_sha256=$sha"
             (python -VV)
-            (python -c "import tkinter; print('Tcl', tkinter.Tcl().call('info', 'patchlevel'))")
+            (python -c "import tkinter; root = tkinter.Tk(); root.withdraw(); print('Tcl', root.tk.call('info', 'patchlevel'), 'Tk', root.tk.call('package', 'require', 'Tk')); root.destroy()")
             (& (Join-Path $portable '_internal/tools/adb.exe') version | Select-Object -First 2)
             (& (Join-Path $portable '_internal/tools/scrcpy.exe') --version | Select-Object -First 1)
             (Get-Content -LiteralPath desktop/requirements-build.txt)
