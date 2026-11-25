@@ -31,11 +31,11 @@ class DeviceGroupPanel(ttk.Frame):
 
         actions = ttk.Frame(self, style="Surface.TFrame")
         actions.pack(fill=tk.X)
-        self._select = ttk.Button(actions, text="Выбрать", style="Compact.TButton", command=self._apply)
+        self._select = ttk.Button(actions, text="Выбрать", style="Surface.Compact.TButton", command=self._apply)
         self._select.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 2))
-        self._delete = ttk.Button(actions, text="Удалить", style="Compact.TButton", command=self._remove)
+        self._delete = ttk.Button(actions, text="Удалить", style="Surface.Compact.TButton", command=self._remove)
         self._delete.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(2, 0))
-        ttk.Button(self, text="Сохранить выбор…", style="Compact.TButton", command=self._save).pack(fill=tk.X, pady=(4, 0))
+        ttk.Button(self, text="Сохранить выбор…", style="Surface.Compact.TButton", command=self._save).pack(fill=tk.X, pady=(4, 0))
         self._status = ttk.Label(self, style="Warning.TLabel", wraplength=190)
         self._refresh()
 

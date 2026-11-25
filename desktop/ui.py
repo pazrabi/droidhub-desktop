@@ -269,7 +269,7 @@ class DesktopApp:
     def _create_widgets(self) -> None:
         header = ttk.Frame(self.root, padding=(16, 8))
         header.pack(fill=tk.X)
-        header.columnconfigure((0, 2), weight=1, uniform="toolbar_wings")
+        header.columnconfigure(2, weight=1)
 
         brand = ttk.Frame(header)
         brand.grid(row=0, column=0, sticky="w")
@@ -279,7 +279,7 @@ class DesktopApp:
         ttk.Label(brand, text="DroidHub", style="Brand.TLabel").pack(side=tk.LEFT)
 
         navigation = ttk.Frame(header)
-        navigation.grid(row=0, column=1)
+        navigation.grid(row=0, column=1, sticky="w", padx=(14, 0))
         self.extra_menu_btn = ttk.Menubutton(header, text="Дополнительно", style="Toolbar.TMenubutton")
         self.extra_menu_btn.grid(row=0, column=2, sticky="e")
         self.extra_menu = tk.Menu(self.extra_menu_btn, tearoff=0)
@@ -288,6 +288,10 @@ class DesktopApp:
         self.extra_menu.add_command(
             label="Пути к утилитам…",
             command=self.show_paths_dialog,
+        )
+        self.extra_menu.add_command(
+            label="Настройка USB…",
+            command=self.show_usb_setup,
         )
         self.extra_menu.add_command(
             label="Шлюз стенда · Симуляция…",
@@ -329,7 +333,6 @@ class DesktopApp:
             configure_proxy=self._open_selected_usb_proxy_dialog,
             group_store=self._device_groups,
             on_run_script=self._open_scripts,
-            on_setup=self.show_usb_setup,
         )
         self.preview_grid.retain_disconnected = True
         self.park_view = self.preview_grid

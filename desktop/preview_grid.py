@@ -480,7 +480,6 @@ class PreviewGrid(tk.Frame):
         group_store: DeviceGroupStore | None = None,
         on_back: Callable[[], None] | None = None,
         on_run_script: Callable[..., None] | None = None,
-        on_setup: Callable[[], None] | None = None,
         on_open_screen: Callable[[str], None] | None = None,
         on_open_selection: Callable[[list[str], str], None] | None = None,
         **kwargs,
@@ -498,7 +497,6 @@ class PreviewGrid(tk.Frame):
         self._close_devices = close_devices
         self._configure_proxy = configure_proxy
         self.on_run_script = on_run_script
-        self.on_setup = on_setup
         self.on_open_screen = on_open_screen or (lambda s: open_devices([s]))
         self._group_store = group_store
         self._groups: dict[str, tuple[str, ...]] = {}
@@ -553,7 +551,7 @@ class PreviewGrid(tk.Frame):
             btn_back = ttk.Button(
                 self._left_pane,
                 text="← В Парк",
-                style="Quiet.TButton",
+                style="Surface.Quiet.TButton",
                 command=self._on_back,
             )
             btn_back.pack(fill=tk.X, padx=12, pady=(10, 4))
@@ -607,14 +605,14 @@ class PreviewGrid(tk.Frame):
 
         if self._group_store is not None:
             ttk.Button(
-                self._left_pane, text="Сохранённые группы…", style="Compact.TButton",
+                self._left_pane, text="Сохранённые группы…", style="Surface.Compact.TButton",
                 command=self._show_saved_groups,
             ).pack(fill=tk.X, padx=10, pady=(0, 5))
 
         self._open_btn = ttk.Button(
             self._left_pane,
             text="Открыть выбранные",
-            style="Primary.TButton",
+            style="Surface.Primary.TButton",
             state="disabled",
             command=self._on_open_selected,
         )
@@ -627,7 +625,7 @@ class PreviewGrid(tk.Frame):
             actions,
             text="Закрыть выбранные",
             command=self._on_close_selected,
-            style="Compact.TButton",
+            style="Surface.Compact.TButton",
             state="disabled",
         )
         self._close_btn.pack(side=tk.LEFT, fill=tk.X, expand=True)
@@ -636,7 +634,7 @@ class PreviewGrid(tk.Frame):
         self._proxy_btn = ttk.Button(
             actions,
             text="HTTP-прокси…",
-            style="Compact.TButton",
+            style="Surface.Compact.TButton",
             command=self._on_configure_proxy,
             state="disabled",
         )
@@ -646,7 +644,7 @@ class PreviewGrid(tk.Frame):
         self._btn_run_script_side = ttk.Button(
             self._left_pane,
             text="Запустить проверку…",
-            style="Compact.TButton",
+            style="Surface.Compact.TButton",
             command=self.run_script_for_selected,
         )
         self._btn_run_script_side.pack(fill=tk.X, padx=10, pady=(0, 6))
@@ -755,10 +753,6 @@ class PreviewGrid(tk.Frame):
         heading = ttk.Frame(self._right_pane, padding=(4, 0, 4, 3))
         heading.pack(fill=tk.X)
         ttk.Label(heading, text="Экраны устройств", style="Title.TLabel").pack(side=tk.LEFT)
-        if self.on_setup:
-            ttk.Button(
-                heading, text="Подключить телефон…", style="Primary.TButton", command=self.on_setup,
-            ).pack(side=tk.RIGHT)
 
         counters = ttk.Frame(self._right_pane, padding=(5, 0, 0, 8))
         counters.pack(fill=tk.X)
@@ -1611,20 +1605,6 @@ class PreviewGrid(tk.Frame):
             if 0 <= idx < len(self._visible_devices):
                 self._toggle_selection(self._visible_devices[idx].serial)
 
-    def _unavailable_row_label(self, dev: DeviceInfo) -> str:
-        state_raw = getattr(dev, "state", "").lower()
-        if state_raw == "hub_only":
-            item = self._park_inventory.get(dev.serial)
-            if item is not None:
-                return self._hub_state(item)
-            return getattr(dev, "state_display", "") or "Hub"
-        if state_raw in ("offline", "disconnected"):
-            return "Нет связи"
-        if state_raw == "unauthorized":
-            return "Нет допуска"
-        state_display = getattr(dev, "state_display", "") or "Не готов"
-        return state_display.split(" (", 1)[0]
-
     def _update_listbox(self, previous: Sequence[DeviceInfo] | None = None) -> None:
         if previous is None:
             previous = self._visible_devices
@@ -1634,15 +1614,8 @@ class PreviewGrid(tk.Frame):
             is_checked = dev.serial in self._selected_serials
             is_ready = self._is_device_ready(dev)
             mark = "✓" if is_checked else "□"
-            custom_name = self._card_name(dev.serial)
-            if custom_name:
-                name_display = f"{custom_name} ({dev.model_display})" if dev.model_display else custom_name
-            else:
-                name_display = dev.model_display
-            if is_ready:
-                text = f"  {mark}   {name_display}"
-            else:
-                text = f"  {mark}   {name_display} · {self._unavailable_row_label(dev)}"
+            name = self._card_name(dev.serial) or dev.model_display
+            text = f"  {mark}   {name}"
             if is_checked:
                 fg = theme.ACCENT
                 bg = theme.SELECTED

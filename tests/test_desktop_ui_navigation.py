@@ -116,7 +116,7 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
         self.assertEqual(self.app.notebook.select(), str(self.app.preview_grid))
         self.assertIs(self.app.park_view, self.app.preview_grid)
 
-    def test_menu_extra_lists_only_tools_and_help(self) -> None:
+    def test_menu_extra_lists_tools_and_help(self) -> None:
         """Проверяет порядок инструментов и справки в меню «Дополнительно»."""
         menu = self.app.extra_menu
         items: list[str] = []
@@ -131,6 +131,7 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
 
         expected_items = [
             "Пути к утилитам…",
+            "Настройка USB…",
             "Шлюз стенда · Симуляция…",
             "Справка",
         ]

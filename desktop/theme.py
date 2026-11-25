@@ -38,7 +38,8 @@ BADGE_FONT = "DroidBadgeFont"
 
 
 def _rounded_image(
-    master: tk.Misc, fill: str, outline: str, radius: int, *, size: int | None = None,
+    master: tk.Misc, fill: str, outline: str, radius: int, *,
+    size: int | None = None, backdrop: str | None = None,
 ) -> ImageTk.PhotoImage:
     """Build the corners and edge pixels for a stretchable ttk element."""
     scale = 3
@@ -48,6 +49,9 @@ def _rounded_image(
         (0, 0, size - 1, size - 1), radius * scale, fill=fill, outline=outline, width=scale,
     )
     image = image.resize((size // scale, size // scale), Image.Resampling.LANCZOS)
+    if backdrop is not None:
+        background = Image.new("RGBA", image.size, backdrop)
+        image = Image.alpha_composite(background, image).convert("RGB")
     return ImageTk.PhotoImage(image, master=master)
 
 
@@ -68,21 +72,36 @@ def _install_rounded_controls(root: tk.Tk, style: ttk.Style) -> None:
         "Current.Nav.TButton": (standard, hover, pressed, disabled),
         "TNotebook.Tab": (quiet, standard, standard, quiet),
     }
+    surface_styles = ("TButton", "Compact.TButton", "Primary.TButton", "Quiet.TButton")
+    for name in surface_styles:
+        base = "TButton" if name == "Compact.TButton" else name
+        specs[f"Surface.{name}"] = specs[base]
     images = {}
     radius = 9
 
-    def skin(colors: tuple[str, str]) -> ImageTk.PhotoImage:
-        if colors not in images:
-            images[colors] = _rounded_image(root, *colors, radius)
-        return images[colors]
+    def skin(colors: tuple[str, str], backdrop: str = BACKGROUND) -> ImageTk.PhotoImage:
+        key = (*colors, backdrop)
+        if key not in images:
+            images[key] = _rounded_image(root, *colors, radius, backdrop=backdrop)
+        return images[key]
 
     for name, (normal, active, down, off) in specs.items():
+        backdrop = SURFACE if name.startswith("Surface.") else BACKGROUND
+        if backdrop == SURFACE:
+            if name == "Surface.Quiet.TButton":
+                normal = off = (SURFACE, SURFACE)
+            style.configure(name, background=backdrop)
+            style.map(name, background=[("disabled", backdrop)])
         element = f"DroidHub.{name}.background"
-        states = [("disabled", skin(off)), ("focus", skin((normal[0], BORDER_FOCUS)))]
+        focus = skin((normal[0], BORDER_FOCUS), backdrop)
+        states = [("disabled", skin(off, backdrop)), ("focus", focus)]
         if name == "TNotebook.Tab":
             states = [("selected", "focus", skin((down[0], BORDER_FOCUS))), ("selected", skin(down))]
-        style.element_create(element, "image", skin(normal), *states,
-                             ("pressed", skin(down)), ("active", skin(active)), border=radius, padding=0, sticky="nsew")
+        style.element_create(
+            element, "image", skin(normal, backdrop), *states,
+            ("pressed", skin(down, backdrop)), ("active", skin(active, backdrop)),
+            border=radius, padding=0, sticky="nsew",
+        )
         padding = "Notebook.padding" if name == "TNotebook.Tab" else "Button.padding"
         label = "Notebook.label" if name == "TNotebook.Tab" else "Button.label"
         style.layout(name, [(element, {"sticky": "nsew", "children": [

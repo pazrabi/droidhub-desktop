@@ -882,8 +882,7 @@ def test_set_device_names_search_list_and_cards(tk_root):
     assert card2._serial_label.cget("text") == "USB_2"
 
     # В списке отображается пользовательское имя
-    assert "Рабочий Тест 1" in grid._listbox.get(0)
-    assert "Pixel 8a" in grid._listbox.get(0)
+    assert grid._listbox.get(0).strip(" □✓") == "Рабочий Тест 1"
 
     # Поиск по серверному имени
     grid.set_search("Рабочий")
@@ -1216,11 +1215,11 @@ def test_row_and_card_colors_only_checked_accent_and_unavailable_muted(tk_root):
     assert grid._listbox.itemcget(0, "foreground") == theme.TEXT
     assert grid._listbox.itemcget(0, "background") == theme.RECESS
 
-    # Недоступные элементы приглушены (не янтарные) и явно подписаны
+    # В строках недоступных устройств видны только имена.
     assert grid._listbox.itemcget(1, "foreground") == theme.MUTED
-    assert "Нет допуска" in grid._listbox.get(1)
+    assert grid._listbox.get(1).strip(" □✓") == "Pixel 7"
     assert grid._listbox.itemcget(2, "foreground") == theme.MUTED
-    assert "Нет связи" in grid._listbox.get(2)
+    assert grid._listbox.get(2).strip(" □✓") == "Galaxy S23"
 
     # Мини-карточки: неотмеченная готовая нейтральна, недоступная приглушена
     ready_card = grid._cards["READY_1"]

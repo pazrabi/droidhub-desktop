@@ -291,6 +291,7 @@ class ScriptCatalogView(ttk.Frame):
             btn = ttk.Button(
                 card_frame,
                 text="Открыть",
+                style="Surface.TButton",
                 command=lambda cid=card.id: self._trigger_open(cid),
             )
             btn.pack(side=tk.RIGHT)
