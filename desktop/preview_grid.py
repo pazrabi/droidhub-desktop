@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 import logging
 import sys
 import tkinter as tk
-from tkinter import messagebox, simpledialog, ttk
+from tkinter import font as tkfont, messagebox, simpledialog, ttk
 from typing import Any, Callable, Sequence
 
 from desktop import theme
@@ -14,7 +14,7 @@ from desktop.adb_client import DeviceInfo, is_network_serial
 from desktop.device_group_panel import DeviceGroupPanel
 from desktop.device_groups import DeviceGroupError, DeviceGroupStore
 from desktop.link_service import is_valid_usb_device
-from desktop.park_card_header import ParkCardHeader
+from desktop.park_card_header import ParkCardHeader, _truncate_text
 from desktop.park_inventory import ParkDevice
 from desktop.park_screen_selection import plan_screen_open
 from desktop.park_view import DeviceRow, GroupManagerDialog
@@ -209,10 +209,11 @@ class PreviewCard(tk.Frame):
         self._title_row.pack(fill=tk.X, padx=2, pady=(2, 4))
 
         self._labels_muted = not self._device.is_ready
+        self._name_font = tkfont.Font(root=self, font=theme.BOLD_FONT)
         self._name_label = tk.Label(
             self._title_row,
             text=self._device.model_display,
-            font=theme.BOLD_FONT,
+            font=self._name_font,
             fg=theme.MUTED if self._labels_muted else theme.TEXT,
             bg=theme.CARD_BG,
             anchor="w",
@@ -222,6 +223,7 @@ class PreviewCard(tk.Frame):
         )
         self._battery_label.pack(side=tk.RIGHT, padx=(4, 0))
         self._name_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self._name_label.bind("<Configure>", self._update_title)
         self._title_row.configure(height=self._name_label.winfo_reqheight())
         self._title_row.pack_propagate(False)
 
@@ -313,7 +315,15 @@ class PreviewCard(tk.Frame):
         if normalized == self._custom_name:
             return
         self._custom_name = normalized
-        self._name_label.configure(text=self._custom_name or self._device.model_display)
+        self._update_title()
+
+    def _update_title(self, _event: tk.Event | None = None) -> None:
+        title = self._custom_name or self._device.model_display
+        width = self._name_label.winfo_width()
+        if width > 1:
+            title = _truncate_text(title, self._name_font, width - 4)
+        if title != self._name_label.cget("text"):
+            self._name_label.configure(text=title)
 
     def set_preview_source(self, source: str | None) -> None:
         """Устанавливает источник предпросмотра ('video'|'snapshot'|'pending'|None)."""
@@ -363,7 +373,7 @@ class PreviewCard(tk.Frame):
         previous_model = self._device.model_display
         self._device = device
         if self._custom_name is None and previous_model != device.model_display:
-            self._name_label.configure(text=device.model_display)
+            self._update_title()
         muted = not device.is_ready
         if muted != self._labels_muted:
             self._labels_muted = muted

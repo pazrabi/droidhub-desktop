@@ -855,7 +855,7 @@ def test_proxy_receives_only_selected_visible_physical_usb_devices(tk_root):
     assert calls == [[pixel]]
 
 
-def test_set_device_names_search_list_and_cards(tk_root):
+def test_set_device_names_search_list_and_cards(tk_root, monkeypatch):
     """Мини-карточка показывает имя и заряд, модель остаётся доступной для поиска."""
     grid = PreviewGrid(tk_root, open_devices=lambda _: None)
     dev1 = make_device("USB_1", model="Pixel 8a")
@@ -890,6 +890,13 @@ def test_set_device_names_search_list_and_cards(tk_root):
     # Поиск по исходной модели по-прежнему работает
     grid.set_search("Pixel")
     assert [d.serial for d in grid.visible_devices] == ["USB_1"]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(card1._name_label, "winfo_width", lambda: 80)
+        card1._update_title()
+        assert card1._name_label.cget("text").endswith("…")
+        assert card1._name_font.measure(card1._name_label.cget("text")) <= 76
+        assert card1._battery_label.cget("text") == "78%"
 
     # Сброс имен возвращает исходный вид
     grid.set_device_names({})
