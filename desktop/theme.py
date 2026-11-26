@@ -1,6 +1,8 @@
 """Shared dark palette and widget styles for DroidHub Desktop."""
 
 from contextlib import suppress
+from pathlib import Path
+import sys
 import tkinter as tk
 from tkinter import font, ttk
 
@@ -271,8 +273,27 @@ def draw_phone(canvas: tk.Canvas) -> None:
                        fill=ACCENT, width=max(1.2, unit), capstyle=tk.ROUND)
 
 
+def _brand_mark_path() -> Path | None:
+    candidates = [Path(__file__).resolve().parent / "packaging" / "brand_mark.png"]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.insert(0, Path(meipass) / "packaging" / "brand_mark.png")
+    for path in candidates:
+        if path.is_file():
+            return path
+    return None
+
+
 def draw_mark(canvas: tk.Canvas) -> None:
-    """Draw the DroidHub device mark on its rounded graphite tile."""
+    """Draw the DroidHub app mark in the header."""
+    mark_path = _brand_mark_path()
+    if mark_path is not None:
+        with suppress(tk.TclError, OSError):
+            size = int(canvas.cget("width"))
+            mark = tk.PhotoImage(master=canvas, file=str(mark_path))
+            canvas._droidhub_tile = mark
+            canvas.create_image(size // 2, size // 2, image=mark, anchor="center")
+            return
     draw_phone(canvas)
     tile = _rounded_image(canvas, SELECTED, BORDER, 8, size=int(canvas.cget("width")))
     canvas._droidhub_tile = tile
