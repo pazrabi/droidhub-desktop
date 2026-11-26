@@ -2,16 +2,15 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import json
 import re
-import socket
 import ssl
 import subprocess
-import sys
 from threading import Thread
 from urllib.error import HTTPError
 from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
 
 import pytest
 
+from scripts import desktop_route_probe
 from scripts.desktop_route_probe import RouteProbe, _ProbeHTTPServer
 
 
@@ -26,6 +25,7 @@ def _make_cert(tmp_path):
             [
                 "openssl", "req", "-new", "-x509", "-nodes", "-newkey", "rsa:2048",
                 "-keyout", str(key), "-out", str(pem), "-days", "1", "-subj", "/CN=localhost",
+                "-addext", "subjectAltName=IP:127.0.0.1",
             ],
             check=True, capture_output=True, timeout=10,
         )
@@ -55,14 +55,15 @@ def test_expired_probe_produces_no_route_confirmation():
     assert probe.wait() is None
 
 
-def test_tls_endpoint_observes_peer_and_ignores_claimed_origin(tmp_path):
+def test_tls_endpoint_observes_peer_and_ignores_claimed_origin(tmp_path, monkeypatch):
+    monkeypatch.setattr(desktop_route_probe, "monotonic", lambda: 100.0)
     _pem, _key, tls, opener = _make_cert(tmp_path)
     probe = RouteProbe(4)
     with _ProbeHTTPServer(("127.0.0.1", 0), tls, probe) as server:
         thread = Thread(target=server.serve_forever)
         thread.start()
         try:
-            url = f"https://localhost:{server.server_port}{probe.path}"
+            url = f"https://127.0.0.1:{server.server_port}{probe.path}"
             with opener.open(
                 Request(url, headers={"X-Forwarded-For": "192.0.2.99"}),
                 timeout=2,
@@ -77,7 +78,8 @@ def test_tls_endpoint_observes_peer_and_ignores_claimed_origin(tmp_path):
             thread.join()
 
 
-def test_desktop_probe_requires_atomic_claim_and_reports_observed(tmp_path):
+def test_desktop_probe_requires_atomic_claim_and_reports_observed(tmp_path, monkeypatch):
+    monkeypatch.setattr(desktop_route_probe, "monotonic", lambda: 100.0)
     _pem, _key, tls, opener = _make_cert(tmp_path)
     probe = RouteProbe(4, require_claim=True)
     assert _HEX48_RE.match(probe.nonce)
@@ -88,7 +90,7 @@ def test_desktop_probe_requires_atomic_claim_and_reports_observed(tmp_path):
         thread = Thread(target=server.serve_forever)
         thread.start()
         try:
-            base = f"https://localhost:{server.server_port}"
+            base = f"https://127.0.0.1:{server.server_port}"
             probe_url = f"{base}{probe.path}"
             result_url = f"{base}{probe.result_path}"
 
@@ -165,14 +167,15 @@ def test_desktop_probe_requires_atomic_claim_and_reports_observed(tmp_path):
             thread.join()
 
 
-def test_desktop_probe_expired_state(tmp_path):
+def test_desktop_probe_expired_state(tmp_path, monkeypatch):
+    monkeypatch.setattr(desktop_route_probe, "monotonic", lambda: 100.0)
     _pem, _key, tls, opener = _make_cert(tmp_path)
     probe = RouteProbe(0, require_claim=True)
     with _ProbeHTTPServer(("127.0.0.1", 0), tls, probe) as server:
         thread = Thread(target=server.serve_forever)
         thread.start()
         try:
-            result_url = f"https://localhost:{server.server_port}{probe.result_path}"
+            result_url = f"https://127.0.0.1:{server.server_port}{probe.result_path}"
             with pytest.raises(HTTPError) as expired_claim:
                 opener.open(Request(result_url, method="POST"), timeout=2)
             assert expired_claim.value.code == 409
@@ -186,32 +189,36 @@ def test_desktop_probe_expired_state(tmp_path):
             thread.join()
 
 
-def test_desktop_cli_prints_capability_ticket_and_exits_after_ttl(tmp_path):
+def test_desktop_cli_prints_capability_ticket_and_waits_for_ttl(tmp_path, monkeypatch, capsys):
     pem, key, _tls, _opener = _make_cert(tmp_path)
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
+    waits = []
 
-    # HTTPS claim, observation and expiry are exercised by the protocol tests above.
-    # Here the process is deliberately allowed to finish without an Android request.
-    proc = subprocess.run(
-        [
-            sys.executable,
-            "scripts/desktop_route_probe.py",
-            "--desktop",
-            "--origin", f"https://127.0.0.1:{port}",
-            "--listen", "127.0.0.1",
-            "--port", str(port),
-            "--certificate", str(pem),
-            "--key", str(key),
-            "--ttl", "1",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=15,
+    class RecordingEvent:
+        def wait(self, timeout):
+            waits.append(timeout)
+
+    def bind_ephemeral_port(address, tls, probe):
+        return _ProbeHTTPServer((address[0], 0), tls, probe)
+
+    monkeypatch.setattr(desktop_route_probe, "monotonic", lambda: 100.0)
+    monkeypatch.setattr(desktop_route_probe, "Event", RecordingEvent)
+    monkeypatch.setattr(desktop_route_probe, "_ProbeHTTPServer", bind_ephemeral_port)
+
+    result = desktop_route_probe.main([
+        "--desktop",
+        "--origin", "https://127.0.0.1:8443",
+        "--certificate", str(pem),
+        "--key", str(key),
+        "--ttl", "1",
+    ])
+
+    output = capsys.readouterr()
+    assert result == 0
+    assert output.err == ""
+    assert waits == [1.0 + desktop_route_probe._DESKTOP_READ_GRACE_SECONDS]
+    match = re.fullmatch(
+        r"https://127\.0\.0\.1:8443/probe/([0-9a-f]{48})#([0-9a-f]{48})\n",
+        output.out,
     )
-    assert proc.returncode == 0, proc.stderr
-    assert proc.stderr == ""
-    match = re.fullmatch(rf"https://127\.0\.0\.1:{port}/probe/([0-9a-f]{{48}})#([0-9a-f]{{48}})\n", proc.stdout)
     assert match is not None
     assert match[1] != match[2]

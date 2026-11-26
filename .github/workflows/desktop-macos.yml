@@ -27,10 +27,8 @@ jobs:
           architecture: arm64
       - name: Install build and test dependencies
         run: python -m pip install -r desktop/requirements-build.txt pytest==9.2.0
-      - name: Test TLS protocol and route probe process
-        run: python -X faulthandler -m pytest -q tests/test_desktop_route_probe.py
       - name: Test Desktop
-        run: python -X faulthandler -m pytest -q --ignore=tests/test_desktop_route_probe.py
+        run: python -X faulthandler -m pytest -q
       - name: Build and verify the application
         shell: bash
         run: |
