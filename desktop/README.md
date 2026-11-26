@@ -44,19 +44,21 @@ python -m pip install -r desktop/requirements.txt
 
 ### Сборка приложения для Apple Silicon
 
-Откройте готовый `DroidHub.app` двойным кликом в Finder. В сборку входят ADB, scrcpy и зависимости Python. Для сборки используйте Python с Tk под arm64 и распакуйте официальный архив `scrcpy-macos-aarch64-v5.0.1.tar.gz`. [Релиз scrcpy 5.0.1](https://github.com/Genymobile/scrcpy/releases/tag/v5.0.1)
+Для локального обновления используйте установщик. Он собирает пакет во временной папке, проверяет подпись и заменяет `~/Applications/DroidHub.app` по тому же пути. Предыдущая версия хранится как резервная папка без расширения `.app`. Закройте DroidHub перед обновлением и откройте установленное приложение после него.
 
 ```bash
 python -m pip install -r desktop/requirements-build.txt
-python -m desktop.package_macos \
+python -m desktop.install_macos \
   --scrcpy-dir /path/to/scrcpy-macos-aarch64-v5.0.1 \
-  --dist-dir /tmp/droidhub-dist \
-  --work-dir /tmp/droidhub-build
-open /tmp/droidhub-dist/DroidHub.app
+  --signing-identity CURRENT_CERT_SHA1 \
+  --hub-client-library /path/to/macos_hub_xpc_client.dylib
+open "$HOME/Applications/DroidHub.app"
 ```
 
+Используйте сертификат действующей локальной установки. Путь к подписанной библиотеке Hub требуется для обновления установки с нативным клиентом Hub. Для сборки артефакта CI используйте `python -m desktop.package_macos`.
+
 SHA-256 архива macOS — `33611e51977a8289e2e124b220f727895181ef2eb9060e0987a4dc2db9cf0d6b`.
-Для отчёта о сборке сохраните коммит (`git rev-parse HEAD`), версии инструментов и вывод проверки подписи (`codesign -dvv /tmp/droidhub-dist/DroidHub.app`).
+Для отчёта о сборке сохраните коммит (`git rev-parse HEAD`), версии инструментов и вывод проверки подписи (`codesign -dvv "$HOME/Applications/DroidHub.app"`).
 
 ### Сборка и запуск на Windows x64
 

@@ -1,0 +1,146 @@
+"""Build and update the single DroidHub installation in ~/Applications."""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+_BUNDLE_ID = "site.molokohub.droidhub"
+_LSREGISTER = (
+    "/System/Library/Frameworks/CoreServices.framework/Frameworks/"
+    "LaunchServices.framework/Support/lsregister"
+)
+
+
+def _exchange(first: Path, second: Path) -> None:
+    # macOS renamex_np with RENAME_SWAP exchanges two paths on the same volume.
+    rename = ctypes.CDLL(None, use_errno=True).renamex_np
+    rename.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+    rename.restype = ctypes.c_int
+    if rename(os.fsencode(first), os.fsencode(second), 0x00000002) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+
+
+def _verify(bundle: Path, identity: str) -> dict:
+    requirement = f'=identifier "{_BUNDLE_ID}" and certificate leaf = H"{identity}"'
+    subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", "-R", requirement, bundle], check=True)
+    exe = bundle / "Contents/MacOS/DroidHub"
+    result = subprocess.run([exe, "--build-info"], check=True, capture_output=True, text=True, timeout=20)
+    info = json.loads(result.stdout)
+    if info.get("tracked_source_modified") is not False:
+        raise ValueError("Установка требует сборку из чистого коммита.")
+    return info
+
+
+def _hub_available(bundle: Path) -> bool:
+    exe = bundle / "Contents/MacOS/DroidHub"
+    return subprocess.run(
+        [exe, "--check-hub-noninteractive"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        timeout=20,
+    ).returncode == 0
+
+
+def _ensure_closed(bundle: Path) -> None:
+    exe = str(bundle / "Contents/MacOS/DroidHub")
+    processes = subprocess.check_output(["/bin/ps", "-axo", "command="], text=True)
+    if any(line == exe or line.startswith(exe + " ") for line in processes.splitlines()):
+        raise RuntimeError("Закройте DroidHub и дождитесь завершения запущенных сценариев перед обновлением.")
+
+
+def _install(args: argparse.Namespace) -> tuple[Path, dict]:
+    import fcntl
+
+    from desktop.package_macos import main as build
+
+    target = Path.home() / "Applications/DroidHub.app"
+    target.parent.mkdir(exist_ok=True)
+    if target.is_symlink() or (target.exists() and not target.is_dir()):
+        raise ValueError("Путь установленного DroidHub должен указывать на обычный .app.")
+    storage = target.parent / ".DroidHub-updates.noindex"
+    storage.mkdir(mode=0o700, exist_ok=True)
+    with (storage / "install.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        installed = target.exists()
+        if installed:
+            _verify(target, args.signing_identity)
+            _ensure_closed(target)
+            if (target / "Contents/Resources/hub/signing-cert.sha1").is_file() and not args.hub_client_library:
+                raise ValueError("Для обновления действующего приложения передайте подписанную библиотеку Hub.")
+        check_hub = installed and _hub_available(target)
+        stage = Path(tempfile.mkdtemp(prefix="stage-", dir=storage))
+        swapped = False
+        try:
+            candidate = stage / "dist/DroidHub.app"
+            options = [
+                "--scrcpy-dir", str(args.scrcpy_dir), "--dist-dir", str(candidate.parent),
+                "--work-dir", str(stage / "work"), "--signing-identity", args.signing_identity,
+            ]
+            if args.signing_keychain:
+                options += ["--signing-keychain", str(args.signing_keychain)]
+            if args.hub_client_library:
+                options += ["--hub-client-library", str(args.hub_client_library)]
+            if build(options):
+                raise RuntimeError("Сборка завершилась ошибкой.")
+            info = _verify(candidate, args.signing_identity)
+            _ensure_closed(target)
+            if installed:
+                _exchange(target, candidate)
+                swapped = True
+            else:
+                candidate.rename(target)
+            try:
+                if _verify(target, args.signing_identity) != info:
+                    raise RuntimeError("Установленный пакет отличается от проверенной сборки.")
+                if check_hub and not _hub_available(target):
+                    raise RuntimeError("После обновления не удалось подключиться к Hub.")
+                subprocess.run([_LSREGISTER, "-f", target], check=True)
+                if installed:
+                    backup = Path(tempfile.mkdtemp(prefix="rollback-", dir=storage))
+                    candidate.rename(backup / "DroidHub.app-backup")
+                    swapped = False
+            except BaseException:
+                if installed:
+                    _exchange(target, candidate)
+                    swapped = False
+                    subprocess.run([_LSREGISTER, "-f", target], check=False)
+                else:
+                    target.rename(candidate)
+                raise
+        finally:
+            if not swapped:
+                shutil.rmtree(stage)
+    return target, info
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--scrcpy-dir", required=True, type=Path)
+    parser.add_argument("--signing-identity", required=True, help="SHA-1 of the local code-signing certificate")
+    parser.add_argument("--signing-keychain", type=Path)
+    parser.add_argument("--hub-client-library", type=Path)
+    args = parser.parse_args(argv)
+    if platform.system() != "Darwin" or platform.machine() != "arm64":
+        parser.error("Установщик предназначен для macOS arm64.")
+    if not re.fullmatch(r"[0-9a-fA-F]{40}", args.signing_identity):
+        parser.error("--signing-identity должен содержать 40 шестнадцатеричных символов.")
+    try:
+        target, info = _install(args)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        print(f"Установка DroidHub: {exc}", file=sys.stderr)
+        return 1
+    print(f"Установлен DroidHub {info['commit'][:12]} в {target}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
