@@ -21,6 +21,7 @@ from desktop.readiness_scenario import PHONE_DIAGNOSTICS, READINESS, USB_DIAGNOS
 from desktop.scenario_registry import SCENARIOS
 
 SCENARIO_LABELS = {scenario.id: scenario.title for scenario in SCENARIOS.values()}
+_STEP_PROGRESS = {"succeeded": "готово", "failed": "сбой", "skipped": "пропущено"}
 
 # Человекочитаемые названия шагов сценария готовности
 STEP_LABELS: dict[str, str] = {
@@ -708,6 +709,12 @@ class ScriptsView(ttk.Frame):
         # Детали шагов и ошибок
         details_frame = ttk.Frame(row_frame, padding="4 2 4 2")
         details_frame.pack(fill=tk.X, pady=(2, 0))
+
+        if progress := target.get("progress"):
+            step_id = progress["id"]
+            title = STEP_LABELS.get(step_id, step_id)
+            state = _STEP_PROGRESS.get(progress["status"], progress["status"])
+            ttk.Label(details_frame, text=f"{title} · {state}", style="Status.TLabel").pack(anchor=tk.W)
 
         last_ok_step = result.get("last_ok_step")
         step_code = result.get("code")

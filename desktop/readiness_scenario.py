@@ -81,11 +81,12 @@ def run_readiness(
     *,
     min_battery: int = 20,
     cancelled: Optional[Callable[[], bool]] = _never_cancelled,
+    on_step: Callable[[dict], None] | None = None,
 ) -> dict[str, Any]:
     """Проверить USB-цель и сопоставить заряд с порогом готовности."""
     if not _is_valid_battery(min_battery):
         raise ValueError(f"min_battery must be an integer between 0 and 100, got {min_battery!r}")
-    return _run_usb_checks(probe, device_id, min_battery, False, cancelled)
+    return _run_usb_checks(probe, device_id, min_battery, False, cancelled, on_step)
 
 
 def run_usb_diagnostics(
@@ -94,16 +95,17 @@ def run_usb_diagnostics(
     *,
     check_frame: bool = False,
     cancelled: Callable[[], bool] | None = None,
+    on_step: Callable[[dict], None] | None = None,
 ) -> dict[str, Any]:
     """Прочитать метаданные USB-цели и при необходимости проверить кадр."""
     if type(check_frame) is not bool:
         raise ValueError("check_frame должен быть логическим значением.")
-    return _run_usb_checks(probe, device_id, None, check_frame, cancelled)
+    return _run_usb_checks(probe, device_id, None, check_frame, cancelled, on_step)
 
 
 def _run_usb_checks(
     probe: Any, device_id: str, min_battery: int | None, check_frame: bool,
-    cancelled: Callable[[], bool] | None,
+    cancelled: Callable[[], bool] | None, on_step: Callable[[dict], None] | None,
 ) -> dict[str, Any]:
     if probe is None:
         raise TypeError("probe must be provided")
@@ -116,6 +118,11 @@ def _run_usb_checks(
     steps: list[dict[str, Any]] = []
     last_ok_step: Optional[str] = None
     battery_value: Optional[int] = None
+
+    def record_step(step: dict, code: str | None = None) -> None:
+        steps.append(step)
+        if on_step is not None:
+            on_step({**step, "code": code} if code is not None else step)
 
     def _make_result(
         status: str,
@@ -142,8 +149,9 @@ def _run_usb_checks(
     def _probe_failure(step: str, exc: Exception) -> dict[str, Any]:
         if min_battery is None and is_cancelled():
             return _make_result(STATUS_CANCELLED, step)
-        steps.append({"id": step, "status": STATUS_FAILED})
-        return _make_result(STATUS_FAILED, step, _extract_error_code(exc))
+        code = _extract_error_code(exc)
+        record_step({"id": step, "status": STATUS_FAILED}, code)
+        return _make_result(STATUS_FAILED, step, code)
 
     # Step 1: transport
     if is_cancelled():
@@ -154,7 +162,7 @@ def _run_usb_checks(
     except Exception as exc:
         return _probe_failure(STEP_TRANSPORT, exc)
 
-    steps.append({"id": STEP_TRANSPORT, "status": STATUS_SUCCEEDED})
+    record_step({"id": STEP_TRANSPORT, "status": STATUS_SUCCEEDED})
     last_ok_step = STEP_TRANSPORT
     transport_id = getattr(transport, "transport_id", None)
     binding = {"expected_transport_id": transport_id} if transport_id is not None else {}
@@ -173,7 +181,7 @@ def _run_usb_checks(
         return _probe_failure(STEP_ANDROID_VERSION, exc)
 
     version_str = str(ver)
-    steps.append({
+    record_step({
         "id": STEP_ANDROID_VERSION,
         "status": STATUS_SUCCEEDED,
         "version": version_str,
@@ -193,7 +201,7 @@ def _run_usb_checks(
         return _probe_failure(STEP_BATTERY, exc)
 
     battery_value = raw_battery
-    steps.append({
+    record_step({
         "id": STEP_BATTERY,
         "status": STATUS_SUCCEEDED,
         "battery": battery_value,
@@ -217,7 +225,7 @@ def _run_usb_checks(
             return _probe_failure(STEP_FRAME, exc)
         if is_cancelled():
             return _make_result(STATUS_CANCELLED, STEP_FRAME)
-        steps.append({"id": STEP_FRAME, "status": STATUS_SUCCEEDED, "width": width, "height": height})
+        record_step({"id": STEP_FRAME, "status": STATUS_SUCCEEDED, "width": width, "height": height})
         last_ok_step = STEP_FRAME
         return _make_result(STATUS_SUCCEEDED, STEP_FRAME)
 
@@ -226,10 +234,10 @@ def _run_usb_checks(
         return _make_result(STATUS_CANCELLED, STEP_CHECK_THRESHOLD, None)
 
     if battery_value < min_battery:
-        steps.append({"id": STEP_CHECK_THRESHOLD, "status": STATUS_FAILED})
+        record_step({"id": STEP_CHECK_THRESHOLD, "status": STATUS_FAILED}, BATTERY_LOW)
         return _make_result(STATUS_FAILED, STEP_CHECK_THRESHOLD, BATTERY_LOW)
 
-    steps.append({"id": STEP_CHECK_THRESHOLD, "status": STATUS_SUCCEEDED})
+    record_step({"id": STEP_CHECK_THRESHOLD, "status": STATUS_SUCCEEDED})
     last_ok_step = STEP_CHECK_THRESHOLD
     return _make_result(STATUS_SUCCEEDED, STEP_CHECK_THRESHOLD, None)
 

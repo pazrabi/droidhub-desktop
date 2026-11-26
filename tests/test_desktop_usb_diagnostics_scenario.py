@@ -118,6 +118,16 @@ def test_cli_diagnostics_two_targets_and_reopened_report(adb, tmp_path, capsys):
     assert adb.calls == calls_before_retry
 
     assert cli_json(capsys, "--database", str(path), "status", report["run_id"]) == report
+    first_page = cli_json(capsys, "--database", str(path), "events", report["run_id"], "--limit", "2")
+    next_page = cli_json(
+        capsys, "--database", str(path), "events", report["run_id"], "--after", str(first_page["next_cursor"]),
+    )
+    events = first_page["events"] + next_page["events"]
+    for serial, status in (("PHONE_A", "succeeded"), ("PHONE_B", "failed")):
+        target_events = [event for event in events if event["device_id"] == serial]
+        assert [event["step_id"] for event in target_events] == ["transport", "android_version", "battery", "frame", None]
+        assert target_events[-2]["status"] == target_events[-1]["status"] == status
+    assert next_page["status"] == "partial"
     history = cli_json(capsys, "--database", str(path), "history")
     assert history["runs"][0]["scenario"] == USB_DIAGNOSTICS
     with RunStore(str(path)) as reopened:

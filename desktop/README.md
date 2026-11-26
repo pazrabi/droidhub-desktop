@@ -216,6 +216,7 @@ python -m desktop.run_cli scenarios --json
 python -m desktop.run_cli plan --scenario phone_diagnostics --device SERIAL --json
 python -m desktop.run_cli check --scenario phone_diagnostics --device SERIAL --confirm SERIAL --request-id CHECK-1 --json
 python -m desktop.run_cli status RUN_ID --json
+python -m desktop.run_cli events RUN_ID --after 0 --json
 ```
 
-План показывает версию сценария и точный набор целей. Сохраните уникальный `--request-id` и передайте его ещё раз с теми же целями и параметрами, если потеряли ответ о запуске. Просмотр статуса читает SQLite. Для запроса из второго процесса требуется тот же путь к журналу.
+План показывает версию сценария и точный набор целей. Сохраните уникальный `--request-id` и передайте его ещё раз с теми же целями и параметрами, если потеряли ответ о запуске. Статус и события читаются из SQLite. Для следующей страницы событий передайте `next_cursor` в `--after`. Для запроса из второго процесса требуется тот же путь к журналу.

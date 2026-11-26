@@ -5,6 +5,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, ExitStack, nullcontext
 from functools import partial
+from sqlite3 import Error as SQLiteError
 from threading import Event, Lock, Thread
 from typing import Callable
 
@@ -22,6 +23,7 @@ class ReadinessRunner:
         handlers: dict[str, Callable[..., dict]] | None = None,
     ) -> None:
         self._store = store
+        self._record_steps = handlers is not None
         self._handlers = dict(handlers) if handlers is not None else {
             READINESS: check_target,
             USB_DIAGNOSTICS: check_usb_diagnostics,
@@ -141,7 +143,10 @@ class ReadinessRunner:
             result = {"status": "cancelled", "safe_retry": True}
         else:
             try:
-                result = check(device_id, cancelled=self._cancel.is_set)
+                progress = {"on_step": partial(self._store.record_step, run_id, device_id)} if self._record_steps else {}
+                result = check(device_id, cancelled=self._cancel.is_set, **progress)
+            except SQLiteError:
+                raise
             except Exception:
                 result = {"status": "failed", "code": PROBE_FAILED, "safe_retry": True}
         self._store.record_target(run_id, device_id, result)

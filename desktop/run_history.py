@@ -95,3 +95,28 @@ def get_run(path: str | Path, run_id: str) -> dict | None:
             targets.append(entry)
         report["targets"] = targets
         return report
+
+
+def get_run_events(path: str | Path, run_id: str, *, after: int = 0, limit: int = 100) -> dict | None:
+    """Read one page of events and the run state in the same SQLite snapshot."""
+    if type(after) is not int or not 0 <= after < 2**63:
+        raise ValueError("after must be a non-negative SQLite cursor")
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise ValueError("limit must be an integer between 1 and 100")
+    with _read(path) as conn:
+        if conn is None:
+            return None
+        run = conn.execute("SELECT status FROM runs WHERE run_id=?", (run_id,)).fetchone()
+        if run is None:
+            return None
+        events = []
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='run_events'").fetchone():
+            events = [dict(row) for row in conn.execute(
+                """SELECT cursor, device_id, step_id, status, code, created_at
+                   FROM run_events WHERE run_id=? AND cursor>? ORDER BY cursor LIMIT ?""",
+                (run_id, after, limit),
+            )]
+        return {
+            "run_id": run_id, "status": run["status"], "events": events,
+            "next_cursor": events[-1]["cursor"] if events else after,
+        }

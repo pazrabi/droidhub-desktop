@@ -5,6 +5,7 @@ Schema version: 1
 """
 
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -15,6 +16,8 @@ from desktop.readiness_scenario import USB_SCENARIOS
 
 SCHEMA_VERSION = 1
 _SQLITE_TIMEOUT = 5.0
+_EVENT_ID = re.compile(r"[a-z][a-z0-9_]{0,63}")
+_EVENT_CODE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 
 # Allowed keys for params
 _ALLOWED_PARAMS = frozenset({"min_battery", "parallel", "route", "check_frame"})
@@ -59,6 +62,17 @@ CREATE TABLE IF NOT EXISTS run_targets (
     result    TEXT,               -- JSON snapshot when terminal
     PRIMARY KEY (run_id, device_id)
 );
+CREATE TABLE IF NOT EXISTS run_events (
+    cursor      INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id      TEXT NOT NULL,
+    device_id   TEXT NOT NULL,
+    step_id     TEXT,
+    status      TEXT NOT NULL,
+    code        TEXT,
+    created_at  INTEGER NOT NULL,
+    FOREIGN KEY (run_id, device_id) REFERENCES run_targets (run_id, device_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS run_events_run_cursor ON run_events(run_id, cursor);
 """
 
 
@@ -146,7 +160,7 @@ class RunStore:
         any_terminal = any(s in _TERMINAL_STATUSES for s in statuses)
 
         if not any_terminal:
-            return "queued"
+            return "running" if "running" in statuses else "queued"
 
         if not all_terminal:
             # At least one still queued (or non-terminal) → running
@@ -273,6 +287,31 @@ class RunStore:
                 self._conn.execute("ROLLBACK")
                 raise
 
+    def record_step(self, run_id: str, device_id: str, step: dict[str, Any]) -> None:
+        """Persist the outcome of a completed read-only step as progress."""
+        step_id, status, code = step.get("id"), step.get("status"), step.get("code")
+        if not isinstance(step_id, str) or not _EVENT_ID.fullmatch(step_id):
+            raise ValueError("Invalid step identifier")
+        if status not in {"succeeded", "failed", "skipped"}:
+            raise ValueError("Invalid step status")
+        with self._lock, self._conn:
+            changed = self._conn.execute(
+                """UPDATE run_targets SET status='running'
+                   WHERE run_id=? AND device_id=? AND status IN ('queued', 'running')""",
+                (run_id, device_id),
+            )
+            if changed.rowcount != 1:
+                raise ValueError("Step does not belong to an active target")
+            self._conn.execute("UPDATE runs SET status='running' WHERE run_id=? AND status='queued'", (run_id,))
+            self._append_event(run_id, device_id, step_id, status, code)
+
+    def _append_event(self, run_id: str, device_id: str, step_id: str | None, status: str, code: object) -> None:
+        safe_code = code if isinstance(code, str) and _EVENT_CODE.fullmatch(code) else None
+        self._conn.execute(
+            "INSERT INTO run_events(run_id,device_id,step_id,status,code,created_at) VALUES(?,?,?,?,?,?)",
+            (run_id, device_id, step_id, status, safe_code, int(time.time() * 1000)),
+        )
+
     def record_target(self, run_id: str, device_id: str, result: dict[str, Any]) -> None:
         """Record a terminal result for one target device.
 
@@ -326,6 +365,8 @@ class RunStore:
                     (status, result_json, run_id, device_id),
                 )
 
+                self._append_event(run_id, device_id, None, status, result.get("code"))
+
                 # Recompute aggregate run status
                 tcur = self._conn.execute(
                     "SELECT status FROM run_targets WHERE run_id=?",
@@ -360,6 +401,12 @@ class RunStore:
                 ).fetchall()
                 for run in runs:
                     run_id = run["run_id"]
+                    self._conn.execute(
+                        """INSERT INTO run_events(run_id,device_id,status,code,created_at)
+                           SELECT run_id,device_id,'failed','RUN_INTERRUPTED',? FROM run_targets
+                           WHERE run_id=? AND status IN ('queued','running')""",
+                        (int(time.time() * 1000), run_id),
+                    )
                     self._conn.execute(
                         "UPDATE run_targets SET status='failed', result=? "
                         "WHERE run_id=? AND status IN ('queued', 'running')",
@@ -399,6 +446,16 @@ class RunStore:
                     (run_id,),
                 )
                 target_rows = tcur.fetchall()
+                ongoing_steps = {
+                    row["device_id"]: {"id": row["step_id"], "status": row["status"], "code": row["code"]}
+                    for row in self._conn.execute(
+                        """SELECT e.device_id, e.step_id, e.status, e.code
+                           FROM run_events e JOIN run_targets t USING (run_id, device_id)
+                           WHERE e.run_id=? AND e.step_id IS NOT NULL AND t.status='running'
+                           ORDER BY e.cursor""",
+                        (run_id,),
+                    )
+                } if run_row["status"] == "running" else {}
                 self._conn.execute("COMMIT")
             except Exception:
                 self._conn.execute("ROLLBACK")
@@ -412,6 +469,8 @@ class RunStore:
             }
             if tr["result"] is not None:
                 t["result"] = json.loads(tr["result"])
+            if tr["device_id"] in ongoing_steps:
+                t["progress"] = ongoing_steps[tr["device_id"]]
             targets.append(t)
 
         return {

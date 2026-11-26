@@ -105,6 +105,7 @@ def run_phone_diagnostics(
     device_id: str,
     *,
     cancelled: Callable[[], bool] | None = None,
+    on_step: Callable[[dict], None] | None = None,
 ) -> dict:
     if probe is None:
         raise TypeError("probe must be provided")
@@ -115,6 +116,11 @@ def run_phone_diagnostics(
     last_ok_step = None
     battery = None
     first_failure = None
+
+    def record_step(step: dict) -> None:
+        steps.append(step)
+        if on_step is not None:
+            on_step(step)
 
     def result(status: str, step: str, code: str | None = None) -> dict:
         return {
@@ -133,10 +139,10 @@ def run_phone_diagnostics(
         code = exc.code if exc.code in _ERROR_CODES else PROBE_FAILED
         if cancelled and cancelled():
             return result(STATUS_CANCELLED, STEP_TRANSPORT)
-        steps.append({"id": STEP_TRANSPORT, "status": STATUS_FAILED, "code": code})
+        record_step({"id": STEP_TRANSPORT, "status": STATUS_FAILED, "code": code})
         return result(STATUS_FAILED, STEP_TRANSPORT, code)
 
-    steps.append({"id": STEP_TRANSPORT, "status": STATUS_SUCCEEDED})
+    record_step({"id": STEP_TRANSPORT, "status": STATUS_SUCCEEDED})
     last_ok_step = STEP_TRANSPORT
     checks = (
         (STEP_ANDROID_VERSION, probe.android_version, TIMEOUT_ANDROID_VERSION),
@@ -165,15 +171,15 @@ def run_phone_diagnostics(
         if step == STEP_BATTERY:
             battery = fields.get("level")
         if step in optional and (code == PROBE_FAILED or (not fields and code is None)):
-            steps.append({"id": step, "status": STATUS_SKIPPED})
+            record_step({"id": step, "status": STATUS_SKIPPED})
         elif code is not None:
-            steps.append({"id": step, "status": STATUS_FAILED, "code": code, **fields})
+            record_step({"id": step, "status": STATUS_FAILED, "code": code, **fields})
             if first_failure is None:
                 first_failure = (step, code)
             if code in _TRANSPORT_ERRORS:
                 break
         else:
-            steps.append({"id": step, "status": STATUS_SUCCEEDED, **fields})
+            record_step({"id": step, "status": STATUS_SUCCEEDED, **fields})
             last_ok_step = step
 
     if first_failure is not None:

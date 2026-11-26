@@ -31,6 +31,10 @@ def _parser() -> argparse.ArgumentParser:
     history.add_argument("--limit", type=int, default=50, help="Number of runs (1–100)")
     status = commands.add_parser("status", parents=[common], help="Show a saved report")
     status.add_argument("run_id", metavar="RUN_ID")
+    events = commands.add_parser("events", parents=[common], help="Read recorded progress")
+    events.add_argument("run_id", metavar="RUN_ID")
+    events.add_argument("--after", type=int, default=0, metavar="CURSOR")
+    events.add_argument("--limit", type=int, default=100)
     plan = commands.add_parser("plan", parents=[common], help="Show exact targets and parameters without running")
     check = commands.add_parser(
         "check", parents=[common], help="Check specified USB phones", epilog=parser.epilog,
@@ -84,8 +88,10 @@ def main(
             for definition in SCENARIOS.values():
                 print(f"{definition.id}@{definition.version}  {definition.title}")
         return 0
-    if args.command == "history" and not 1 <= args.limit <= 100:
+    if args.command in {"history", "events"} and not 1 <= args.limit <= 100:
         return _error("--limit must be between 1 and 100", 1)
+    if args.command == "events" and not 0 <= args.after < 2**63:
+        return _error("--after must be a non-negative SQLite cursor", 1)
     if args.command in {"plan", "check"}:
         if any(not serial or serial != serial.strip() for serial in args.device):
             return _error("invalid device serial", 1)
@@ -134,6 +140,12 @@ def main(
             payload = get_run_fn(path, args.run_id)
             if payload is None:
                 return _error(f"run not found: {args.run_id}", 2)
+        elif args.command == "events":
+            from desktop.run_history import get_run_events
+
+            payload = get_run_events(path, args.run_id, after=args.after, limit=args.limit)
+            if payload is None:
+                return _error(f"run not found: {args.run_id}", 2)
         else:
             overrides = {READINESS: run_check_fn, USB_DIAGNOSTICS: run_diagnostics_fn,
                          PHONE_DIAGNOSTICS: run_full_diagnostics_fn}
@@ -160,6 +172,12 @@ def main(
             print(f"{run['run_id']}  {run['status']}  {run.get('created_at', '')}  {run.get('scenario', '')}")
         if not runs:
             print("No runs found.")
+    elif args.command == "events":
+        for event in payload["events"]:
+            fields = [str(event["cursor"]), event["device_id"], event["step_id"] or "target", event["status"]]
+            if event["code"]:
+                fields.append(event["code"])
+            print("  ".join(fields))
     else:
         _display_report(payload)
     return 0
