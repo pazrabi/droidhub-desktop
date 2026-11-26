@@ -1143,8 +1143,8 @@ def test_macos_coalesced_pixel_scroll_and_destroy_cancels_timer(tk_root, monkeyp
 
     # Несколько мелких trackpad-событий объединяются в один вызов yview_scroll
     grid._on_mousewheel(FakeWheelEvent(1))
-    grid._on_mousewheel(FakeWheelEvent(2))
-    grid._on_mousewheel(FakeWheelEvent(1))
+    grid._on_mousewheel(FakeWheelEvent(4))
+    grid._on_mousewheel(FakeWheelEvent(-1))
     assert scroll_calls == []
     assert grid._scroll_after_id is not None
 
@@ -1152,7 +1152,7 @@ def test_macos_coalesced_pixel_scroll_and_destroy_cancels_timer(tk_root, monkeyp
 
     tk_root.tk.call("after", 20)
     tk_root.tk.dooneevent(_tkinter.TIMER_EVENTS | _tkinter.DONT_WAIT)
-    assert scroll_calls == [(-4, "units")]
+    assert scroll_calls == [(-8, "units")]
     assert grid._scroll_after_id is None
 
     # destroy отменяет отложенный таймер прокрутки

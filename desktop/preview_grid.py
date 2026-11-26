@@ -31,6 +31,9 @@ PREVIEW_WIDTH = 132
 PREVIEW_HEIGHT = 270
 CARD_SLOT_WIDTH = 150
 
+_MACOS_SCROLL_GAIN = 2
+_MACOS_SCROLL_BATCH_MS = 12
+
 
 class _TreeAdapter:
     """Адаптер совместимости с API ttk.Treeview для внешних тестов и инспектора."""
@@ -714,9 +717,9 @@ class PreviewGrid(tk.Frame):
             step = 24 if self._pixel_scroll else 1
             self._canvas.yview_scroll(-step if event.num == 4 else step, "units")
         elif event.delta and self._pixel_scroll:
-            self._pending_scroll_px -= event.delta
+            self._pending_scroll_px -= event.delta * _MACOS_SCROLL_GAIN
             if self._scroll_after_id is None:
-                self._scroll_after_id = self.after(16, self._flush_scroll)
+                self._scroll_after_id = self.after(_MACOS_SCROLL_BATCH_MS, self._flush_scroll)
         elif event.delta:
             steps = max(1, abs(event.delta) // 120)
             self._canvas.yview_scroll(-steps if event.delta > 0 else steps, "units")
