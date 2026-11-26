@@ -713,6 +713,22 @@ def test_park_card_keeps_actions_on_the_selected_phone(tk_root, tmp_path, monkey
     app.on_close()
 
 
+def _usb_scenario_inline(probe):
+    from desktop.readiness_runtime import create_usb_runner
+
+    def start(path, serials, *, adb_path, **options):
+        with RunStore(str(path)) as store:
+            runner = create_usb_runner(path, store, lambda: probe)
+            try:
+                run_id = runner.start(serials, **options)
+                runner.wait()
+                return run_id
+            finally:
+                runner.close()
+
+    return start
+
+
 def test_scripts_from_park_records_partial_run_and_retries_only_failed_phone(tk_root, tmp_path):
     controller = AppController()
     devices = [
@@ -741,14 +757,21 @@ def test_scripts_from_park_records_partial_run_and_retries_only_failed_phone(tk_
         deadline = time.monotonic() + 4
         while app._readiness_poll_timer is not None and time.monotonic() < deadline:
             tk_root.after_cancel(app._readiness_poll_timer)
-            app._poll_readiness(app._readiness_run["run_id"])
+            if app._readiness_start is not None:
+                app._finish_readiness_start()
+            else:
+                app._poll_readiness(app._readiness_run["run_id"])
             time.sleep(0.01)
         assert app._readiness_poll_timer is None
         return app._readiness_run
 
+    from desktop.readiness_usb_probe import USBReadinessProbe
+
     with patch.object(controller, "refresh_devices_async"), patch(
         "desktop.ui.get_default_storage_dir", return_value=tmp_path,
-    ), patch("desktop.readiness_usb_probe.subprocess.run", side_effect=fake_adb):
+    ), patch("desktop.ui.start_run", _usb_scenario_inline(USBReadinessProbe("adb", fake_adb))), patch(
+        "desktop.ui.messagebox.showerror", side_effect=AssertionError,
+    ):
         app = DesktopApp(tk_root, controller=controller)
         app._render_devices(devices)
         app.park_view.select_all_visible()
@@ -797,8 +820,17 @@ def test_usb_diagnostics_from_group_preserves_frame_option_on_retry(tk_root, mon
     probe = MagicMock()
     probe.android_version.return_value = "13"
     probe.battery_level.return_value = 5
-    probe.frame_size.side_effect = [(32, 48), ProbeError(INVALID_FRAME), (32, 48)]
-    monkeypatch.setattr(app, "_usb_readiness_probe", lambda: probe)
+    frames = {"ALPHA": [(32, 48)], "BETA": [ProbeError(INVALID_FRAME), (32, 48)]}
+
+    def frame_size(serial, **_kwargs):
+        value = frames[serial].pop(0)
+        if isinstance(value, ProbeError):
+            raise value
+        return value
+
+    probe.frame_size.side_effect = frame_size
+    monkeypatch.setattr("desktop.ui.start_run", _usb_scenario_inline(probe))
+    monkeypatch.setattr("desktop.ui.messagebox.showerror", MagicMock(side_effect=AssertionError))
     app._render_devices(devices)
     app.park_view.select_all_visible()
     app.park_view.create_group_from_selected("Стенд")
@@ -819,7 +851,10 @@ def test_usb_diagnostics_from_group_preserves_frame_option_on_retry(tk_root, mon
         deadline = time.monotonic() + 4
         while app._readiness_poll_timer is not None and time.monotonic() < deadline:
             tk_root.after_cancel(app._readiness_poll_timer)
-            app._poll_readiness(app._readiness_run["run_id"])
+            if app._readiness_start is not None:
+                app._finish_readiness_start()
+            else:
+                app._poll_readiness(app._readiness_run["run_id"])
             time.sleep(0.01)
         assert app._readiness_poll_timer is None
         return app._readiness_run

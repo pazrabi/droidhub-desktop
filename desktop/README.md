@@ -215,9 +215,11 @@ python3 desktop/main.py
 python -m desktop.run_cli scenarios --json
 python -m desktop.run_cli plan --scenario phone_diagnostics --device SERIAL --json
 python -m desktop.run_cli check --scenario phone_diagnostics --device SERIAL --confirm SERIAL --request-id CHECK-1 --json
+python -m desktop.run_cli start --scenario phone_diagnostics --device SERIAL --confirm SERIAL --request-id CHECK-2 --json
 python -m desktop.run_cli status RUN_ID --json
+python -m desktop.run_cli cancel RUN_ID --json
 python -m desktop.run_cli events RUN_ID --after 0 --json
 python -m desktop.run_cli plan --scenario package_check --package com.android.settings --device SERIAL
 ```
 
-План показывает версию сценария и точный набор целей. Сохраните уникальный `--request-id` и передайте его ещё раз с теми же целями и параметрами, если потеряли ответ о запуске. Статус и события читаются из SQLite. Для следующей страницы событий передайте `next_cursor` в `--after`. Для запроса из второго процесса требуется тот же путь к журналу.
+План показывает версию сценария и точный набор целей. Команда `start` возвращает ID после записи запуска в журнал, а `check` ждёт итог. Закрытие GUI или терминала после `start` позволяет проверке закончиться в фоне. Активный запуск из CLI можно открыть в истории GUI. Команда `cancel` записывает запрос отмены, который исполнитель проверяет между шагами. Уже вызванная команда ADB заканчивается или достигает своего тайм-аута. Один журнал поддерживает один активный запуск. Сохраните уникальный `--request-id` и передайте его ещё раз с теми же целями и параметрами, если потеряли ответ о запуске. Статус и события читаются из SQLite. Для следующей страницы событий передайте `next_cursor` в `--after`. Для запроса из второго процесса требуется тот же путь к журналу.

@@ -79,6 +79,12 @@ def adb(monkeypatch):
         "desktop.readiness_runtime.USBReadinessProbe",
         partial(USBReadinessProbe, runner=fake),
     )
+    from desktop.readiness_runtime import run_usb_scenario
+
+    def start_inline(path, serials, **options):
+        return run_usb_scenario(path, serials, **options)["run_id"]
+
+    monkeypatch.setattr("desktop.scenario_worker.start_run", start_inline)
     return fake
 
 

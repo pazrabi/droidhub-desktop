@@ -41,15 +41,12 @@ from desktop.phone_card_view import PhoneCardView
 from desktop.preview_feed import PreviewFeed
 from desktop.preview_grid import PreviewGrid
 from desktop.proxy_dialog import USBProxyDialog
-from desktop.readiness_runner import ReadinessRunner
-from desktop.readiness_runtime import ReadinessBusyError, claim_journal_writer, create_usb_runner
 from desktop.readiness_scenario import PHONE_DIAGNOSTICS, READINESS, USB_DIAGNOSTICS
-from desktop.readiness_usb_probe import USBReadinessProbe
 from desktop.run_history import RunHistoryError, get_run as read_saved_run, list_runs
 from desktop.run_history_view import RunHistoryView
 from desktop.route_check import verify_android_route
-from desktop.run_store import RunStore
 from desktop.scenario_registry import SCENARIOS
+from desktop.scenario_worker import cancel_run, read_run, start_run
 from desktop.script_catalog_view import ScriptCatalogView
 from desktop.scripts_view import ScriptsView
 from desktop.scrcpy_launch_queue import ScrcpyLaunchQueue
@@ -178,8 +175,8 @@ class DesktopApp:
         self._usb_inventory_error: str | None = None
         self._usb_setup_view: UsbSetupView | None = None
         self._usb_setup_window: tk.Toplevel | None = None
-        self._readiness_store: RunStore | None = None
-        self._readiness_runner: ReadinessRunner | None = None
+        self._scenario_launch_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ScenarioLaunch")
+        self._readiness_start: Future[str] | None = None
         self._readiness_run: dict | None = None
         self._readiness_poll_timer: str | None = None
         self._history_rows: list[dict] = []
@@ -1398,17 +1395,7 @@ class DesktopApp:
             self.history_view.set_error("Дождитесь завершения текущей проверки, чтобы открыть сохранённый отчёт.")
             return
         try:
-            path = self._readiness_journal_path()
-            report = read_saved_run(path, run_id)
-            if report and report["status"] in {"queued", "running"}:
-                try:
-                    with claim_journal_writer(path), RunStore(str(path)) as store:
-                        store.recover_interrupted_runs()
-                except ReadinessBusyError:
-                    self.history_view.set_error("Эта проверка ещё выполняется. Обновите историю позже.")
-                    return
-                report = read_saved_run(path, run_id)
-                self._refresh_run_history()
+            report = read_run(self._readiness_journal_path(), run_id)
         except (RunHistoryError, OSError, RuntimeError, sqlite3.Error) as exc:
             self.history_view.set_error(str(exc))
             return
@@ -1417,7 +1404,10 @@ class DesktopApp:
             return
         self._readiness_run = report
         self.scripts_view.set_run(report)
-        self._show_script_workspace(self.scripts_view, "Диагностика телефона")
+        definition = SCENARIOS.get(report["scenario"])
+        self._show_script_workspace(self.scripts_view, definition.title if definition else "Диагностика телефона")
+        if report["status"] in {"queued", "running"} and definition:
+            self._poll_readiness(run_id)
 
     @staticmethod
     def _readiness_journal_path():
@@ -1449,45 +1439,45 @@ class DesktopApp:
     def _start_usb_scenario(
         self, serials: list[str], *, scenario: str, parent_run_id: str | None = None, **params,
     ) -> None:
+        if self._readiness_poll_timer is not None:
+            return
+        adb = self.controller.adb_info
+        self._readiness_start = self._scenario_launch_worker.submit(
+            start_run, self._readiness_journal_path(), serials,
+            scenario=scenario, request_id=uuid4().hex, parent_run_id=parent_run_id,
+            adb_path=adb.path if adb.found else None, **params,
+        )
+        self.scripts_view.confirm_scope(False)
+        self.scripts_view.set_launch_pending(True)
+        self._finish_readiness_start()
+
+    def _finish_readiness_start(self) -> None:
+        self._readiness_poll_timer = None
+        future = self._readiness_start
+        if self._is_closing or future is None:
+            return
+        if not future.done():
+            self._readiness_poll_timer = self.root.after(75, self._finish_readiness_start)
+            return
+        self._readiness_start = None
+        self.scripts_view.set_launch_pending(False)
         try:
-            if self._readiness_runner is None:
-                path = self._readiness_journal_path()
-                path.parent.mkdir(parents=True, exist_ok=True)
-                self._readiness_store = RunStore(str(path))
-                self._readiness_runner = create_usb_runner(
-                    path, self._readiness_store, self._usb_readiness_probe,
-                )
-            run_id = self._readiness_runner.start(
-                serials, scenario=scenario, request_id=uuid4().hex, parent_run_id=parent_run_id, **params,
-            )
+            run_id = future.result()
         except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
             self._show_readiness_error(exc)
             return
-        self.scripts_view.confirm_scope(False)
         self._poll_readiness(run_id)
-
-    def _usb_readiness_probe(self) -> USBReadinessProbe:
-        client = self.controller.adb_client
-        return USBReadinessProbe(client.adb_path if client is not None else "adb")
 
     def _show_readiness_error(self, error: Exception) -> None:
         messagebox.showerror("Сценарии USB", str(error), parent=self.root)
 
     def _poll_readiness(self, run_id: str) -> None:
         self._readiness_poll_timer = None
-        runner = self._readiness_runner
-        if self._is_closing or runner is None:
+        if self._is_closing:
             return
         try:
-            snapshot = runner.snapshot(run_id)
-            store_error = runner.last_store_error
-            if store_error is not None:
-                self._readiness_run = None
-                self.scripts_view.set_run(None)
-                self._refresh_phone_card()
-                self._show_readiness_error(store_error)
-                return
-        except sqlite3.Error as exc:
+            snapshot = read_run(self._readiness_journal_path(), run_id)
+        except (OSError, RunHistoryError, RuntimeError, sqlite3.Error) as exc:
             self._readiness_run = None
             self.scripts_view.set_run(None)
             self._refresh_phone_card()
@@ -1506,12 +1496,15 @@ class DesktopApp:
             self._readiness_run = snapshot
             self.scripts_view.set_run(snapshot)
             self._refresh_phone_card()
-        if snapshot and (snapshot["status"] in {"queued", "running"} or runner.is_active(run_id)):
+        if snapshot and snapshot["status"] in {"queued", "running"}:
             self._readiness_poll_timer = self.root.after(125, self._poll_readiness, run_id)
 
     def _cancel_readiness(self) -> None:
-        if self._readiness_runner and self._readiness_run:
-            self._readiness_runner.cancel(self._readiness_run["run_id"])
+        if self._readiness_run:
+            try:
+                cancel_run(self._readiness_journal_path(), self._readiness_run["run_id"])
+            except (OSError, RunHistoryError, RuntimeError, sqlite3.Error) as exc:
+                self._show_readiness_error(exc)
 
     def _retry_readiness(self, serial: str) -> None:
         run = self._readiness_run
@@ -2825,10 +2818,7 @@ class DesktopApp:
                     pass
                 setattr(self, timer_attr, None)
 
-        if self._readiness_runner is not None:
-            self._readiness_runner.close()
-        if self._readiness_store is not None:
-            self._readiness_store.close()
+        self._scenario_launch_worker.shutdown(wait=False)
 
         # 2. Очистка очередей сообщений
         for q_attr in ("_hub_queue", "_device_queue"):

@@ -83,6 +83,20 @@ def get_run(path: str | Path, run_id: str) -> dict | None:
             ).fetchone()
             if version is not None:
                 report["scenario_version"] = version["version"]
+        progress = {}
+        if row["status"] == "running" and conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='run_events'"
+        ).fetchone():
+            progress = {
+                step["device_id"]: {"id": step["step_id"], "status": step["status"], "code": step["code"]}
+                for step in conn.execute(
+                    """SELECT e.device_id, e.step_id, e.status, e.code
+                       FROM run_events e JOIN run_targets t USING (run_id, device_id)
+                       WHERE e.run_id=? AND e.step_id IS NOT NULL AND t.status='running'
+                       ORDER BY e.cursor""",
+                    (run_id,),
+                )
+            }
         targets = []
         for target in conn.execute(
             "SELECT device_id, status, result FROM run_targets WHERE run_id = ? ORDER BY ord",
@@ -92,6 +106,8 @@ def get_run(path: str | Path, run_id: str) -> dict | None:
             result = entry.pop("result")
             if result is not None:
                 entry["result"] = json.loads(result)
+            if entry["device_id"] in progress:
+                entry["progress"] = progress[entry["device_id"]]
             targets.append(entry)
         report["targets"] = targets
         return report

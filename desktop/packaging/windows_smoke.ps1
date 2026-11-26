@@ -32,6 +32,33 @@ if ($LASTEXITCODE -ne 0) { throw "Bundled ADB exited with $LASTEXITCODE" }
 & $scrcpy --version
 if ($LASTEXITCODE -ne 0) { throw "Bundled scrcpy exited with $LASTEXITCODE" }
 
+$control = Join-Path $env:RUNNER_TEMP ("scenario worker " + [guid]::NewGuid().ToString())
+New-Item -ItemType Directory -Path $control | Out-Null
+try {
+    @{
+        journal = Join-Path $control 'worker.sqlite3'
+        adb_path = Join-Path $control 'missing-adb.exe'
+        scenario = 'package_check'
+        scenario_version = '1.0.0'
+        request_id = 'packaged-worker-smoke'
+        parent_run_id = $null
+        targets = @('SMOKE-FIXTURE')
+        params = @{ package = 'com.android.settings' }
+    } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $control 'request.json') -Encoding utf8NoBOM
+    $worker = Start-Process -FilePath (Join-Path $AppDir 'DroidHub.exe') -ArgumentList @('--scenario-worker', ('"' + $control + '"')) -PassThru
+    if (-not $worker.WaitForExit(20000)) {
+        Stop-Process -Id $worker.Id -Force
+        throw 'Packaged USB scenario worker did not exit'
+    }
+    $response = Get-Content -LiteralPath (Join-Path $control 'response.json') -Raw | ConvertFrom-Json
+    if ($worker.ExitCode -ne 1 -or $response.error -notlike '*missing-adb.exe*') {
+        throw 'Packaged USB scenario worker did not report the missing ADB fixture'
+    }
+    Write-Host 'DroidHub USB scenario worker opened its journal and reported a missing ADB executable.'
+} finally {
+    Remove-Item -LiteralPath $control -Recurse -Force
+}
+
 $process = Start-Process -FilePath (Join-Path $AppDir 'DroidHub.exe') -WorkingDirectory $env:RUNNER_TEMP -PassThru
 try {
     $timer = [Diagnostics.Stopwatch]::StartNew()

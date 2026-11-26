@@ -57,6 +57,10 @@ CREATE TABLE IF NOT EXISTS run_scenario_versions (
     version  TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS run_cancel_requests (
+    run_id TEXT PRIMARY KEY REFERENCES runs(run_id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS run_targets (
     run_id    TEXT NOT NULL REFERENCES runs(run_id),
     device_id TEXT NOT NULL,
@@ -290,6 +294,33 @@ class RunStore:
                 self._conn.execute("ROLLBACK")
                 raise
 
+    def has_active_scenario(self) -> bool:
+        placeholders = ", ".join("?" for _ in SCENARIOS)
+        with self._lock:
+            return self._conn.execute(
+                f"SELECT 1 FROM runs WHERE status IN ('queued','running') AND scenario IN ({placeholders}) LIMIT 1",
+                tuple(SCENARIOS),
+            ).fetchone() is not None
+
+    def request_cancel(self, run_id: str) -> bool | None:
+        """Record cancellation for an active run. Return None for an unknown run."""
+        with self._lock, self._conn:
+            changed = self._conn.execute(
+                """INSERT OR IGNORE INTO run_cancel_requests(run_id)
+                   SELECT run_id FROM runs WHERE run_id=? AND status IN ('queued','running')""",
+                (run_id,),
+            )
+            if changed.rowcount:
+                return True
+            row = self._conn.execute("SELECT status FROM runs WHERE run_id=?", (run_id,)).fetchone()
+            return None if row is None else row["status"] in {"queued", "running"}
+
+    def cancellation_requested(self, run_id: str) -> bool:
+        with self._lock:
+            return self._conn.execute(
+                "SELECT 1 FROM run_cancel_requests WHERE run_id=?", (run_id,),
+            ).fetchone() is not None
+
     def record_step(self, run_id: str, device_id: str, step: dict[str, Any]) -> None:
         """Persist the outcome of a completed read-only step as progress."""
         step_id, status, code = step.get("id"), step.get("status"), step.get("code")
@@ -381,6 +412,8 @@ class RunStore:
                     "UPDATE runs SET status=? WHERE run_id=?",
                     (new_run_status, run_id),
                 )
+                if new_run_status not in {"queued", "running"}:
+                    self._conn.execute("DELETE FROM run_cancel_requests WHERE run_id=?", (run_id,))
                 self._conn.execute("COMMIT")
             except Exception:
                 self._conn.execute("ROLLBACK")
@@ -423,6 +456,7 @@ class RunStore:
                         "UPDATE runs SET status=? WHERE run_id=?",
                         (self._compute_run_status(targets), run_id),
                     )
+                    self._conn.execute("DELETE FROM run_cancel_requests WHERE run_id=?", (run_id,))
                 self._conn.commit()
             except BaseException:
                 self._conn.rollback()

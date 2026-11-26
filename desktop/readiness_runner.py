@@ -21,6 +21,7 @@ class ReadinessRunner:
         check_usb_diagnostics: Callable[..., dict] | None = None,
         check_phone_diagnostics: Callable[..., dict] | None = None,
         handlers: dict[str, Callable[..., dict]] | None = None,
+        cancellation_requested: Callable[[str], bool] | None = None,
     ) -> None:
         self._store = store
         self._record_steps = handlers is not None
@@ -30,6 +31,7 @@ class ReadinessRunner:
             PHONE_DIAGNOSTICS: check_phone_diagnostics,
         }
         self._acquire_writer = acquire_writer
+        self._cancellation_requested = cancellation_requested
         self._lock = Lock()
         self._closed = False
         self._done = Event()
@@ -139,12 +141,17 @@ class ReadinessRunner:
                     done.set()
 
     def _run_target(self, run_id: str, device_id: str, check: Callable[..., dict]) -> None:
-        if self._cancel.is_set():
+        def cancelled() -> bool:
+            return self._cancel.is_set() or (
+                self._cancellation_requested is not None and self._cancellation_requested(run_id)
+            )
+
+        if cancelled():
             result = {"status": "cancelled", "safe_retry": True}
         else:
             try:
                 progress = {"on_step": partial(self._store.record_step, run_id, device_id)} if self._record_steps else {}
-                result = check(device_id, cancelled=self._cancel.is_set, **progress)
+                result = check(device_id, cancelled=cancelled, **progress)
             except SQLiteError:
                 raise
             except Exception:

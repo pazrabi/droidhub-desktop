@@ -36,10 +36,13 @@ def _parser() -> argparse.ArgumentParser:
     events.add_argument("--after", type=int, default=0, metavar="CURSOR")
     events.add_argument("--limit", type=int, default=100)
     plan = commands.add_parser("plan", parents=[common], help="Show exact targets and parameters without running")
+    cancel = commands.add_parser("cancel", parents=[common], help="Request cancellation of a running USB scenario")
+    cancel.add_argument("run_id", metavar="RUN_ID")
+    start = commands.add_parser("start", parents=[common], help="Start a USB scenario and return its run ID")
     check = commands.add_parser(
         "check", parents=[common], help="Check specified USB phones", epilog=parser.epilog,
     )
-    for command in (plan, check):
+    for command in (plan, start, check):
         command.add_argument("--device", action="append", required=True, metavar="SERIAL", help="Target serial, repeatable")
         command.add_argument("--scenario", choices=SCENARIOS, default=READINESS)
         parameters = {name: field for definition in SCENARIOS.values() for name, field in definition.parameters.items()}
@@ -49,11 +52,12 @@ def _parser() -> argparse.ArgumentParser:
                 command.add_argument(flag, action="store_true", default=None)
             else:
                 command.add_argument(flag, type=type(field.default))
-    check.add_argument("--request-id", help="Reuse the same identifier when repeating a start request")
-    check.add_argument(
-        "--confirm", nargs="+", required=True, metavar="SERIAL",
-        help="Repeat the exact target serials to confirm the check",
-    )
+    for command in (start, check):
+        command.add_argument("--request-id", help="Reuse the same identifier when repeating a start request")
+        command.add_argument(
+            "--confirm", nargs="+", required=True, metavar="SERIAL",
+            help="Repeat the exact target serials to confirm the check",
+        )
     return parser
 
 
@@ -92,7 +96,7 @@ def main(
         return _error("--limit must be between 1 and 100", 1)
     if args.command == "events" and not 0 <= args.after < 2**63:
         return _error("--after must be a non-negative SQLite cursor", 1)
-    if args.command in {"plan", "check"}:
+    if args.command in {"plan", "start", "check"}:
         if any(not serial or serial != serial.strip() for serial in args.device):
             return _error("invalid device serial", 1)
         if len(args.device) != len(set(args.device)):
@@ -104,11 +108,11 @@ def main(
             params = definition.normalize(supplied)
         except ValueError as exc:
             return _error(str(exc), 1)
-        if args.command == "check" and args.request_id is not None and (
+        if args.command != "plan" and args.request_id is not None and (
             not args.request_id.strip() or len(args.request_id) > 128
         ):
             return _error("--request-id must contain between 1 and 128 characters", 1)
-        if args.command == "check" and sorted(args.confirm) != sorted(args.device):
+        if args.command != "plan" and sorted(args.confirm) != sorted(args.device):
             return _error("--confirm must contain exactly the target serials", 1)
         if args.command == "plan":
             if getattr(args, "json", False):
@@ -136,7 +140,7 @@ def main(
             payload = {"runs": list_runs_fn(path, limit=args.limit)}
         elif args.command == "status":
             if get_run_fn is None:
-                from desktop.run_history import get_run as get_run_fn
+                from desktop.scenario_worker import read_run as get_run_fn
             payload = get_run_fn(path, args.run_id)
             if payload is None:
                 return _error(f"run not found: {args.run_id}", 2)
@@ -146,19 +150,32 @@ def main(
             payload = get_run_events(path, args.run_id, after=args.after, limit=args.limit)
             if payload is None:
                 return _error(f"run not found: {args.run_id}", 2)
+        elif args.command == "cancel":
+            from desktop.scenario_worker import cancel_run
+
+            accepted = cancel_run(path, args.run_id)
+            if accepted is None:
+                return _error(f"run not found: {args.run_id}", 2)
+            payload = {"run_id": args.run_id, "cancel_requested": accepted}
         else:
             overrides = {READINESS: run_check_fn, USB_DIAGNOSTICS: run_diagnostics_fn,
                          PHONE_DIAGNOSTICS: run_full_diagnostics_fn}
             custom_run = overrides.get(args.scenario)
             print(f"Running {args.scenario} on {len(args.device)} device(s)", file=sys.stderr)
-            if custom_run is not None:
+            if custom_run is not None and args.command == "check":
                 payload = custom_run(path, args.device, **params)
             else:
-                from desktop.readiness_runtime import run_usb_scenario
+                from desktop.scenario_worker import cancel_run, start_run, wait_for_run
 
-                payload = run_usb_scenario(
-                    path, args.device, scenario=args.scenario, request_id=args.request_id, **params,
-                )
+                run_id = start_run(path, args.device, scenario=args.scenario, request_id=args.request_id, **params)
+                if args.command == "start":
+                    payload = {"run_id": run_id}
+                else:
+                    try:
+                        payload = wait_for_run(path, run_id)
+                    except KeyboardInterrupt:
+                        cancel_run(path, run_id)
+                        raise
     except KeyboardInterrupt:
         return _error("interrupted", 130)
     except Exception as exc:
@@ -166,6 +183,11 @@ def main(
 
     if getattr(args, "json", False):
         print(json.dumps({"schema_version": 1, **payload}, ensure_ascii=False))
+    elif args.command == "start":
+        print(payload["run_id"])
+    elif args.command == "cancel":
+        outcome = "cancel requested" if payload["cancel_requested"] else "already finished"
+        print(f"{payload['run_id']}  {outcome}")
     elif args.command == "history":
         runs = payload["runs"]
         for run in runs:

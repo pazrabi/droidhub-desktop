@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import errno
 from collections.abc import Callable
 from functools import partial
@@ -61,14 +61,17 @@ def run_full_diagnostics(path: str | Path, serials: list[str]) -> dict:
 
 def create_usb_runner(
     path: str | Path, store: RunStore, probe_factory: Callable[[], USBReadinessProbe],
+    *, writer_held: bool = False,
 ) -> ReadinessRunner:
     def check(handler: Callable[..., dict], serial: str, **params) -> dict:
         return handler(probe_factory(), serial, **params)
 
+    acquire_writer = nullcontext if writer_held else partial(claim_journal_writer, path, store=store)
     return ReadinessRunner(
         store,
-        acquire_writer=partial(claim_journal_writer, path, store=store),
+        acquire_writer=acquire_writer,
         handlers={scenario.id: partial(check, scenario.handler) for scenario in SCENARIOS.values()},
+        cancellation_requested=store.cancellation_requested,
     )
 
 

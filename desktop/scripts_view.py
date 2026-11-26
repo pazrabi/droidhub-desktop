@@ -132,6 +132,7 @@ class ScriptsView(ttk.Frame):
         self._targets_by_id: dict[str, TargetRow] = {}
         self._excluded_targets: list[dict[str, Any]] = []
         self._current_run: dict[str, Any] | None = None
+        self._launch_pending = False
 
         # Переменные формы
         self._battery_threshold_var = tk.IntVar(master=self, value=20)
@@ -510,7 +511,7 @@ class ScriptsView(ttk.Frame):
 
     def _update_start_button_state(self) -> None:
         """Активирует или блокирует кнопку запуска в зависимости от подтверждения."""
-        is_running = self._is_active_run()
+        is_running = self._launch_pending or self._is_active_run()
         has_targets = len(self._targets) > 0
         confirmed = self._scope_confirmed_var.get()
         if self._scenario_picker is not None:
@@ -968,6 +969,10 @@ class ScriptsView(ttk.Frame):
         """Возвращает список исключённых целей с причинами."""
         return [dict(ex) for ex in self._excluded_targets]
 
+    def set_launch_pending(self, pending: bool) -> None:
+        self._launch_pending = pending
+        self._update_start_button_state()
+
     def set_run(self, snapshot: Mapping[str, Any] | None) -> None:
         """Принимает снимок выполнения, совместимый с desktop/run_store.py."""
         if snapshot is None:
@@ -1008,7 +1013,7 @@ class ScriptsView(ttk.Frame):
             True, если запуск инициирован и коллбэк вызван;
             False, если запуск отклонен (нет целей, нет подтверждения или сценарий уже идет).
         """
-        if self._is_active_run():
+        if self._launch_pending or self._is_active_run():
             return False
 
         if not self._targets:
