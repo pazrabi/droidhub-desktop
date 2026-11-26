@@ -424,7 +424,7 @@ def test_card_widget_reuse_avoid_recreation(tk_root):
 
     # Ссылка на экземпляр виджета карточки сохранилась
     assert grid._cards["USB_1"] is initial_card
-    assert initial_card._model_label.cget("text") == "Model B"
+    assert initial_card._name_label.cget("text") == "Model B"
 
 
 def test_keyboard_navigation_support(tk_root):
@@ -856,7 +856,7 @@ def test_proxy_receives_only_selected_visible_physical_usb_devices(tk_root):
 
 
 def test_set_device_names_search_list_and_cards(tk_root):
-    """set_device_names отображает серверные имена в поиске, списке и карточках, сохраняя детали."""
+    """Мини-карточка показывает имя и заряд, модель остаётся доступной для поиска."""
     grid = PreviewGrid(tk_root, open_devices=lambda _: None)
     dev1 = make_device("USB_1", model="Pixel 8a")
     dev2 = make_device("USB_2", model="Galaxy S23")
@@ -866,20 +866,19 @@ def test_set_device_names_search_list_and_cards(tk_root):
     card2 = grid._cards["USB_2"]
 
     # До установки пользовательских имен — стандартный вид
-    assert card1._model_label.cget("text") == "Pixel 8a"
-    assert card1._serial_label.cget("text") == "USB_1"
+    assert card1._name_label.cget("text") == "Pixel 8a"
     assert "Pixel 8a" in grid._listbox.get(0)
 
     # Устанавливаем серверные имена
     grid.set_device_names({"USB_1": "Рабочий Тест 1"})
-    assert card1._model_label.cget("text") == "Рабочий Тест 1"
-    assert "Pixel 8a" in card1._serial_label.cget("text")
-    assert "USB_1" in card1._serial_label.cget("text")
+    assert card1._name_label.cget("text") == "Рабочий Тест 1"
     assert card1.custom_name == "Рабочий Тест 1"
+    card1.set_battery(78)
+    assert card1._battery_label.cget("text") == "78%"
+    assert list(card1._title_row.winfo_children()) == [card1._name_label, card1._battery_label]
 
     # card2 без серверного имени сохраняет обычный вид
-    assert card2._model_label.cget("text") == "Galaxy S23"
-    assert card2._serial_label.cget("text") == "USB_2"
+    assert card2._name_label.cget("text") == "Galaxy S23"
 
     # В списке отображается пользовательское имя
     assert grid._listbox.get(0).strip(" □✓") == "Рабочий Тест 1"
@@ -894,8 +893,7 @@ def test_set_device_names_search_list_and_cards(tk_root):
 
     # Сброс имен возвращает исходный вид
     grid.set_device_names({})
-    assert card1._model_label.cget("text") == "Pixel 8a"
-    assert card1._serial_label.cget("text") == "USB_1"
+    assert card1._name_label.cget("text") == "Pixel 8a"
 
 
 def test_set_preview_source_labels_and_active_data(tk_root):
@@ -1227,7 +1225,7 @@ def test_row_and_card_colors_only_checked_accent_and_unavailable_muted(tk_root):
     assert ready_card.cget("bg") == theme.SURFACE
     assert ready_card._header.status_label.cget("fg") == theme.TEXT
     assert unauth_card._header.status_label.cget("fg") == theme.MUTED
-    assert unauth_card._model_label.cget("fg") == theme.MUTED
+    assert unauth_card._name_label.cget("fg") == theme.MUTED
 
     # Hover по неотмеченной карточке не выделяет её как отмеченную
     ready_card._on_mouse_enter(None)

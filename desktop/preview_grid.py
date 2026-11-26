@@ -205,36 +205,25 @@ class PreviewCard(tk.Frame):
         self._update_header()
 
     def _create_widgets(self) -> None:
-        # Имя и заряд видны над превью даже при прокрутке сетки.
-        self._footer = tk.Frame(self, bg=theme.CARD_BG)
-        self._footer.pack(fill=tk.X, padx=2, pady=(2, 4))
+        self._title_row = tk.Frame(self, bg=theme.CARD_BG)
+        self._title_row.pack(fill=tk.X, padx=2, pady=(2, 4))
 
         self._labels_muted = not self._device.is_ready
-        self._model_label = tk.Label(
-            self._footer,
+        self._name_label = tk.Label(
+            self._title_row,
             text=self._device.model_display,
             font=theme.BOLD_FONT,
             fg=theme.MUTED if self._labels_muted else theme.TEXT,
             bg=theme.CARD_BG,
             anchor="w",
         )
-        self._model_label.pack(fill=tk.X)
-
-        self._serial_label = tk.Label(
-            self._footer,
-            text=self._device.serial,
-            font=theme.MONO_FONT,
-            fg=theme.MUTED,
-            bg=theme.CARD_BG,
-            anchor="w",
-        )
         self._battery_label = tk.Label(
-            self._footer, font=theme.SMALL_FONT, fg=theme.MUTED, bg=theme.CARD_BG,
+            self._title_row, font=theme.SMALL_FONT, fg=theme.MUTED, bg=theme.CARD_BG,
         )
-        self._battery_label.pack(side=tk.RIGHT)
-        self._serial_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        self._footer.configure(height=self._model_label.winfo_reqheight() + self._serial_label.winfo_reqheight())
-        self._footer.pack_propagate(False)
+        self._battery_label.pack(side=tk.RIGHT, padx=(4, 0))
+        self._name_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self._title_row.configure(height=self._name_label.winfo_reqheight())
+        self._title_row.pack_propagate(False)
 
         self._header = ParkCardHeader(
             self,
@@ -283,9 +272,9 @@ class PreviewCard(tk.Frame):
             self._header.status_label,
             self._preview_frame,
             self._preview_label,
-            self._footer,
-            self._model_label,
-            self._serial_label,
+            self._title_row,
+            self._name_label,
+            self._battery_label,
         ):
             w.bind("<Double-Button-1>", lambda e: self._on_double_click(self.serial))
             w.config(cursor="hand2")
@@ -313,9 +302,8 @@ class PreviewCard(tk.Frame):
         bg = theme.SELECTED if selected else theme.CARD_BG
         border = theme.ACCENT if selected else theme.BORDER_SUBTLE
         self.config(bg=bg, highlightbackground=border, highlightthickness=1)
-        self._footer.config(bg=bg)
-        self._model_label.config(bg=bg)
-        self._serial_label.config(bg=bg)
+        self._title_row.config(bg=bg)
+        self._name_label.config(bg=bg)
         self._battery_label.config(bg=bg)
         self._update_header()
 
@@ -325,16 +313,7 @@ class PreviewCard(tk.Frame):
         if normalized == self._custom_name:
             return
         self._custom_name = normalized
-        self._update_name_labels()
-
-    def _update_name_labels(self) -> None:
-        if self._custom_name:
-            self._model_label.config(text=self._custom_name)
-            detail = f"{self._device.model_display} · {self._device.serial}" if self._device.model_display else self._device.serial
-            self._serial_label.config(text=detail)
-        else:
-            self._model_label.config(text=self._device.model_display)
-            self._serial_label.config(text=self._device.serial)
+        self._name_label.configure(text=self._custom_name or self._device.model_display)
 
     def set_preview_source(self, source: str | None) -> None:
         """Устанавливает источник предпросмотра ('video'|'snapshot'|'pending'|None)."""
@@ -381,15 +360,14 @@ class PreviewCard(tk.Frame):
 
     def update_device(self, device: DeviceInfo) -> None:
         """Обновляет информацию об устройстве без пересоздания виджета."""
-        prev_model = getattr(self._device, "model_display", None)
-        prev_serial = getattr(self._device, "serial", None)
+        previous_model = self._device.model_display
         self._device = device
-        if getattr(device, "model_display", None) != prev_model or getattr(device, "serial", None) != prev_serial:
-            self._update_name_labels()
+        if self._custom_name is None and previous_model != device.model_display:
+            self._name_label.configure(text=device.model_display)
         muted = not device.is_ready
         if muted != self._labels_muted:
             self._labels_muted = muted
-            self._model_label.config(fg=theme.MUTED if muted else theme.TEXT)
+            self._name_label.config(fg=theme.MUTED if muted else theme.TEXT)
         self._update_header()
 
         if not device.is_ready or self._photo_ref is None:

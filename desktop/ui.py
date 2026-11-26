@@ -850,9 +850,9 @@ class DesktopApp:
         self.checked_serials = {s for s in self.checked_serials if s in current_serials}
 
         for dev in devices:
-            if dev.is_network:
+            if dev.is_network or is_network_serial(dev.serial):
                 net_count += 1
-            else:
+            elif dev.usb_info:
                 usb_count += 1
 
             if dev.state.lower() == "unauthorized":
@@ -895,10 +895,11 @@ class DesktopApp:
 
         # Обновляем сводку
         queued_count = len(self.launch_queue.get_queued_serials()) if hasattr(self, "launch_queue") and self.launch_queue else 0
-        summary_text = (
-            f"Всего устройств: {len(devices)} (USB: {usb_count}, Сеть: {net_count}) | "
-            f"Окон scrcpy: {active_scrcpy_count}"
-        )
+        transports = f"USB: {usb_count}, по сети: {net_count}"
+        other_count = len(devices) - usb_count - net_count
+        if other_count:
+            transports += f", прочие: {other_count}"
+        summary_text = f"В списке ADB: {len(devices)} ({transports}) | Окон scrcpy: {active_scrcpy_count}"
         if queued_count > 0:
             summary_text += f" | В очереди: {queued_count}"
         self.summary_label.config(text=summary_text)

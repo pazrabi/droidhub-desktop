@@ -96,6 +96,9 @@ def test_ui_initialization_and_rendering(tk_root):
             )
 
             app._render_devices([dev1, dev2])
+            assert app.summary_label.cget("text") == (
+                "В списке ADB: 2 (USB: 1, по сети: 0, прочие: 1) | Окон scrcpy: 0"
+            )
             assert app.usb_diagnostics_label.cget("text") == (
                 "USB · Готовы 1 · Ждут авторизации 1 · Офлайн 0 · Неоднозначные записи 0"
             )
@@ -882,7 +885,7 @@ def test_usb_setup_uses_current_inventory_and_exports_previewed_report(tk_root, 
 
     with patch.object(controller, "refresh_devices_async"):
         app = DesktopApp(tk_root, controller=controller)
-        app.park_view.on_setup()
+        app.extra_menu.invoke("Настройка USB…")
         wizard = app._usb_setup_view
         assert wizard.get_current_status() == "checking"
         app._show_refresh_error("PRIVATE_ADB_ERROR")
