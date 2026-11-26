@@ -14,6 +14,7 @@ from typing import Any
 
 from desktop.readiness_scenario import USB_SCENARIOS
 from desktop.scenario_registry import SCENARIOS
+from desktop.scenario_scope import validate_transport_ids
 
 SCHEMA_VERSION = 1
 _SQLITE_TIMEOUT = 5.0
@@ -55,6 +56,11 @@ CREATE TABLE IF NOT EXISTS runs (
 CREATE TABLE IF NOT EXISTS run_scenario_versions (
     run_id   TEXT PRIMARY KEY REFERENCES runs(run_id) ON DELETE CASCADE,
     version  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS run_transport_scopes (
+    run_id TEXT PRIMARY KEY REFERENCES runs(run_id) ON DELETE CASCADE,
+    transport_ids TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS run_cancel_requests (
@@ -195,11 +201,12 @@ class RunStore:
 
     def _matching_request(
         self, request_id: str, scenario: str, targets: list[str], params_json: str,
-        parent_run_id: str | None, scenario_version: str | None,
+        parent_run_id: str | None, scenario_version: str | None, transport_ids: dict[str, str] | None,
     ) -> str | None:
         existing = self._conn.execute(
-            """SELECT r.run_id, r.scenario, r.params, r.parent_run_id, v.version
+            """SELECT r.run_id, r.scenario, r.params, r.parent_run_id, v.version, s.transport_ids
                FROM runs r LEFT JOIN run_scenario_versions v USING (run_id)
+               LEFT JOIN run_transport_scopes s USING (run_id)
                WHERE r.request_id = ?""",
             (request_id,),
         ).fetchone()
@@ -210,8 +217,10 @@ class RunStore:
             recorded_version == scenario_version
             or (recorded_version is None and scenario_version == "1.0.0" and scenario in USB_SCENARIOS)
         )
+        scope_json = existing["transport_ids"]
         if (
-            existing["scenario"] != scenario or existing["params"] != params_json
+            (json.loads(scope_json) if scope_json is not None else None) != transport_ids
+            or existing["scenario"] != scenario or existing["params"] != params_json
             or existing["parent_run_id"] != parent_run_id or not version_matches
         ):
             raise ValueError(f"request_id {request_id!r} already exists with a different snapshot")
@@ -226,12 +235,13 @@ class RunStore:
     def lookup_request(
         self, *, scenario: str, request_id: str, targets: list[str], params: dict[str, Any],
         parent_run_id: str | None = None, scenario_version: str | None = None,
+        transport_ids: dict[str, str] | None = None,
     ) -> str | None:
         """Return the persisted ID of an identical request without claiming the writer."""
         with self._lock:
             return self._matching_request(
                 request_id, scenario, targets, json.dumps(params, sort_keys=True),
-                parent_run_id, scenario_version,
+                parent_run_id, scenario_version, transport_ids,
             )
 
     def create_run(
@@ -243,6 +253,7 @@ class RunStore:
         params: dict[str, Any],
         parent_run_id: str | None = None,
         scenario_version: str | None = None,
+        transport_ids: dict[str, str] | None = None,
     ) -> str:
         """Create a new run or return an existing run for the same request_id.
 
@@ -256,6 +267,7 @@ class RunStore:
         self._validate_params(params)
 
         params_json = json.dumps(params, sort_keys=True)
+        scope = validate_transport_ids(targets, transport_ids)
 
         with self._lock:
             # BEGIN IMMEDIATE acquires a write lock up front, so two concurrent
@@ -264,7 +276,7 @@ class RunStore:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 existing_id = self._matching_request(
-                    request_id, scenario, targets, params_json, parent_run_id, scenario_version,
+                    request_id, scenario, targets, params_json, parent_run_id, scenario_version, scope,
                 )
                 if existing_id is not None:
                     self._conn.execute("COMMIT")
@@ -282,6 +294,11 @@ class RunStore:
                     self._conn.execute(
                         "INSERT INTO run_scenario_versions(run_id, version) VALUES(?,?)",
                         (run_id, scenario_version),
+                    )
+                if scope is not None:
+                    self._conn.execute(
+                        "INSERT INTO run_transport_scopes(run_id,transport_ids) VALUES(?,?)",
+                        (run_id, json.dumps(scope, sort_keys=True)),
                     )
                 for ord_, device_id in enumerate(targets):
                     self._conn.execute(
@@ -469,8 +486,9 @@ class RunStore:
             self._conn.execute("BEGIN")
             try:
                 cur = self._conn.execute(
-                    "SELECT r.*, v.version FROM runs r"
-                    " LEFT JOIN run_scenario_versions v USING (run_id) WHERE r.run_id=?",
+                    "SELECT r.*, v.version, s.transport_ids FROM runs r"
+                    " LEFT JOIN run_scenario_versions v USING (run_id)"
+                    " LEFT JOIN run_transport_scopes s USING (run_id) WHERE r.run_id=?",
                     (run_id,),
                 )
                 run_row = cur.fetchone()
@@ -516,6 +534,7 @@ class RunStore:
             "run_id": run_row["run_id"],
             "scenario": run_row["scenario"],
             **({"scenario_version": run_row["version"]} if run_row["version"] else {}),
+            **({"transport_ids": json.loads(run_row["transport_ids"])} if run_row["transport_ids"] else {}),
             "request_id": run_row["request_id"],
             "params": json.loads(run_row["params"]),
             "parent_run_id": run_row["parent_run_id"],

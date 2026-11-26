@@ -41,6 +41,7 @@ STEP_LABELS: dict[str, str] = {
 # Расшифровка стабильных кодов ошибок
 ERROR_DESCRIPTIONS: dict[str, str] = {
     "USB_DISCONNECTED": "Кабель USB отключён",
+    "USB_SESSION_CHANGED": "USB-подключение изменилось. Подтвердите цель заново.",
     "APP_NOT_INSTALLED": "Приложение не установлено в основном профиле",
     "ADB_UNAUTHORIZED": "Устройство не авторизовано в ADB",
     "TIMEOUT": "Таймаут выполнения команды",
@@ -112,6 +113,7 @@ class ScriptsView(ttk.Frame):
         on_start_phone_diagnostics: Callable[[list[str]], None] | None = None,
         on_start_scenario: Callable[..., None] | None = None,
         on_choose_targets: Callable[[], None] | None = None,
+        on_confirm_scope: Callable[[list[str]], str | None] | None = None,
         on_cancel: Callable[[], None] | None = None,
         on_retry: Callable[[str], None] | None = None,
         **kwargs: Any,
@@ -124,6 +126,7 @@ class ScriptsView(ttk.Frame):
         self._custom_params: dict[str, tk.Variable] = {}
         self._custom_controls: list[ttk.Widget] = []
         self.on_choose_targets = on_choose_targets
+        self.on_confirm_scope = on_confirm_scope
         self.on_cancel = on_cancel
         self.on_retry = on_retry
 
@@ -435,8 +438,7 @@ class ScriptsView(ttk.Frame):
 
     def _on_confirm_toggled(self) -> None:
         """Реагирует на изменение флага подтверждения оператором."""
-        self._lbl_confirm_warning.configure(text="")
-        self._update_start_button_state()
+        self.confirm_scope(self._scope_confirmed_var.get())
 
     def select_scenario(self, scenario: str) -> None:
         label = SCENARIO_LABELS[scenario]
@@ -1000,10 +1002,12 @@ class ScriptsView(ttk.Frame):
         """Проверяет, подтвердил ли оператор область запуска."""
         return bool(self._scope_confirmed_var.get())
 
-    def confirm_scope(self, confirmed: bool = True) -> None:
-        """Программно устанавливает подтверждение области запуска."""
-        self._scope_confirmed_var.set(bool(confirmed))
-        self._lbl_confirm_warning.configure(text="")
+    def confirm_scope(self, confirmed: bool = True, *, warning: str | None = None) -> None:
+        """Подтверждает область запуска и обновляет её привязку."""
+        if confirmed and self.on_confirm_scope is not None:
+            warning = self.on_confirm_scope([target.device_id for target in self._targets])
+        self._scope_confirmed_var.set(bool(confirmed) and warning is None)
+        self._lbl_confirm_warning.configure(text=warning or "")
         self._update_start_button_state()
 
     def start_run(self) -> bool:

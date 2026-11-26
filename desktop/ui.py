@@ -46,6 +46,7 @@ from desktop.run_history import RunHistoryError, get_run as read_saved_run, list
 from desktop.run_history_view import RunHistoryView
 from desktop.route_check import verify_android_route
 from desktop.scenario_registry import SCENARIOS
+from desktop.scenario_scope import validate_transport_ids
 from desktop.scenario_worker import cancel_run, read_run, start_run
 from desktop.script_catalog_view import ScriptCatalogView
 from desktop.scripts_view import ScriptsView
@@ -176,6 +177,7 @@ class DesktopApp:
         self._usb_setup_view: UsbSetupView | None = None
         self._usb_setup_window: tk.Toplevel | None = None
         self._scenario_launch_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ScenarioLaunch")
+        self._confirmed_script_transports: dict[str, str] | None = None
         self._readiness_start: Future[str] | None = None
         self._readiness_run: dict | None = None
         self._readiness_poll_timer: str | None = None
@@ -361,6 +363,7 @@ class DesktopApp:
             on_start_phone_diagnostics=self._start_phone_diagnostics,
             on_start_scenario=self._start_usb_scenario,
             on_choose_targets=self._choose_diagnostic_phones,
+            on_confirm_scope=self._confirm_script_scope,
             on_cancel=self._cancel_readiness,
             on_retry=self._retry_readiness,
         )
@@ -808,6 +811,10 @@ class DesktopApp:
         self._update_park_inventory()
         # Если открыта форма подтверждения до старта, отслеживаем потерю готовности целями
         if self._readiness_poll_timer is None and hasattr(self, "scripts_view"):
+            if self.scripts_view.is_scope_confirmed():
+                bindings = self._confirmed_script_transports or {}
+                if self._current_script_transports(list(bindings)) != bindings:
+                    self.scripts_view.confirm_scope(False, warning="USB-подключение изменилось. Подтвердите область заново.")
             for target in self.scripts_view.get_targets():
                 serial = target["device_id"]
                 status = self._phone_usb_state(serial)
@@ -1423,6 +1430,25 @@ class DesktopApp:
             ]
             self.scripts_view.set_targets(rows, excluded=excluded or [])
 
+    def _current_script_transports(self, serials: list[str]) -> dict[str, str] | None:
+        if not serials:
+            return None
+        connections = self._inspector_usb_connections(serials)
+        ready = {
+            serial: transport for serial, (status, transport) in connections.items()
+            if status == "ready" and transport is not None
+        }
+        try:
+            return validate_transport_ids(serials, ready)
+        except ValueError:
+            return None
+
+    def _confirm_script_scope(self, serials: list[str]) -> str | None:
+        self._confirmed_script_transports = self._current_script_transports(serials)
+        if self._confirmed_script_transports is None:
+            return "Проверьте USB и обновите список телефонов перед подтверждением."
+        return None
+
     def _start_readiness(
         self, serials: list[str], threshold: int, *, parent_run_id: str | None = None,
     ) -> None:
@@ -1437,16 +1463,24 @@ class DesktopApp:
         self._start_usb_scenario(serials, scenario=PHONE_DIAGNOSTICS)
 
     def _start_usb_scenario(
-        self, serials: list[str], *, scenario: str, parent_run_id: str | None = None, **params,
+        self, serials: list[str], *, scenario: str, parent_run_id: str | None = None,
+        transport_ids: dict[str, str] | None = None, **params,
     ) -> None:
         if self._readiness_poll_timer is not None:
+            return
+        bindings = transport_ids
+        if parent_run_id is None and self.scripts_view.is_scope_confirmed():
+            bindings = self._confirmed_script_transports
+        if bindings is None or bindings != self._current_script_transports(serials):
+            self.scripts_view.confirm_scope(False, warning="Подтвердите область запуска с текущими USB-подключениями.")
             return
         adb = self.controller.adb_info
         self._readiness_start = self._scenario_launch_worker.submit(
             start_run, self._readiness_journal_path(), serials,
             scenario=scenario, request_id=uuid4().hex, parent_run_id=parent_run_id,
-            adb_path=adb.path if adb.found else None, **params,
+            adb_path=adb.path if adb.found else None, transport_ids=bindings, **params,
         )
+        self._confirmed_script_transports = None
         self.scripts_view.confirm_scope(False)
         self.scripts_view.set_launch_pending(True)
         self._finish_readiness_start()
@@ -1517,8 +1551,10 @@ class DesktopApp:
                     if definition is None or run.get("scenario_version", definition.version) != definition.version:
                         self._show_readiness_error(ValueError("Версия сохранённого сценария недоступна."))
                         return
+                    original = run.get("transport_ids", {}).get(serial)
                     self._start_usb_scenario(
-                        [serial], scenario=definition.id, parent_run_id=run["run_id"], **run["params"],
+                        [serial], scenario=definition.id, parent_run_id=run["run_id"],
+                        transport_ids={serial: original} if original else None, **run["params"],
                     )
                 return
 

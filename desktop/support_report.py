@@ -24,7 +24,7 @@ _STEPS = {scenario.STEP_TRANSPORT, scenario.STEP_ANDROID_VERSION, scenario.STEP_
           scenario.STEP_CHECK_THRESHOLD, scenario.STEP_FRAME, phone_diagnostics.STEP_BOOT,
           phone_diagnostics.STEP_STORAGE, phone_diagnostics.STEP_MEMORY,
           phone_diagnostics.STEP_NETWORK, phone_diagnostics.STEP_HARDWARE}
-_CODES = {scenario.USB_DISCONNECTED, scenario.ADB_UNAUTHORIZED, scenario.TIMEOUT,
+_CODES = {scenario.USB_DISCONNECTED, scenario.USB_SESSION_CHANGED, scenario.ADB_UNAUTHORIZED, scenario.TIMEOUT,
           scenario.PROBE_FAILED, scenario.BATTERY_LOW, scenario.INVALID_FRAME, "RUN_INTERRUPTED",
           phone_diagnostics.BOOT_INCOMPLETE, phone_diagnostics.BATTERY_UNHEALTHY,
           phone_diagnostics.NO_DEFAULT_NETWORK}

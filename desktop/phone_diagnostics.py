@@ -9,7 +9,7 @@ from desktop.readiness_scenario import (
     ADB_UNAUTHORIZED, INVALID_FRAME, PROBE_FAILED, STATUS_CANCELLED, STATUS_FAILED,
     STATUS_SUCCEEDED, STEP_ANDROID_VERSION, STEP_BATTERY, STEP_FRAME, STEP_TRANSPORT,
     TIMEOUT, TIMEOUT_ANDROID_VERSION, TIMEOUT_BATTERY, TIMEOUT_FRAME, TIMEOUT_TRANSPORT,
-    USB_DISCONNECTED, ProbeError,
+    USB_DISCONNECTED, USB_SESSION_CHANGED, ProbeError,
 )
 from desktop.readiness_usb_probe import USBReadinessProbe
 
@@ -23,7 +23,7 @@ BOOT_INCOMPLETE = "BOOT_INCOMPLETE"
 BATTERY_UNHEALTHY = "BATTERY_UNHEALTHY"
 NO_DEFAULT_NETWORK = "NO_DEFAULT_NETWORK"
 
-_TRANSPORT_ERRORS = {USB_DISCONNECTED, ADB_UNAUTHORIZED}
+_TRANSPORT_ERRORS = {USB_DISCONNECTED, USB_SESSION_CHANGED, ADB_UNAUTHORIZED}
 _ERROR_CODES = _TRANSPORT_ERRORS | {
     TIMEOUT, PROBE_FAILED, INVALID_FRAME, BOOT_INCOMPLETE, BATTERY_UNHEALTHY, NO_DEFAULT_NETWORK,
 }
@@ -125,7 +125,7 @@ def run_phone_diagnostics(
     def result(status: str, step: str, code: str | None = None) -> dict:
         return {
             "device_id": device_id, "status": status, "step": step, "code": code,
-            "last_ok_step": last_ok_step, "safe_retry": True, "route": "usb",
+            "last_ok_step": last_ok_step, "safe_retry": code != USB_SESSION_CHANGED, "route": "usb",
             "steps": steps, "battery": battery,
         }
 
@@ -174,7 +174,7 @@ def run_phone_diagnostics(
             record_step({"id": step, "status": STATUS_SKIPPED})
         elif code is not None:
             record_step({"id": step, "status": STATUS_FAILED, "code": code, **fields})
-            if first_failure is None:
+            if first_failure is None or code == USB_SESSION_CHANGED:
                 first_failure = (step, code)
             if code in _TRANSPORT_ERRORS:
                 break

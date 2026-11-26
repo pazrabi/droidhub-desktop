@@ -76,26 +76,30 @@ def create_usb_runner(
 
 
 def run_usb_scenario(
-    path: str | Path, serials: list[str], *, scenario: str, request_id: str | None = None, **params,
+    path: str | Path, serials: list[str], *, scenario: str, request_id: str | None = None,
+    transport_ids: dict[str, str] | None = None, **params,
 ) -> dict:
     adb = find_adb()
     if not adb.found or not adb.path:
         raise RuntimeError(adb.error or "ADB не найден.")
     path = Path(path).expanduser().resolve()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    probe = USBReadinessProbe(adb.path)
+    probe = USBReadinessProbe(adb.path) if transport_ids is None else USBReadinessProbe(adb.path, transport_ids=transport_ids)
     with RunStore(str(path)) as store:
         runner = create_usb_runner(path, store, lambda: probe)
         try:
             try:
-                run_id = runner.start(serials, scenario=scenario, request_id=request_id or uuid4().hex, **params)
+                run_id = runner.start(
+                    serials, scenario=scenario, request_id=request_id or uuid4().hex,
+                    transport_ids=transport_ids, **params,
+                )
             except ReadinessBusyError:
                 if request_id is None:
                     raise
                 definition = SCENARIOS[scenario]
                 run_id = store.lookup_request(
                     scenario=scenario, scenario_version=definition.version, request_id=request_id,
-                    targets=serials, params=definition.normalize(params),
+                    targets=serials, params=definition.normalize(params), transport_ids=transport_ids,
                 )
                 if run_id is None:
                     raise

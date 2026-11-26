@@ -17,8 +17,9 @@ from desktop.adb_client import (
 from desktop.android_network_parse import parse_connectivity
 from desktop.readiness_scenario import (
     ADB_UNAUTHORIZED, INVALID_FRAME, MAX_FRAME_PIXELS,
-    PROBE_FAILED, TIMEOUT, USB_DISCONNECTED, ProbeError,
+    PROBE_FAILED, TIMEOUT, USB_DISCONNECTED, USB_SESSION_CHANGED, ProbeError,
 )
+from desktop.scenario_scope import is_transport_id
 from desktop.usb_screen import MAX_PNG_BYTES
 from desktop.windows_adb import read_local_transport_types
 
@@ -27,9 +28,12 @@ ANDROID_PACKAGE_ID = re.compile(r"(?=.{3,225}$)(?:[A-Za-z_][A-Za-z0-9_]*\.)+[A-Z
 
 
 class USBReadinessProbe:
-    def __init__(self, adb_path: str, runner=None) -> None:
+    def __init__(
+        self, adb_path: str, runner=None, *, transport_ids: dict[str, str] | None = None,
+    ) -> None:
         self._adb_path = adb_path
         self._run = runner if runner is not None else subprocess.run
+        self._transport_ids = None if transport_ids is None else dict(transport_ids)
 
     def _adb(self, args: list[str], deadline: float, *, binary: bool = False) -> str | bytes:
         remaining = deadline - monotonic()
@@ -59,7 +63,7 @@ class USBReadinessProbe:
             raise ProbeError(PROBE_FAILED)
         return result.stdout or (b"" if binary else "")
 
-    def _transport(self, device_id: str, deadline: float) -> DeviceInfo:
+    def _devices(self, deadline: float) -> list[DeviceInfo]:
         devices = parse_adb_devices_output(self._adb(["devices", "-l"], deadline))
         # Единый источник классификации USB/SOCKET для Windows: применяем то же
         # уточнение, что и AdbClient.list_devices(), до проверки usb_info.
@@ -75,6 +79,9 @@ class USBReadinessProbe:
             if monotonic() >= deadline:
                 raise ProbeError(TIMEOUT)
             apply_windows_usb_enrichment(devices, transport_types)
+        return devices
+
+    def _find_usb(self, device_id: str, devices: list[DeviceInfo]) -> DeviceInfo:
         matches = [device for device in devices if device.serial == device_id]
         if not matches:
             raise ProbeError(USB_DISCONNECTED)
@@ -87,9 +94,24 @@ class USBReadinessProbe:
             raise ProbeError(ADB_UNAUTHORIZED)
         if not device.is_ready:
             raise ProbeError(USB_DISCONNECTED)
-        if not re.fullmatch(r"[1-9][0-9]*", device.transport_id or ""):
+        if not is_transport_id(device.transport_id):
             raise ProbeError(PROBE_FAILED)
+        if self._transport_ids is not None and self._transport_ids.get(device_id) != device.transport_id:
+            raise ProbeError(USB_SESSION_CHANGED)
         return device
+
+    def _transport(self, device_id: str, deadline: float) -> DeviceInfo:
+        return self._find_usb(device_id, self._devices(deadline))
+
+    def capture_transport_ids(self, serials: list[str], *, timeout: float) -> dict[str, str]:
+        devices = self._devices(monotonic() + timeout)
+        bindings = {}
+        for serial in serials:
+            try:
+                bindings[serial] = str(self._find_usb(serial, devices).transport_id)
+            except ProbeError as exc:
+                raise ValueError(f"USB {serial}: {exc.code}") from None
+        return bindings
 
     def check_transport(self, device_id: str, *, timeout: float) -> DeviceInfo:
         return self._transport(device_id, monotonic() + timeout)

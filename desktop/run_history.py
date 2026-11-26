@@ -83,6 +83,12 @@ def get_run(path: str | Path, run_id: str) -> dict | None:
             ).fetchone()
             if version is not None:
                 report["scenario_version"] = version["version"]
+        if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='run_transport_scopes'"
+        ).fetchone():
+            scope = conn.execute("SELECT transport_ids FROM run_transport_scopes WHERE run_id=?", (run_id,)).fetchone()
+            if scope is not None:
+                report["transport_ids"] = json.loads(scope["transport_ids"])
         progress = {}
         if row["status"] == "running" and conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='run_events'"

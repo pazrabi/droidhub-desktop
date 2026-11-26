@@ -25,12 +25,14 @@ from time import monotonic, sleep
 
 root = Path(__file__).parent
 args = sys.argv[1:]
+session_file = root / "transport"
+session = session_file.read_text() if session_file.exists() else "7"
 if args == ["version"]:
     print("Android Debug Bridge version 1.0.41")
 elif args == ["devices", "-l"]:
     print("List of devices attached")
-    print("PHONE_A device usb:1-1 transport_id:7")
-elif args == ["-t", "7", "shell", "getprop", "ro.build.version.release"]:
+    print(f"PHONE_A device usb:1-1 transport_id:{session}")
+elif args == ["-t", session, "shell", "getprop", "ro.build.version.release"]:
     with (root / "getprop.log").open("a") as log:
         log.write("getprop\\n")
     (root / "worker.pid").write_text(str(os.getppid()))
@@ -38,7 +40,8 @@ elif args == ["-t", "7", "shell", "getprop", "ro.build.version.release"]:
     while not (root / "release").exists() and monotonic() < deadline:
         sleep(0.01)
     print("14")
-elif args == ["-t", "7", "shell", "dumpsys", "battery"]:
+elif args == ["-t", session, "shell", "dumpsys", "battery"]:
+    (root / "battery.log").touch()
     print("level: 75")
 else:
     sys.exit(1)
@@ -125,3 +128,41 @@ def test_status_recovers_a_dead_executor_without_replaying_the_run(launcher, tmp
     result = launcher("check", *_SCOPE, "--request-id", "new-after-crash")
     assert result["run_id"] != run_id
     assert result["status"] == "succeeded"
+
+
+def test_confirmed_plan_refuses_replacement_before_any_device_command(launcher, tmp_path):
+    plan = launcher("plan", "--device", "PHONE_A", "--snapshot-usb")
+    assert plan["transport_ids"] == {"PHONE_A": "7"}
+    (tmp_path / "transport").write_text("8")
+
+    bound = (*_SCOPE, "--transport", "PHONE_A=7", "--request-id", "confirmed-plan")
+    report = launcher("check", *bound)
+    assert report["transport_ids"] == plan["transport_ids"]
+    result = report["targets"][0]["result"]
+    assert result["step"] == "transport"
+    assert result["code"] == "USB_SESSION_CHANGED"
+    assert not result["safe_retry"]
+    assert not (tmp_path / "getprop.log").exists()
+
+    assert launcher("start", *bound)["run_id"] == report["run_id"]
+    assert "different snapshot" in launcher(
+        "start", *_SCOPE, "--transport", "PHONE_A=8", "--request-id", "confirmed-plan", expected=3,
+    )
+    launcher("start", *_SCOPE, "--transport", "WRONG_PHONE=8", expected=1)
+    assert not (tmp_path / "getprop.log").exists()
+    (tmp_path / "release").touch()
+    assert launcher("check", *_SCOPE, "--transport", "PHONE_A=8")["status"] == "succeeded"
+
+
+def test_confirmed_session_change_between_steps_stops_the_remaining_commands(launcher, tmp_path):
+    run_id = launcher("start", *_SCOPE, "--transport", "PHONE_A=7")["run_id"]
+    _wait_for_live_step(launcher, run_id, tmp_path)
+    (tmp_path / "transport").write_text("8")
+    (tmp_path / "release").touch()
+
+    result = _wait_for_terminal(launcher, run_id)["targets"][0]["result"]
+    assert result["step"] == "battery"
+    assert result["last_ok_step"] == "android_version"
+    assert result["code"] == "USB_SESSION_CHANGED"
+    assert not result["safe_retry"]
+    assert not (tmp_path / "battery.log").exists()

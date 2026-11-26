@@ -734,7 +734,7 @@ def test_scripts_from_park_records_partial_run_and_retries_only_failed_phone(tk_
     devices = [
         DeviceInfo(
             serial=serial, state="device", state_display="Готов", is_network=False,
-            connection_type="USB", is_ready=True, usb_info=f"1-{index}", model=serial,
+            connection_type="USB", is_ready=True, usb_info=f"1-{index}", model=serial, transport_id=str(index),
         )
         for index, serial in enumerate(("ALPHA", "BETA"), 1)
     ]
@@ -779,10 +779,18 @@ def test_scripts_from_park_records_partial_run_and_retries_only_failed_phone(tk_
         assert app.notebook.select() == str(app.tab_scripts)
         assert app.tab_scripts.select() == str(app.scripts_view)
         assert not app.scripts_view.start_run()
+        from dataclasses import replace
+
+        app.scripts_view.confirm_scope()
+        app._render_devices([replace(devices[0], transport_id="3"), devices[1]])
+        assert not app.scripts_view.is_scope_confirmed()
+        assert not app.scripts_view.start_run()
+        app._render_devices(devices)
         app.scripts_view.confirm_scope()
         assert app.scripts_view.start_run()
         first = await_run(app)
         assert first["status"] == "partial"
+        assert first["transport_ids"] == {"ALPHA": "1", "BETA": "2"}
         assert app.scripts_view.is_partial_summary_visible()
         assert [row["status"] for row in first["targets"]] == ["succeeded", "failed"]
         assert first["targets"][1]["result"]["code"] == "BATTERY_LOW"
@@ -812,7 +820,7 @@ def test_usb_diagnostics_from_group_preserves_frame_option_on_retry(tk_root, mon
     devices = [
         DeviceInfo(
             serial=serial, state="device", state_display="Готов", is_network=False,
-            connection_type="USB", is_ready=True, usb_info=f"usb:{index}", model=serial,
+            connection_type="USB", is_ready=True, usb_info=f"usb:{index}", model=serial, transport_id=str(index),
         )
         for index, serial in enumerate(("ALPHA", "BETA"), 1)
     ]

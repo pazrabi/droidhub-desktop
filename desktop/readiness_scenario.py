@@ -12,6 +12,7 @@ USB_SCENARIOS = (READINESS, USB_DIAGNOSTICS, PHONE_DIAGNOSTICS)
 
 # Stable error codes
 USB_DISCONNECTED: str = "USB_DISCONNECTED"
+USB_SESSION_CHANGED: str = "USB_SESSION_CHANGED"
 ADB_UNAUTHORIZED: str = "ADB_UNAUTHORIZED"
 TIMEOUT: str = "TIMEOUT"
 PROBE_FAILED: str = "PROBE_FAILED"
@@ -40,6 +41,7 @@ MAX_FRAME_PIXELS = 24_000_000
 # Set of valid probe error codes
 _VALID_PROBE_CODES = frozenset({
     USB_DISCONNECTED,
+    USB_SESSION_CHANGED,
     ADB_UNAUTHORIZED,
     TIMEOUT,
     PROBE_FAILED,
@@ -135,7 +137,7 @@ def _run_usb_checks(
             "step": step,
             "code": code,
             "last_ok_step": last_ok_step,
-            "safe_retry": True,
+            "safe_retry": code != USB_SESSION_CHANGED,
             "route": "usb",
             "steps": steps,
             "battery": battery_value,

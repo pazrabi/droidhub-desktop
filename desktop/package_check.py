@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Callable
 
-from desktop.readiness_scenario import PROBE_FAILED, ProbeError, STEP_TRANSPORT
+from desktop.readiness_scenario import PROBE_FAILED, ProbeError, STEP_TRANSPORT, USB_SESSION_CHANGED
 from desktop.readiness_usb_probe import USBReadinessProbe
 
 
@@ -27,7 +27,7 @@ def run_package_check(
         steps.append(entry)
         if on_step is not None:
             on_step(entry)
-        result.update(step=step, status=entry["status"], code=code)
+        result.update(step=step, status=entry["status"], code=code, safe_retry=code != USB_SESSION_CHANGED)
         if code is None:
             result["last_ok_step"] = step
         return value
