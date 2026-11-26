@@ -26,8 +26,9 @@ class TestScriptCatalogRegistry(unittest.TestCase):
     """Тесты реестра карточек сценариев, порядка и валидации ID."""
 
     def test_default_cards_order_and_ids(self) -> None:
-        card, = DEFAULT_CARDS
+        card, app_card = DEFAULT_CARDS
         self.assertEqual(card.id, PHONE_DIAGNOSTICS_ID)
+        self.assertEqual(app_card.id, "package_check")
         self.assertEqual(card.title, "Диагностика телефона")
         self.assertIn("Android", card.description)
         self.assertIn("USB", card.description)
@@ -43,10 +44,10 @@ class TestScriptCatalogRegistry(unittest.TestCase):
             )
         ]
         registry = ScriptCatalogRegistry(extra_cards=extra)
-        self.assertEqual(len(registry), 2)
+        self.assertEqual(len(registry), len(DEFAULT_CARDS) + 1)
         self.assertEqual(
             [c.id for c in registry.get_cards()],
-            [PHONE_DIAGNOSTICS_ID, "custom_backup"],
+            [*(card.id for card in DEFAULT_CARDS), "custom_backup"],
         )
         self.assertTrue(registry.has_id("custom_backup"))
         self.assertEqual(registry.get("custom_backup"), extra[0])
@@ -61,7 +62,7 @@ class TestScriptCatalogRegistry(unittest.TestCase):
             }
         ]
         registry = ScriptCatalogRegistry(extra_scripts=extra)
-        self.assertEqual(len(registry), 2)
+        self.assertEqual(len(registry), len(DEFAULT_CARDS) + 1)
         card = registry.get("cleaner")
         self.assertIsNotNone(card)
         assert card is not None
@@ -191,7 +192,7 @@ class TestScriptCatalogViewUI(unittest.TestCase):
         view.pack(fill=tk.BOTH, expand=True)
         self.root.update()
 
-        self.assertEqual(len(view.cards), 2)
+        self.assertEqual(len(view.cards), len(DEFAULT_CARDS) + 1)
         self.assertIsNotNone(view.get_button("custom_runner"))
 
     def test_ui_duplicate_id_raises_error(self) -> None:
@@ -216,7 +217,7 @@ class TestScriptCatalogViewUI(unittest.TestCase):
     ) -> None:
         """Клик по кнопке вызывает on_open ровно один раз без запуска системных команд."""
         view = ScriptCatalogView(
-            self.root, on_open=self._on_open_callback, cards=(EXAMPLE_CARD, *DEFAULT_CARDS),
+            self.root, on_open=self._on_open_callback, cards=(EXAMPLE_CARD, DEFAULT_CARDS[0]),
         )
         view.pack(fill=tk.BOTH, expand=True)
         self.root.update()
@@ -255,7 +256,7 @@ class TestScriptCatalogViewUI(unittest.TestCase):
     def test_single_event_on_key_press(self) -> None:
         """Активация по клавишам Return, KP_Enter, Space вызывает on_open ровно один раз."""
         view = ScriptCatalogView(
-            self.root, on_open=self._on_open_callback, cards=(EXAMPLE_CARD, *DEFAULT_CARDS),
+            self.root, on_open=self._on_open_callback, cards=(EXAMPLE_CARD, DEFAULT_CARDS[0]),
         )
         view.pack(fill=tk.BOTH, expand=True)
         self.root.update()
@@ -290,7 +291,7 @@ class TestScriptCatalogViewUI(unittest.TestCase):
     def test_keyboard_navigation_between_cards(self) -> None:
         """Стрелки вправо/вниз и влево/вверх перемещают фокус между карточками."""
         view = ScriptCatalogView(
-            self.root, on_open=self._on_open_callback, cards=(EXAMPLE_CARD, *DEFAULT_CARDS),
+            self.root, on_open=self._on_open_callback, cards=(EXAMPLE_CARD, DEFAULT_CARDS[0]),
         )
         view.pack(fill=tk.BOTH, expand=True)
         self.root.update()
@@ -328,7 +329,7 @@ class TestScriptCatalogViewUI(unittest.TestCase):
     def test_show_catalog_focus_restoration(self) -> None:
         """show_catalog() восстанавливает фокус на карточке, из которой была открыта панель."""
         view = ScriptCatalogView(
-            self.root, on_open=self._on_open_callback, cards=(EXAMPLE_CARD, *DEFAULT_CARDS),
+            self.root, on_open=self._on_open_callback, cards=(EXAMPLE_CARD, DEFAULT_CARDS[0]),
         )
         view.pack(fill=tk.BOTH, expand=True)
         self.root.update()
@@ -374,7 +375,7 @@ class TestScriptCatalogViewUI(unittest.TestCase):
         """Компонент компактно располагается на 940x540 без обрезания карточек."""
         self.root.geometry("940x540")
         view = ScriptCatalogView(
-            self.root, on_open=self._on_open_callback, cards=(EXAMPLE_CARD, *DEFAULT_CARDS),
+            self.root, on_open=self._on_open_callback, cards=(EXAMPLE_CARD, DEFAULT_CARDS[0]),
         )
         view.pack(fill=tk.BOTH, expand=True)
         self.root.update()

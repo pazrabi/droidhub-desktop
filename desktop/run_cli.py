@@ -48,7 +48,7 @@ def _parser() -> argparse.ArgumentParser:
             if type(field.default) is bool:
                 command.add_argument(flag, action="store_true", default=None)
             else:
-                command.add_argument(flag, type=int)
+                command.add_argument(flag, type=type(field.default))
     check.add_argument("--request-id", help="Reuse the same identifier when repeating a start request")
     check.add_argument(
         "--confirm", nargs="+", required=True, metavar="SERIAL",

@@ -13,6 +13,7 @@ import uuid
 from typing import Any
 
 from desktop.readiness_scenario import USB_SCENARIOS
+from desktop.scenario_registry import SCENARIOS
 
 SCHEMA_VERSION = 1
 _SQLITE_TIMEOUT = 5.0
@@ -20,7 +21,9 @@ _EVENT_ID = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _EVENT_CODE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 
 # Allowed keys for params
-_ALLOWED_PARAMS = frozenset({"min_battery", "parallel", "route", "check_frame"})
+_ALLOWED_PARAMS = frozenset({"parallel", "route"}).union(
+    *(definition.parameters for definition in SCENARIOS.values())
+)
 
 # Allowed keys for target result
 _ALLOWED_RESULT_FIELDS = frozenset({
@@ -390,14 +393,15 @@ class RunStore:
     def recover_interrupted_runs(self) -> None:
         """Завершить цели известных USB-сценариев под блокировкой писателя."""
         result = json.dumps({"status": "failed", "code": "RUN_INTERRUPTED", "safe_retry": True})
-        placeholders = ", ".join("?" for _ in USB_SCENARIOS)
+        scenario_ids = tuple(SCENARIOS)
+        placeholders = ", ".join("?" for _ in scenario_ids)
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 runs = self._conn.execute(
                     f"SELECT run_id FROM runs WHERE scenario IN ({placeholders}) "
                     "AND status IN ('queued', 'running')",
-                    USB_SCENARIOS,
+                    scenario_ids,
                 ).fetchall()
                 for run in runs:
                     run_id = run["run_id"]

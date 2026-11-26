@@ -345,6 +345,20 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
         self.app.show_script_catalog()
         self.assertEqual(self.app.tab_scripts.select(), str(self.app.script_catalog_view))
 
+    def test_registered_app_check_uses_the_existing_form_and_confirmation(self) -> None:
+        self.app._open_script_by_id("package_check")
+        view = self.app.scripts_view
+        view.set_targets([{"device_id": "USB_ONE", "name": "Телефон"}])
+        selected, = view._custom_params.values()
+        self.assertEqual(selected.get(), "com.android.settings")
+        view.confirm_scope(True)
+        selected.set("com.example.app")
+        self.assertFalse(view.is_scope_confirmed())
+        view.confirm_scope(True)
+        with patch.object(view, "on_start_scenario") as start:
+            self.assertTrue(view.start_run())
+            start.assert_called_once_with(["USB_ONE"], scenario="package_check", package="com.example.app")
+
     def test_diagnostics_select_all_keeps_exact_usb_targets(self) -> None:
         first = make_device("USB_ONE")
         second = make_device("USB_TWO", usb_info="usb:1-2")

@@ -49,6 +49,7 @@ from desktop.run_history import RunHistoryError, get_run as read_saved_run, list
 from desktop.run_history_view import RunHistoryView
 from desktop.route_check import verify_android_route
 from desktop.run_store import RunStore
+from desktop.scenario_registry import SCENARIOS
 from desktop.script_catalog_view import ScriptCatalogView
 from desktop.scripts_view import ScriptsView
 from desktop.scrcpy_launch_queue import ScrcpyLaunchQueue
@@ -361,6 +362,7 @@ class DesktopApp:
             on_start=self._start_readiness,
             on_start_diagnostics=self._start_usb_diagnostics,
             on_start_phone_diagnostics=self._start_phone_diagnostics,
+            on_start_scenario=self._start_usb_scenario,
             on_choose_targets=self._choose_diagnostic_phones,
             on_cancel=self._cancel_readiness,
             on_retry=self._retry_readiness,
@@ -1159,16 +1161,17 @@ class DesktopApp:
 
     def _open_script_by_id(self, script_id: str) -> None:
         """Переход на нужный сценарий по его идентификатору из каталога."""
-        if script_id in (PHONE_DIAGNOSTICS, "diagnostics", "readiness"):
-            if str(self.scripts_view) in self.tab_scripts.tabs():
-                if self._readiness_poll_timer is None:
-                    self.scripts_view.select_scenario(PHONE_DIAGNOSTICS)
-                self._show_script_workspace(self.scripts_view, "Диагностика телефона")
-            else:
-                serials, excluded = self.park_view.get_launch_targets_and_excluded()
-                self._open_scripts(serials, excluded, scenario=PHONE_DIAGNOSTICS)
-        else:
+        scenario = PHONE_DIAGNOSTICS if script_id in {"diagnostics", READINESS} else script_id
+        if scenario not in SCENARIOS:
             logger.warning("Неизвестный сценарий: %s", script_id)
+            return
+        if str(self.scripts_view) in self.tab_scripts.tabs():
+            if self._readiness_poll_timer is None:
+                self.scripts_view.select_scenario(scenario)
+            self._show_script_workspace(self.scripts_view, SCENARIOS[scenario].title)
+        else:
+            serials, excluded = self.park_view.get_launch_targets_and_excluded()
+            self._open_scripts(serials, excluded, scenario=scenario)
 
     def show_script_catalog(self) -> None:
         """Показывает каталог скриптов во вкладке «Скрипты»."""
@@ -1319,11 +1322,13 @@ class DesktopApp:
         self._sync_script_targets(serials, excluded=excluded)
         if self._readiness_poll_timer is None:
             self.scripts_view.select_scenario(scenario)
-        self._show_script_workspace(self.scripts_view, "Диагностика телефона")
+        self._show_script_workspace(self.scripts_view, SCENARIOS[scenario].title)
 
     def _show_script_workspace(self, workspace: ttk.Frame, title: str) -> None:
         if str(workspace) not in self.tab_scripts.tabs():
             self.tab_scripts.add(workspace, text=title)
+        else:
+            self.tab_scripts.tab(workspace, text=title)
         self.tab_scripts.select(workspace)
         self.notebook.select(self.tab_scripts)
         workspace.focus_set()
@@ -1515,16 +1520,13 @@ class DesktopApp:
         for target in run["targets"]:
             if target["device_id"] == serial and target["status"] in {"failed", "cancelled"}:
                 if (target.get("result") or {}).get("safe_retry") is True:
-                    scenario = run.get("scenario")
-                    if scenario == USB_DIAGNOSTICS:
-                        self._start_usb_scenario(
-                            [serial], scenario=scenario, check_frame=run["params"]["check_frame"],
-                            parent_run_id=run["run_id"],
-                        )
-                    elif scenario == READINESS:
-                        self._start_readiness([serial], run["params"]["min_battery"], parent_run_id=run["run_id"])
-                    elif scenario == PHONE_DIAGNOSTICS:
-                        self._start_usb_scenario([serial], scenario=scenario, parent_run_id=run["run_id"])
+                    definition = SCENARIOS.get(run.get("scenario"))
+                    if definition is None or run.get("scenario_version", definition.version) != definition.version:
+                        self._show_readiness_error(ValueError("Версия сохранённого сценария недоступна."))
+                        return
+                    self._start_usb_scenario(
+                        [serial], scenario=definition.id, parent_run_id=run["run_id"], **run["params"],
+                    )
                 return
 
     def _open_inspector_devices(

@@ -23,6 +23,9 @@ from desktop.usb_screen import MAX_PNG_BYTES
 from desktop.windows_adb import read_local_transport_types
 
 
+ANDROID_PACKAGE_ID = re.compile(r"(?=.{3,225}$)(?:[A-Za-z_][A-Za-z0-9_]*\.)+[A-Za-z_][A-Za-z0-9_]*")
+
+
 class USBReadinessProbe:
     def __init__(self, adb_path: str, runner=None) -> None:
         self._adb_path = adb_path
@@ -135,6 +138,21 @@ class USBReadinessProbe:
         if not match or int(match[1]) > 100:
             raise ProbeError(PROBE_FAILED)
         return int(match[1])
+
+    def package_installed(
+        self, device_id: str, *, package: str, timeout: float, expected_transport_id: str,
+    ) -> bool:
+        if not ANDROID_PACKAGE_ID.fullmatch(package):
+            raise ProbeError(PROBE_FAILED)
+        output = self._read(
+            device_id, monotonic() + timeout, ["shell", "pm", "list", "packages", "--user", "0", package],
+            expected_transport_id=expected_transport_id,
+        )
+        if not isinstance(output, str) or any(
+            line and not line.startswith("package:") for line in output.splitlines()
+        ):
+            raise ProbeError(PROBE_FAILED)
+        return f"package:{package}" in output.splitlines()
 
     def frame_size(
         self, device_id: str, *, timeout: float, expected_transport_id: str | None = None,

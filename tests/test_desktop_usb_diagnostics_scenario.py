@@ -161,6 +161,26 @@ def test_usb_diagnostics_rejects_transport_changed_mid_run():
     assert not any(cmd[1:3] == ["-t", "12"] for cmd in fake.calls)
 
 
+def test_registered_package_check_requires_exact_package_name(adb, monkeypatch, tmp_path, capsys):
+    def shell(command, **options):
+        if command[3:6] == ["shell", "pm", "list"]:
+            adb.calls.append(command)
+            return subprocess.CompletedProcess(command, 0, "package:com.example.app.extra\n", "")
+        return adb(command, **options)
+
+    monkeypatch.setattr("desktop.readiness_runtime.USBReadinessProbe", partial(USBReadinessProbe, runner=shell))
+    db = ["--database", str(tmp_path / "runs.sqlite3")]
+    scope = ["--device", "PHONE_A", "--confirm", "PHONE_A"]
+    options = ["--scenario", "package_check", "--package", "com.example.app"]
+    report = cli_json(capsys, *db, "check", *scope, *options)
+    assert report["params"] == {"package": "com.example.app"}
+    assert report["targets"][0]["result"]["code"] == "APP_NOT_INSTALLED"
+    assert adb.calls[-1] == ["fake-adb", "-t", "7", "shell", "pm", "list", "packages", "--user", "0", "com.example.app"]
+    before = list(adb.calls)
+    assert main([*db, "check", *scope, "--scenario", "package_check", "--package", "not a package"]) == 1
+    assert adb.calls == before
+
+
 def test_cli_default_readiness_still_applies_battery_threshold(adb, tmp_path, capsys):
     db = ["--database", str(tmp_path / "runs.sqlite3")]
     target = ["--device", "PHONE_A", "--confirm", "PHONE_A"]
