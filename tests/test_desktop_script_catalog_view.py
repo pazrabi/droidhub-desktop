@@ -10,7 +10,6 @@ import unittest
 from unittest.mock import patch
 
 from desktop.script_catalog_view import (
-    AUTOPILOT_ID,
     DEFAULT_CARDS,
     PHONE_DIAGNOSTICS_ID,
     ScriptCard,
@@ -20,30 +19,19 @@ from desktop.script_catalog_view import (
 )
 
 
+EXAMPLE_CARD = ScriptCard(id="device_check", title="Тестовый сценарий", description="Проверка устройства")
+
+
 class TestScriptCatalogRegistry(unittest.TestCase):
     """Тесты реестра карточек сценариев, порядка и валидации ID."""
 
     def test_default_cards_order_and_ids(self) -> None:
-        """По умолчанию ровно две карточки: Накрутка (autopilot) и Диагностика (phone_diagnostics)."""
-        self.assertEqual(len(DEFAULT_CARDS), 2)
-
-        card1, card2 = DEFAULT_CARDS
-        self.assertEqual(card1.id, AUTOPILOT_ID)
-        self.assertEqual(card1.id, "autopilot")
-        self.assertEqual(card1.title, "Накрутка")
-        self.assertIn("Автопилот", card1.description)
-
-        self.assertEqual(card2.id, PHONE_DIAGNOSTICS_ID)
-        self.assertEqual(card2.id, "phone_diagnostics")
-        self.assertEqual(card2.title, "Диагностика телефона")
-        self.assertIn("Android", card2.description)
-        self.assertIn("USB", card2.description)
-
-        registry = ScriptCatalogRegistry()
-        self.assertEqual(len(registry), 2)
-        cards = registry.get_cards()
-        self.assertEqual([c.id for c in cards], ["autopilot", "phone_diagnostics"])
-        self.assertEqual([c.title for c in cards], ["Накрутка", "Диагностика телефона"])
+        card, = DEFAULT_CARDS
+        self.assertEqual(card.id, PHONE_DIAGNOSTICS_ID)
+        self.assertEqual(card.title, "Диагностика телефона")
+        self.assertIn("Android", card.description)
+        self.assertIn("USB", card.description)
+        self.assertEqual(ScriptCatalogRegistry().get_cards(), DEFAULT_CARDS)
 
     def test_registry_extension_via_extra_cards(self) -> None:
         """Реестр расширяется через keyword-only параметр extra_cards."""
@@ -55,10 +43,10 @@ class TestScriptCatalogRegistry(unittest.TestCase):
             )
         ]
         registry = ScriptCatalogRegistry(extra_cards=extra)
-        self.assertEqual(len(registry), 3)
+        self.assertEqual(len(registry), 2)
         self.assertEqual(
             [c.id for c in registry.get_cards()],
-            ["autopilot", "phone_diagnostics", "custom_backup"],
+            [PHONE_DIAGNOSTICS_ID, "custom_backup"],
         )
         self.assertTrue(registry.has_id("custom_backup"))
         self.assertEqual(registry.get("custom_backup"), extra[0])
@@ -73,7 +61,7 @@ class TestScriptCatalogRegistry(unittest.TestCase):
             }
         ]
         registry = ScriptCatalogRegistry(extra_scripts=extra)
-        self.assertEqual(len(registry), 3)
+        self.assertEqual(len(registry), 2)
         card = registry.get("cleaner")
         self.assertIsNotNone(card)
         assert card is not None
@@ -96,9 +84,9 @@ class TestScriptCatalogRegistry(unittest.TestCase):
         # Дубликат встроенного ID
         with self.assertRaises(ValueError) as ctx:
             registry.register(
-                ScriptCard(id="autopilot", title="Дубликат", description="Тест")
+                ScriptCard(id=PHONE_DIAGNOSTICS_ID, title="Дубликат", description="Тест")
             )
-        self.assertIn("autopilot", str(ctx.exception))
+        self.assertIn(PHONE_DIAGNOSTICS_ID, str(ctx.exception))
 
         # Дубликат при инициализации через extra_cards
         with self.assertRaises(ValueError):
@@ -144,10 +132,8 @@ class TestScriptCatalogRegistry(unittest.TestCase):
     def test_registry_iteration_and_indexing(self) -> None:
         """Проверка интерфейса последовательности в реестре."""
         registry = ScriptCatalogRegistry()
-        self.assertEqual(registry[0].id, "autopilot")
-        self.assertEqual(registry[1].id, "phone_diagnostics")
-        all_ids = [c.id for c in registry]
-        self.assertEqual(all_ids, ["autopilot", "phone_diagnostics"])
+        self.assertEqual(registry[0].id, PHONE_DIAGNOSTICS_ID)
+        self.assertEqual(list(registry), list(DEFAULT_CARDS))
 
 
 class TestScriptCatalogViewUI(unittest.TestCase):
@@ -180,24 +166,13 @@ class TestScriptCatalogViewUI(unittest.TestCase):
             ScriptCatalogView(self.root, on_open="not_a_callable")  # type: ignore
 
     def test_ui_default_cards_and_order(self) -> None:
-        """Виджет каталога по умолчанию отображает карточки autopilot и phone_diagnostics."""
         view = ScriptCatalogView(self.root, on_open=self._on_open_callback)
         view.pack(fill=tk.BOTH, expand=True)
         self.root.update()
 
-        cards = view.cards
-        self.assertEqual(len(cards), 2)
-        self.assertEqual([c.id for c in cards], [AUTOPILOT_ID, PHONE_DIAGNOSTICS_ID])
-
-        btn_auto = view.get_button(AUTOPILOT_ID)
-        btn_diag = view.get_button(PHONE_DIAGNOSTICS_ID)
-        self.assertIsNotNone(btn_auto)
-        self.assertIsNotNone(btn_diag)
-
-        frame_auto = view.get_card_frame(AUTOPILOT_ID)
-        frame_diag = view.get_card_frame(PHONE_DIAGNOSTICS_ID)
-        self.assertIsNotNone(frame_auto)
-        self.assertIsNotNone(frame_diag)
+        self.assertEqual(view.cards, DEFAULT_CARDS)
+        self.assertIsNotNone(view.get_button(PHONE_DIAGNOSTICS_ID))
+        self.assertIsNotNone(view.get_card_frame(PHONE_DIAGNOSTICS_ID))
 
     def test_ui_extension_via_extra_cards(self) -> None:
         """Виджет поддерживает добавление карточек через extra_cards и extra_scripts."""
@@ -216,7 +191,7 @@ class TestScriptCatalogViewUI(unittest.TestCase):
         view.pack(fill=tk.BOTH, expand=True)
         self.root.update()
 
-        self.assertEqual(len(view.cards), 3)
+        self.assertEqual(len(view.cards), 2)
         self.assertIsNotNone(view.get_button("custom_runner"))
 
     def test_ui_duplicate_id_raises_error(self) -> None:
@@ -226,7 +201,7 @@ class TestScriptCatalogViewUI(unittest.TestCase):
                 self.root,
                 on_open=self._on_open_callback,
                 extra_cards=[
-                    ScriptCard(id=AUTOPILOT_ID, title="Дубликат", description="Тест")
+                    ScriptCard(id=PHONE_DIAGNOSTICS_ID, title="Дубликат", description="Тест")
                 ],
             )
 
@@ -240,20 +215,22 @@ class TestScriptCatalogViewUI(unittest.TestCase):
         mock_run: Any,
     ) -> None:
         """Клик по кнопке вызывает on_open ровно один раз без запуска системных команд."""
-        view = ScriptCatalogView(self.root, on_open=self._on_open_callback)
+        view = ScriptCatalogView(
+            self.root, on_open=self._on_open_callback, cards=(EXAMPLE_CARD, *DEFAULT_CARDS),
+        )
         view.pack(fill=tk.BOTH, expand=True)
         self.root.update()
 
-        btn_auto = view.get_button(AUTOPILOT_ID)
-        assert btn_auto is not None
-        btn_auto.invoke()
-        self.assertEqual(self.opened_ids, [AUTOPILOT_ID])
-        self.assertEqual(view.last_opened_id, AUTOPILOT_ID)
+        btn_example = view.get_button(EXAMPLE_CARD.id)
+        assert btn_example is not None
+        btn_example.invoke()
+        self.assertEqual(self.opened_ids, [EXAMPLE_CARD.id])
+        self.assertEqual(view.last_opened_id, EXAMPLE_CARD.id)
 
         btn_diag = view.get_button(PHONE_DIAGNOSTICS_ID)
         assert btn_diag is not None
         btn_diag.invoke()
-        self.assertEqual(self.opened_ids, [AUTOPILOT_ID, PHONE_DIAGNOSTICS_ID])
+        self.assertEqual(self.opened_ids, [EXAMPLE_CARD.id, PHONE_DIAGNOSTICS_ID])
         self.assertEqual(view.last_opened_id, PHONE_DIAGNOSTICS_ID)
 
         # Проверка, что компонент не запускает системных процессов
@@ -277,18 +254,20 @@ class TestScriptCatalogViewUI(unittest.TestCase):
 
     def test_single_event_on_key_press(self) -> None:
         """Активация по клавишам Return, KP_Enter, Space вызывает on_open ровно один раз."""
-        view = ScriptCatalogView(self.root, on_open=self._on_open_callback)
+        view = ScriptCatalogView(
+            self.root, on_open=self._on_open_callback, cards=(EXAMPLE_CARD, *DEFAULT_CARDS),
+        )
         view.pack(fill=tk.BOTH, expand=True)
         self.root.update()
 
-        btn_auto = view.get_button(AUTOPILOT_ID)
-        assert btn_auto is not None
-        btn_auto.focus_force()
+        btn_example = view.get_button(EXAMPLE_CARD.id)
+        assert btn_example is not None
+        btn_example.focus_force()
         self.root.update()
 
-        btn_auto.event_generate("<Return>")
+        btn_example.event_generate("<Return>")
         self.root.update()
-        self.assertEqual(self.opened_ids, [AUTOPILOT_ID])
+        self.assertEqual(self.opened_ids, [EXAMPLE_CARD.id])
 
         btn_diag = view.get_button(PHONE_DIAGNOSTICS_ID)
         assert btn_diag is not None
@@ -297,7 +276,7 @@ class TestScriptCatalogViewUI(unittest.TestCase):
 
         btn_diag.event_generate("<KP_Enter>")
         self.root.update()
-        self.assertEqual(self.opened_ids, [AUTOPILOT_ID, PHONE_DIAGNOSTICS_ID])
+        self.assertEqual(self.opened_ids, [EXAMPLE_CARD.id, PHONE_DIAGNOSTICS_ID])
 
         # Space key
         btn_diag.event_generate("<KeyPress-space>")
@@ -305,26 +284,28 @@ class TestScriptCatalogViewUI(unittest.TestCase):
         self.root.update()
         self.assertEqual(
             self.opened_ids,
-            [AUTOPILOT_ID, PHONE_DIAGNOSTICS_ID, PHONE_DIAGNOSTICS_ID],
+            [EXAMPLE_CARD.id, PHONE_DIAGNOSTICS_ID, PHONE_DIAGNOSTICS_ID],
         )
 
     def test_keyboard_navigation_between_cards(self) -> None:
         """Стрелки вправо/вниз и влево/вверх перемещают фокус между карточками."""
-        view = ScriptCatalogView(self.root, on_open=self._on_open_callback)
+        view = ScriptCatalogView(
+            self.root, on_open=self._on_open_callback, cards=(EXAMPLE_CARD, *DEFAULT_CARDS),
+        )
         view.pack(fill=tk.BOTH, expand=True)
         self.root.update()
 
-        btn_auto = view.get_button(AUTOPILOT_ID)
+        btn_example = view.get_button(EXAMPLE_CARD.id)
         btn_diag = view.get_button(PHONE_DIAGNOSTICS_ID)
-        assert btn_auto is not None
+        assert btn_example is not None
         assert btn_diag is not None
 
         # Начальный фокус на первой карточке
-        btn_auto.focus_force()
+        btn_example.focus_force()
         self.root.update()
 
         # Стрелка вправо -> фокус на второй карточке
-        btn_auto.event_generate("<Right>")
+        btn_example.event_generate("<Right>")
         self.root.update()
         self.assertEqual(view.focused_card_id, PHONE_DIAGNOSTICS_ID)
         self.assertEqual(self.root.focus_get(), btn_diag)
@@ -332,35 +313,37 @@ class TestScriptCatalogViewUI(unittest.TestCase):
         # Стрелка влево -> возврат к первой карточке
         btn_diag.event_generate("<Left>")
         self.root.update()
-        self.assertEqual(view.focused_card_id, AUTOPILOT_ID)
-        self.assertEqual(self.root.focus_get(), btn_auto)
+        self.assertEqual(view.focused_card_id, EXAMPLE_CARD.id)
+        self.assertEqual(self.root.focus_get(), btn_example)
 
         # Home / End
-        btn_auto.event_generate("<End>")
+        btn_example.event_generate("<End>")
         self.root.update()
         self.assertEqual(view.focused_card_id, PHONE_DIAGNOSTICS_ID)
 
         btn_diag.event_generate("<Home>")
         self.root.update()
-        self.assertEqual(view.focused_card_id, AUTOPILOT_ID)
+        self.assertEqual(view.focused_card_id, EXAMPLE_CARD.id)
 
     def test_show_catalog_focus_restoration(self) -> None:
         """show_catalog() восстанавливает фокус на карточке, из которой была открыта панель."""
-        view = ScriptCatalogView(self.root, on_open=self._on_open_callback)
+        view = ScriptCatalogView(
+            self.root, on_open=self._on_open_callback, cards=(EXAMPLE_CARD, *DEFAULT_CARDS),
+        )
         view.pack(fill=tk.BOTH, expand=True)
         self.root.update()
 
-        btn_auto = view.get_button(AUTOPILOT_ID)
+        btn_example = view.get_button(EXAMPLE_CARD.id)
         btn_diag = view.get_button(PHONE_DIAGNOSTICS_ID)
-        assert btn_auto is not None
+        assert btn_example is not None
         assert btn_diag is not None
 
         # Начальный возврат к каталогу фокусирует первую карточку
         focused = view.show_catalog()
         self.root.update()
-        self.assertEqual(focused, AUTOPILOT_ID)
-        self.assertEqual(view.focused_card_id, AUTOPILOT_ID)
-        self.assertEqual(self.root.focus_get(), btn_auto)
+        self.assertEqual(focused, EXAMPLE_CARD.id)
+        self.assertEqual(view.focused_card_id, EXAMPLE_CARD.id)
+        self.assertEqual(self.root.focus_get(), btn_example)
 
         # Пользователь открывает вторую карточку
         btn_diag.invoke()
@@ -381,34 +364,36 @@ class TestScriptCatalogViewUI(unittest.TestCase):
         self.assertEqual(self.root.focus_get(), btn_diag)
 
         # Явный вызов show_catalog с другим ID
-        explicit = view.show_catalog(AUTOPILOT_ID)
+        explicit = view.show_catalog(EXAMPLE_CARD.id)
         self.root.update()
-        self.assertEqual(explicit, AUTOPILOT_ID)
-        self.assertEqual(view.focused_card_id, AUTOPILOT_ID)
-        self.assertEqual(self.root.focus_get(), btn_auto)
+        self.assertEqual(explicit, EXAMPLE_CARD.id)
+        self.assertEqual(view.focused_card_id, EXAMPLE_CARD.id)
+        self.assertEqual(self.root.focus_get(), btn_example)
 
     def test_compact_layout_on_940x540_no_clipping(self) -> None:
         """Компонент компактно располагается на 940x540 без обрезания карточек."""
         self.root.geometry("940x540")
-        view = ScriptCatalogView(self.root, on_open=self._on_open_callback)
+        view = ScriptCatalogView(
+            self.root, on_open=self._on_open_callback, cards=(EXAMPLE_CARD, *DEFAULT_CARDS),
+        )
         view.pack(fill=tk.BOTH, expand=True)
         self.root.update()
 
-        f_auto = view.get_card_frame(AUTOPILOT_ID)
+        f_example = view.get_card_frame(EXAMPLE_CARD.id)
         f_diag = view.get_card_frame(PHONE_DIAGNOSTICS_ID)
-        assert f_auto is not None
+        assert f_example is not None
         assert f_diag is not None
 
         # Размеры карточек не нулевые и вписываются в окно
-        self.assertGreater(f_auto.winfo_width(), 200)
-        self.assertGreater(f_auto.winfo_height(), 80)
+        self.assertGreater(f_example.winfo_width(), 200)
+        self.assertGreater(f_example.winfo_height(), 80)
         self.assertGreater(f_diag.winfo_width(), 200)
         self.assertGreater(f_diag.winfo_height(), 80)
 
         # Координаты нижних границ карточек строго внутри высоты 540
-        auto_bottom = f_auto.winfo_y() + f_auto.winfo_height()
+        example_bottom = f_example.winfo_y() + f_example.winfo_height()
         diag_bottom = f_diag.winfo_y() + f_diag.winfo_height()
-        self.assertLess(auto_bottom, 540)
+        self.assertLess(example_bottom, 540)
         self.assertLess(diag_bottom, 540)
 
 

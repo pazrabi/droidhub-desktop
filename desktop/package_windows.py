@@ -24,7 +24,7 @@ def main(argv: list[str] | None = None) -> int:
     if sys.maxsize <= 2**32:
         parser.error("Use 64-bit Python to build DroidHub.exe.")
 
-    for module in ("PyInstaller", "PIL", "av", "certifi", "yaml", "_tkinter"):
+    for module in ("PyInstaller", "PIL", "av", "certifi", "_tkinter"):
         if importlib.util.find_spec(module) is None:
             parser.error(f"Missing build dependency: {module}")
 

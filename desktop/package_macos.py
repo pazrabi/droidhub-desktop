@@ -30,7 +30,7 @@ def main(argv: list[str] | None = None) -> int:
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         parser.error("Use a native arm64 Python on macOS to build DroidHub.app.")
 
-    for module in ("PyInstaller", "PIL", "av", "certifi", "yaml", "_tkinter"):
+    for module in ("PyInstaller", "PIL", "av", "certifi", "_tkinter"):
         if importlib.util.find_spec(module) is None:
             parser.error(f"Missing build dependency: {module}")
 

@@ -14,7 +14,6 @@ from typing import Any, Callable, Iterator, Sequence
 
 from desktop import theme
 
-AUTOPILOT_ID = "autopilot"
 PHONE_DIAGNOSTICS_ID = "phone_diagnostics"
 
 
@@ -36,11 +35,6 @@ class ScriptCard:
 
 
 DEFAULT_CARDS: tuple[ScriptCard, ...] = (
-    ScriptCard(
-        id=AUTOPILOT_ID,
-        title="Накрутка",
-        description="Открыть настройки Автопилота и выбрать телефоны.",
-    ),
     ScriptCard(
         id=PHONE_DIAGNOSTICS_ID,
         title="Диагностика телефона",

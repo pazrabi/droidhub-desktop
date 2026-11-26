@@ -10,7 +10,7 @@
 5. Сохранение сессии: переключение между вкладками сохраняет слоты, активный телефон, режим и выборку в Парке.
 6. Освобождение ресурсов: кнопка «Закрыть экраны» и закрытие приложения останавливают потоки и процессы.
 7. Обрыв USB: при обрыве 1 USB соседний слот продолжает работать, а карточка в Парке показывает «Нет связи».
-8. Каталог скриптов: карточки «Накрутка» (Автопилот) и «Диагностика телефона», маршрут «К скриптам».
+8. Каталог скриптов: карточка «Диагностика телефона», маршрут «К скриптам».
 9. Инвентарь и Hub: бейджи USB/Hub, устаревание данных и отсутствие интерфейса настройки.
 10. Компактное окно 940×540 и широкое 1200×700.
 """
@@ -324,7 +324,7 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
             start.assert_not_called()
 
     def test_script_catalog_view_routes_and_back_buttons(self) -> None:
-        """Каталог скриптов: карточки «Накрутка» и «Диагностика телефона», маршрут «К скриптам»."""
+        """Каталог скриптов: карточка «Диагностика телефона», маршрут «К скриптам»."""
         self.app.notebook.select(self.app.tab_scripts)
         self.app.show_script_catalog()
         self.assertEqual(self.app.tab_scripts.select(), str(self.app.script_catalog_view))
@@ -333,23 +333,17 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
         self.assertEqual(self.app.tab_scripts.tabs(), permanent_tabs)
         self.assertEqual(self.app.script_catalog_view._canvas.cget("background"), theme.BACKGROUND)
 
-        # Переход в «Накрутка» (Автопилот)
-        self.app._open_script_by_id("autopilot")
-        self.assertEqual(self.app.tab_scripts.select(), str(self.app.autopilot_panel))
-
-        self.assertEqual(self.app.tab_scripts.tabs(), (*permanent_tabs, str(self.app.autopilot_panel)))
-
-        # Возврат в каталог через show_script_catalog («← К скриптам»)
-        self.app.show_script_catalog()
-        self.assertEqual(self.app.tab_scripts.select(), str(self.app.script_catalog_view))
+        self.assertIsNone(self.app.script_catalog_view.get_button("autopilot"))
 
         # Переход в «Диагностика телефона»
         self.app._open_script_by_id("phone_diagnostics")
         self.assertEqual(self.app.tab_scripts.select(), str(self.app.scripts_view))
-        expected_tabs = (*permanent_tabs, str(self.app.autopilot_panel), str(self.app.scripts_view))
+        expected_tabs = (*permanent_tabs, str(self.app.scripts_view))
         self.assertEqual(self.app.tab_scripts.tabs(), expected_tabs)
         self.app._open_script_by_id("phone_diagnostics")
         self.assertEqual(self.app.tab_scripts.tabs(), expected_tabs)
+        self.app.show_script_catalog()
+        self.assertEqual(self.app.tab_scripts.select(), str(self.app.script_catalog_view))
 
     def test_diagnostics_select_all_keeps_exact_usb_targets(self) -> None:
         first = make_device("USB_ONE")

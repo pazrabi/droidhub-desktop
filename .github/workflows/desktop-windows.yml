@@ -2,11 +2,10 @@ name: DroidHub Desktop Windows
 
 on:
   push:
-    branches: [codex/desktop-windows, codex/desktop-operator-v1]
+    branches: [main]
   pull_request:
     paths:
       - 'desktop/**'
-      - 'hub/**'
       - 'tests/test_desktop_adb.py'
       - 'tests/test_desktop_windows_adb.py'
       - 'tests/test_desktop_readiness_usb_probe.py'

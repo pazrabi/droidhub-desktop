@@ -22,7 +22,6 @@ from uuid import uuid4
 from desktop import theme
 from desktop.adb_client import AdbClient, DeviceInfo, is_network_serial
 from desktop.android_network import inspect_android_network
-from desktop.autopilot_panel import AutopilotPanel
 from desktop.controller import AppController
 from desktop.device_aliases import DeviceAliasError, DeviceAliasStore
 from desktop.device_groups import DeviceGroupError, DeviceGroupStore
@@ -373,12 +372,6 @@ class DesktopApp:
             on_refresh=self._refresh_run_history,
             on_load_more=self._load_more_run_history,
             on_export=self._export_saved_run,
-        )
-        self.autopilot_panel = AutopilotPanel(
-            self.tab_scripts,
-            adb_client=getattr(self.controller, "adb_client", None),
-            get_devices_fn=self.controller.devices if hasattr(self.controller, "devices") else None,
-            on_back=self.show_script_catalog,
         )
         self.tab_scripts.add(self.history_view, text="История запусков")
         self.tab_scripts.bind("<<NotebookTabChanged>>", self._on_script_tab_changed)
@@ -825,8 +818,6 @@ class DesktopApp:
                     self.scripts_view.handle_target_lost_readiness(serial, reason)
         self._update_link_panel()
         self._sync_preview_devices()
-        if hasattr(self, "autopilot_panel"):
-            self.autopilot_panel.refresh_devices()
 
         # Сохраняем текущее выделение
         selected_item = self.tree.selection()
@@ -1169,9 +1160,7 @@ class DesktopApp:
 
     def _open_script_by_id(self, script_id: str) -> None:
         """Переход на нужный сценарий по его идентификатору из каталога."""
-        if script_id == "autopilot":
-            self._show_script_workspace(self.autopilot_panel, "Накрутка")
-        elif script_id in (PHONE_DIAGNOSTICS, "diagnostics", "readiness"):
+        if script_id in (PHONE_DIAGNOSTICS, "diagnostics", "readiness"):
             if str(self.scripts_view) in self.tab_scripts.tabs():
                 if self._readiness_poll_timer is None:
                     self.scripts_view.select_scenario(PHONE_DIAGNOSTICS)
@@ -1344,8 +1333,6 @@ class DesktopApp:
         selected = self.tab_scripts.select()
         if selected == str(self.history_view):
             self._refresh_run_history()
-        elif selected == str(self.autopilot_panel):
-            self.autopilot_panel.refresh_devices()
 
     def _choose_diagnostic_phones(self) -> None:
         dialog = tk.Toplevel(self.root)
