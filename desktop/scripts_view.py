@@ -16,6 +16,7 @@ from tkinter import ttk
 from typing import Any, Callable, Mapping, Sequence
 
 from desktop import theme
+from desktop.package_check import APP_NOT_INSTALLED, STEP_INSTALLED_APP
 from desktop.readiness_scenario import PHONE_DIAGNOSTICS, READINESS, USB_DIAGNOSTICS
 
 from desktop.scenario_registry import SCENARIOS, Scenario
@@ -26,7 +27,7 @@ _STEP_PROGRESS = {"succeeded": "готово", "failed": "сбой", "skipped": 
 # Человекочитаемые названия шагов сценария готовности
 STEP_LABELS: dict[str, str] = {
     "transport": "Транспорт USB",
-    "installed_app": "Наличие приложения",
+    STEP_INSTALLED_APP: "Наличие приложения",
     "android_version": "Версия Android",
     "battery": "Батарея",
     "check_threshold": "Проверка порога заряда",
@@ -42,7 +43,7 @@ STEP_LABELS: dict[str, str] = {
 ERROR_DESCRIPTIONS: dict[str, str] = {
     "USB_DISCONNECTED": "Кабель USB отключён",
     "USB_SESSION_CHANGED": "USB-подключение изменилось. Подтвердите цель заново.",
-    "APP_NOT_INSTALLED": "Приложение не установлено в основном профиле",
+    APP_NOT_INSTALLED: "Приложение не установлено в основном профиле",
     "ADB_UNAUTHORIZED": "Устройство не авторизовано в ADB",
     "TIMEOUT": "Таймаут выполнения команды",
     "PROBE_FAILED": "Ошибка зонда проверки",

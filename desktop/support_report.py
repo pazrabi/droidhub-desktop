@@ -11,6 +11,7 @@ import zipfile
 from collections.abc import Mapping
 
 from desktop import phone_diagnostics, readiness_scenario as scenario
+from desktop.package_check import APP_NOT_INSTALLED, STEP_INSTALLED_APP
 from desktop.usb_setup_status import USB_SETUP_STATUSES
 
 SCHEMA_VERSION = 1
@@ -23,11 +24,11 @@ _RUN_STATUSES = _TARGET_STATUSES | {"partial"}
 _STEPS = {scenario.STEP_TRANSPORT, scenario.STEP_ANDROID_VERSION, scenario.STEP_BATTERY,
           scenario.STEP_CHECK_THRESHOLD, scenario.STEP_FRAME, phone_diagnostics.STEP_BOOT,
           phone_diagnostics.STEP_STORAGE, phone_diagnostics.STEP_MEMORY,
-          phone_diagnostics.STEP_NETWORK, phone_diagnostics.STEP_HARDWARE}
+          phone_diagnostics.STEP_NETWORK, phone_diagnostics.STEP_HARDWARE, STEP_INSTALLED_APP}
 _CODES = {scenario.USB_DISCONNECTED, scenario.USB_SESSION_CHANGED, scenario.ADB_UNAUTHORIZED, scenario.TIMEOUT,
           scenario.PROBE_FAILED, scenario.BATTERY_LOW, scenario.INVALID_FRAME, "RUN_INTERRUPTED",
           phone_diagnostics.BOOT_INCOMPLETE, phone_diagnostics.BATTERY_UNHEALTHY,
-          phone_diagnostics.NO_DEFAULT_NETWORK}
+          phone_diagnostics.NO_DEFAULT_NETWORK, APP_NOT_INSTALLED}
 _VERSION = re.compile(r"[0-9]{1,3}(?:\.[0-9]{1,3}){1,2}")
 
 

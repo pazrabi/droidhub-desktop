@@ -7,6 +7,9 @@ from typing import Callable
 from desktop.readiness_scenario import PROBE_FAILED, ProbeError, STEP_TRANSPORT, USB_SESSION_CHANGED
 from desktop.readiness_usb_probe import USBReadinessProbe
 
+STEP_INSTALLED_APP = "installed_app"
+APP_NOT_INSTALLED = "APP_NOT_INSTALLED"
+
 
 def run_package_check(
     probe: USBReadinessProbe, device_id: str, *, package: str,
@@ -18,7 +21,7 @@ def run_package_check(
     def evaluate(step: str, check: Callable[[], object]) -> object:
         try:
             value = check()
-            code = "APP_NOT_INSTALLED" if value is False else None
+            code = APP_NOT_INSTALLED if value is False else None
         except ProbeError as exc:
             value, code = None, exc.code
         entry = {"id": step, "status": "failed" if code else "succeeded"}
@@ -44,8 +47,8 @@ def run_package_check(
     if transport is None:
         return result
     if cancelled():
-        return {**result, "status": "cancelled", "step": "installed_app"}
-    evaluate("installed_app", lambda: probe.package_installed(
+        return {**result, "status": "cancelled", "step": STEP_INSTALLED_APP}
+    evaluate(STEP_INSTALLED_APP, lambda: probe.package_installed(
         device_id, package=package, timeout=5, expected_transport_id=transport,
     ))
     return result

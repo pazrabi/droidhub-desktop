@@ -250,6 +250,7 @@ class TestSecretExclusion:
             "run_id": "RUN-XYZ-SECRET",
             "environment": {"HOME": "/root", "PATH": "/usr/bin"},
             "metadata": {"user": "alice"},
+            "transport_ids": {"PRIVATE_SERIAL": "71"},
         }
         report = build_support_report(setup=VALID_SETUP, versions=VALID_VERSIONS, run=run)
         raw = json.dumps(report)
@@ -257,6 +258,8 @@ class TestSecretExclusion:
         assert "run_id" not in raw
         assert "environment" not in raw
         assert "alice" not in raw
+        assert "transport_ids" not in raw
+        assert "PRIVATE_SERIAL" not in raw
 
     def test_target_extra_keys_excluded(self):
         run = {
@@ -431,6 +434,8 @@ class TestRunValidation:
     def test_allowed_error_codes_pass(self):
         for code in (
             "USB_DISCONNECTED",
+            "USB_SESSION_CHANGED",
+            "APP_NOT_INSTALLED",
             "ADB_UNAUTHORIZED",
             "TIMEOUT",
             "PROBE_FAILED",
@@ -449,7 +454,7 @@ class TestRunValidation:
                             "result": {
                                 "battery": 50,
                                 "code": code,
-                                "step": "android_version",
+                                "step": "installed_app" if code == "APP_NOT_INSTALLED" else "transport",
                                 "last_ok_step": "transport",
                                 "safe_retry": False,
                             },
