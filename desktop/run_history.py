@@ -75,6 +75,14 @@ def get_run(path: str | Path, run_id: str) -> dict | None:
         report = dict(row)
         report["schema_version"] = SCHEMA_VERSION
         report["params"] = json.loads(row["params"]) if row["params"] is not None else None
+        if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='run_scenario_versions'"
+        ).fetchone():
+            version = conn.execute(
+                "SELECT version FROM run_scenario_versions WHERE run_id=?", (run_id,),
+            ).fetchone()
+            if version is not None:
+                report["scenario_version"] = version["version"]
         targets = []
         for target in conn.execute(
             "SELECT device_id, status, result FROM run_targets WHERE run_id = ? ORDER BY ord",

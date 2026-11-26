@@ -46,6 +46,11 @@ CREATE TABLE IF NOT EXISTS runs (
     created_at    INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS run_scenario_versions (
+    run_id   TEXT PRIMARY KEY REFERENCES runs(run_id) ON DELETE CASCADE,
+    version  TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS run_targets (
     run_id    TEXT NOT NULL REFERENCES runs(run_id),
     device_id TEXT NOT NULL,
@@ -167,6 +172,47 @@ class RunStore:
     # Public API
     # ------------------------------------------------------------------
 
+    def _matching_request(
+        self, request_id: str, scenario: str, targets: list[str], params_json: str,
+        parent_run_id: str | None, scenario_version: str | None,
+    ) -> str | None:
+        existing = self._conn.execute(
+            """SELECT r.run_id, r.scenario, r.params, r.parent_run_id, v.version
+               FROM runs r LEFT JOIN run_scenario_versions v USING (run_id)
+               WHERE r.request_id = ?""",
+            (request_id,),
+        ).fetchone()
+        if existing is None:
+            return None
+        recorded_version = existing["version"]
+        version_matches = (
+            recorded_version == scenario_version
+            or (recorded_version is None and scenario_version == "1.0.0" and scenario in USB_SCENARIOS)
+        )
+        if (
+            existing["scenario"] != scenario or existing["params"] != params_json
+            or existing["parent_run_id"] != parent_run_id or not version_matches
+        ):
+            raise ValueError(f"request_id {request_id!r} already exists with a different snapshot")
+        run_id = existing["run_id"]
+        existing_targets = self._conn.execute(
+            "SELECT device_id FROM run_targets WHERE run_id=? ORDER BY ord", (run_id,),
+        ).fetchall()
+        if [row["device_id"] for row in existing_targets] != targets:
+            raise ValueError(f"request_id {request_id!r} already exists with different targets")
+        return run_id
+
+    def lookup_request(
+        self, *, scenario: str, request_id: str, targets: list[str], params: dict[str, Any],
+        parent_run_id: str | None = None, scenario_version: str | None = None,
+    ) -> str | None:
+        """Return the persisted ID of an identical request without claiming the writer."""
+        with self._lock:
+            return self._matching_request(
+                request_id, scenario, targets, json.dumps(params, sort_keys=True),
+                parent_run_id, scenario_version,
+            )
+
     def create_run(
         self,
         *,
@@ -175,6 +221,7 @@ class RunStore:
         targets: list[str],
         params: dict[str, Any],
         parent_run_id: str | None = None,
+        scenario_version: str | None = None,
     ) -> str:
         """Create a new run or return an existing run for the same request_id.
 
@@ -195,33 +242,12 @@ class RunStore:
             # see row=None and INSERT; the other will find the existing row.
             self._conn.execute("BEGIN IMMEDIATE")
             try:
-                cur = self._conn.execute(
-                    "SELECT run_id, scenario, params, parent_run_id FROM runs WHERE request_id=?",
-                    (request_id,),
+                existing_id = self._matching_request(
+                    request_id, scenario, targets, params_json, parent_run_id, scenario_version,
                 )
-                existing = cur.fetchone()
-                if existing is not None:
-                    # Validate snapshot matches
-                    if (
-                        existing["scenario"] != scenario
-                        or existing["params"] != params_json
-                        or existing["parent_run_id"] != parent_run_id
-                    ):
-                        raise ValueError(
-                            f"request_id {request_id!r} already exists with a different snapshot"
-                        )
-                    # Also check targets match
-                    tcur = self._conn.execute(
-                        "SELECT device_id FROM run_targets WHERE run_id=? ORDER BY ord",
-                        (existing["run_id"],),
-                    )
-                    existing_targets = [r["device_id"] for r in tcur.fetchall()]
-                    if existing_targets != targets:
-                        raise ValueError(
-                            f"request_id {request_id!r} already exists with different targets"
-                        )
+                if existing_id is not None:
                     self._conn.execute("COMMIT")
-                    return existing["run_id"]
+                    return existing_id
 
                 # New run
                 run_id = str(uuid.uuid4())
@@ -231,6 +257,11 @@ class RunStore:
                     (run_id, scenario, request_id, params_json, parent_run_id, "queued",
                      int(time.time() * 1000)),
                 )
+                if scenario_version is not None:
+                    self._conn.execute(
+                        "INSERT INTO run_scenario_versions(run_id, version) VALUES(?,?)",
+                        (run_id, scenario_version),
+                    )
                 for ord_, device_id in enumerate(targets):
                     self._conn.execute(
                         "INSERT INTO run_targets(run_id,device_id,ord,status) VALUES(?,?,?,?)",
@@ -353,8 +384,8 @@ class RunStore:
             self._conn.execute("BEGIN")
             try:
                 cur = self._conn.execute(
-                    "SELECT run_id, scenario, request_id, params, parent_run_id, status, created_at"
-                    " FROM runs WHERE run_id=?",
+                    "SELECT r.*, v.version FROM runs r"
+                    " LEFT JOIN run_scenario_versions v USING (run_id) WHERE r.run_id=?",
                     (run_id,),
                 )
                 run_row = cur.fetchone()
@@ -387,6 +418,7 @@ class RunStore:
             "schema_version": SCHEMA_VERSION,
             "run_id": run_row["run_id"],
             "scenario": run_row["scenario"],
+            **({"scenario_version": run_row["version"]} if run_row["version"] else {}),
             "request_id": run_row["request_id"],
             "params": json.loads(run_row["params"]),
             "parent_run_id": run_row["parent_run_id"],

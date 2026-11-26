@@ -21,11 +21,17 @@ _HEX48_RE = re.compile(r"^[0-9a-f]{48}$")
 def _make_cert(tmp_path):
     pem = tmp_path / "probe.pem"
     key = tmp_path / "probe.key"
+    config = tmp_path / "openssl.cnf"
+    config.write_text(
+        "[req]\ndistinguished_name=subject\nx509_extensions=names\n"
+        "[subject]\n[names]\nsubjectAltName=DNS:localhost,IP:127.0.0.1\n"
+    )
     try:
         subprocess.run(
             [
                 "openssl", "req", "-new", "-x509", "-nodes", "-newkey", "rsa:2048",
                 "-keyout", str(key), "-out", str(pem), "-days", "1", "-subj", "/CN=localhost",
+                "-config", str(config),
             ],
             check=True, capture_output=True, timeout=10,
         )
@@ -197,12 +203,12 @@ def test_desktop_cli_prints_capability_ticket_and_exits_after_ttl(tmp_path):
             sys.executable,
             "scripts/desktop_route_probe.py",
             "--desktop",
-            "--origin", f"https://localhost:{port}",
+            "--origin", f"https://127.0.0.1:{port}",
             "--listen", "127.0.0.1",
             "--port", str(port),
             "--certificate", str(pem),
             "--key", str(key),
-            "--ttl", "1",
+            "--ttl", "4",
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -210,25 +216,25 @@ def test_desktop_cli_prints_capability_ticket_and_exits_after_ttl(tmp_path):
     )
     try:
         ticket = proc.stdout.readline().strip()
-        match = re.fullmatch(rf"https://localhost:{port}/probe/([0-9a-f]{{48}})#([0-9a-f]{{48}})", ticket)
+        match = re.fullmatch(rf"https://127\.0\.0\.1:{port}/probe/([0-9a-f]{{48}})#([0-9a-f]{{48}})", ticket)
         assert match is not None
         nonce, status_key = match.groups()
         assert nonce != status_key
 
-        with opener.open(Request(f"https://localhost:{port}/result/{status_key}", method="POST"), timeout=2) as resp:
+        with opener.open(Request(f"https://127.0.0.1:{port}/result/{status_key}", method="POST"), timeout=2) as resp:
             assert resp.status == 200
             assert json.loads(resp.read()) == {"probe": nonce, "state": "pending"}
 
-        with opener.open(f"https://localhost:{port}/probe/{nonce}", timeout=2) as resp:
+        with opener.open(f"https://127.0.0.1:{port}/probe/{nonce}", timeout=2) as resp:
             assert resp.status == 200
 
-        with opener.open(f"https://localhost:{port}/result/{status_key}", timeout=2) as resp:
+        with opener.open(f"https://127.0.0.1:{port}/result/{status_key}", timeout=2) as resp:
             assert resp.status == 200
             data = json.loads(resp.read())
             assert data["probe"] == nonce
             assert data["state"] == "observed"
 
-        stdout_rest, stderr_out = proc.communicate(timeout=6)
+        stdout_rest, stderr_out = proc.communicate(timeout=12)
         assert proc.returncode == 0
         assert stdout_rest == ""
         assert stderr_out == ""

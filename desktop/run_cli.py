@@ -6,7 +6,8 @@ import argparse
 import json
 import sys
 
-from desktop.readiness_scenario import PHONE_DIAGNOSTICS, READINESS, USB_DIAGNOSTICS, USB_SCENARIOS
+from desktop.readiness_scenario import PHONE_DIAGNOSTICS, READINESS, USB_DIAGNOSTICS
+from desktop.scenario_registry import SCENARIOS
 
 
 class _Parser(argparse.ArgumentParser):
@@ -25,6 +26,7 @@ def _parser() -> argparse.ArgumentParser:
         epilog="Exit status: 0 report returned, 1 bad arguments, 2 run not found, 3 workflow error, 130 interrupted.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("scenarios", parents=[common], help="List scenarios and supported parameters")
     history = commands.add_parser("history", parents=[common], help="List recent runs")
     history.add_argument("--limit", type=int, default=50, help="Number of runs (1–100)")
     status = commands.add_parser("status", parents=[common], help="Show a saved report")
@@ -35,9 +37,15 @@ def _parser() -> argparse.ArgumentParser:
     )
     for command in (plan, check):
         command.add_argument("--device", action="append", required=True, metavar="SERIAL", help="Target serial, repeatable")
-        command.add_argument("--scenario", choices=USB_SCENARIOS, default=READINESS)
-        command.add_argument("--min-battery", type=int, help="Readiness only. Minimum battery percentage (default: 20)")
-        command.add_argument("--check-frame", action="store_true", help="USB diagnostics only. Decode one PNG frame")
+        command.add_argument("--scenario", choices=SCENARIOS, default=READINESS)
+        parameters = {name: field for definition in SCENARIOS.values() for name, field in definition.parameters.items()}
+        for name, field in parameters.items():
+            flag = "--" + name.replace("_", "-")
+            if type(field.default) is bool:
+                command.add_argument(flag, action="store_true", default=None)
+            else:
+                command.add_argument(flag, type=int)
+    check.add_argument("--request-id", help="Reuse the same identifier when repeating a start request")
     check.add_argument(
         "--confirm", nargs="+", required=True, metavar="SERIAL",
         help="Repeat the exact target serials to confirm the check",
@@ -68,6 +76,14 @@ def main(
     get_run_fn=None, run_check_fn=None, run_diagnostics_fn=None, run_full_diagnostics_fn=None,
 ) -> int:
     args = _parser().parse_args(argv)
+    if args.command == "scenarios":
+        definitions = [definition.describe() for definition in SCENARIOS.values()]
+        if getattr(args, "json", False):
+            print(json.dumps({"schema_version": 1, "scenarios": definitions}, ensure_ascii=False))
+        else:
+            for definition in SCENARIOS.values():
+                print(f"{definition.id}@{definition.version}  {definition.title}")
+        return 0
     if args.command == "history" and not 1 <= args.limit <= 100:
         return _error("--limit must be between 1 and 100", 1)
     if args.command in {"plan", "check"}:
@@ -75,27 +91,24 @@ def main(
             return _error("invalid device serial", 1)
         if len(args.device) != len(set(args.device)):
             return _error("duplicate device serials are not allowed", 1)
-        if args.scenario == READINESS:
-            if args.check_frame:
-                return _error("--check-frame requires --scenario usb_diagnostics", 1)
-            min_battery = 20 if args.min_battery is None else args.min_battery
-            if not 0 <= min_battery <= 100:
-                return _error("--min-battery must be between 0 and 100", 1)
-            params = {"min_battery": min_battery}
-        elif args.scenario == USB_DIAGNOSTICS:
-            if args.min_battery is not None:
-                return _error("--min-battery applies to readiness only", 1)
-            params = {"check_frame": args.check_frame}
-        else:
-            if args.min_battery is not None or args.check_frame:
-                return _error("phone_diagnostics runs a fixed set of checks", 1)
-            params = {}
+        definition = SCENARIOS[args.scenario]
+        names = {name for scenario in SCENARIOS.values() for name in scenario.parameters}
+        supplied = {name: getattr(args, name) for name in names if getattr(args, name) is not None}
+        try:
+            params = definition.normalize(supplied)
+        except ValueError as exc:
+            return _error(str(exc), 1)
+        if args.command == "check" and args.request_id is not None and (
+            not args.request_id.strip() or len(args.request_id) > 128
+        ):
+            return _error("--request-id must contain between 1 and 128 characters", 1)
         if args.command == "check" and sorted(args.confirm) != sorted(args.device):
             return _error("--confirm must contain exactly the target serials", 1)
         if args.command == "plan":
             if getattr(args, "json", False):
                 print(json.dumps({
-                    "schema_version": 1, "scenario": args.scenario, "params": params, "targets": args.device,
+                    "schema_version": 1, "scenario": args.scenario, "scenario_version": definition.version,
+                    "params": params, "targets": args.device,
                 }, ensure_ascii=False))
             else:
                 print(f"{args.scenario}  {', '.join(args.device)}  {json.dumps(params)}")
@@ -121,21 +134,19 @@ def main(
             payload = get_run_fn(path, args.run_id)
             if payload is None:
                 return _error(f"run not found: {args.run_id}", 2)
-        elif args.scenario == READINESS:
-            if run_check_fn is None:
-                from desktop.readiness_runtime import run_check as run_check_fn
-            print(f"Running readiness check on {len(args.device)} device(s)", file=sys.stderr)
-            payload = run_check_fn(path, args.device, **params)
-        elif args.scenario == USB_DIAGNOSTICS:
-            if run_diagnostics_fn is None:
-                from desktop.readiness_runtime import run_diagnostics as run_diagnostics_fn
-            print(f"Running USB diagnostics on {len(args.device)} device(s)", file=sys.stderr)
-            payload = run_diagnostics_fn(path, args.device, **params)
-        elif args.scenario == PHONE_DIAGNOSTICS:
-            if run_full_diagnostics_fn is None:
-                from desktop.readiness_runtime import run_full_diagnostics as run_full_diagnostics_fn
-            print(f"Running full diagnostics on {len(args.device)} device(s)", file=sys.stderr)
-            payload = run_full_diagnostics_fn(path, args.device)
+        else:
+            overrides = {READINESS: run_check_fn, USB_DIAGNOSTICS: run_diagnostics_fn,
+                         PHONE_DIAGNOSTICS: run_full_diagnostics_fn}
+            custom_run = overrides.get(args.scenario)
+            print(f"Running {args.scenario} on {len(args.device)} device(s)", file=sys.stderr)
+            if custom_run is not None:
+                payload = custom_run(path, args.device, **params)
+            else:
+                from desktop.readiness_runtime import run_usb_scenario
+
+                payload = run_usb_scenario(
+                    path, args.device, scenario=args.scenario, request_id=args.request_id, **params,
+                )
     except KeyboardInterrupt:
         return _error("interrupted", 130)
     except Exception as exc:

@@ -93,13 +93,16 @@ def test_cli_diagnostics_two_targets_and_reopened_report(adb, tmp_path, capsys):
     options = ["--scenario", USB_DIAGNOSTICS, "--check-frame", *targets]
     plan = cli_json(capsys, "--database", str(path), "plan", *options)
     assert plan == {
-        "schema_version": 1, "scenario": USB_DIAGNOSTICS,
+        "schema_version": 1, "scenario": USB_DIAGNOSTICS, "scenario_version": "1.0.0",
         "params": {"check_frame": True}, "targets": ["PHONE_A", "PHONE_B"],
     }
     assert not path.exists() and not adb.calls
     adb.frames["9"] = None
 
-    report = cli_json(capsys, "--database", str(path), "check", *options, "--confirm", "PHONE_B", "PHONE_A")
+    check = ["--database", str(path), "check", *options, "--request-id", "test-request",
+             "--confirm", "PHONE_B", "PHONE_A"]
+    report = cli_json(capsys, *check)
+    assert report["scenario_version"] == plan["scenario_version"]
     assert report["scenario"] == USB_DIAGNOSTICS
     assert report["params"] == plan["params"]
     assert report["status"] == "partial"
@@ -110,6 +113,9 @@ def test_cli_diagnostics_two_targets_and_reopened_report(adb, tmp_path, capsys):
     assert (b["device_id"], b["status"], b["result"]["last_ok_step"]) == ("PHONE_B", "failed", "battery")
     assert (b["result"]["step"], b["result"]["code"]) == ("frame", "USB_DISCONNECTED")
     assert sorted(cmd[2] for cmd in adb.calls if "screencap" in cmd) == ["7", "9"]
+    calls_before_retry = list(adb.calls)
+    assert cli_json(capsys, *check) == report
+    assert adb.calls == calls_before_retry
 
     assert cli_json(capsys, "--database", str(path), "status", report["run_id"]) == report
     history = cli_json(capsys, "--database", str(path), "history")

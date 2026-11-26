@@ -18,8 +18,9 @@ from typing import Any, Callable, Mapping, Sequence
 from desktop import theme
 from desktop.readiness_scenario import PHONE_DIAGNOSTICS, READINESS, USB_DIAGNOSTICS
 
-SCENARIO_LABELS = {PHONE_DIAGNOSTICS: "Диагностика телефона", READINESS: "Проверка готовности",
-                   USB_DIAGNOSTICS: "Диагностика USB"}
+from desktop.scenario_registry import SCENARIOS
+
+SCENARIO_LABELS = {scenario.id: scenario.title for scenario in SCENARIOS.values()}
 
 # Человекочитаемые названия шагов сценария готовности
 STEP_LABELS: dict[str, str] = {

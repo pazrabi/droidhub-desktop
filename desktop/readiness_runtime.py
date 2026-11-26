@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import errno
+from collections.abc import Callable
 from functools import partial
 import os
 from pathlib import Path
@@ -11,10 +12,10 @@ from uuid import uuid4
 
 from desktop.binaries import find_adb
 from desktop.readiness_runner import ReadinessRunner
-from desktop.phone_diagnostics import run_phone_diagnostics
-from desktop.readiness_scenario import PHONE_DIAGNOSTICS, READINESS, USB_DIAGNOSTICS, run_readiness, run_usb_diagnostics
+from desktop.readiness_scenario import PHONE_DIAGNOSTICS, READINESS, USB_DIAGNOSTICS
 from desktop.readiness_usb_probe import USBReadinessProbe
 from desktop.run_store import RunStore
+from desktop.scenario_registry import SCENARIOS
 
 
 class ReadinessBusyError(RuntimeError):
@@ -47,18 +48,33 @@ def claim_journal_writer(path: str | Path, *, store: RunStore | None = None):
 
 
 def run_check(path: str | Path, serials: list[str], *, min_battery: int) -> dict:
-    return _run_scenario(path, serials, scenario=READINESS, min_battery=min_battery)
+    return run_usb_scenario(path, serials, scenario=READINESS, min_battery=min_battery)
 
 
 def run_diagnostics(path: str | Path, serials: list[str], *, check_frame: bool = False) -> dict:
-    return _run_scenario(path, serials, scenario=USB_DIAGNOSTICS, check_frame=check_frame)
+    return run_usb_scenario(path, serials, scenario=USB_DIAGNOSTICS, check_frame=check_frame)
 
 
 def run_full_diagnostics(path: str | Path, serials: list[str]) -> dict:
-    return _run_scenario(path, serials, scenario=PHONE_DIAGNOSTICS)
+    return run_usb_scenario(path, serials, scenario=PHONE_DIAGNOSTICS)
 
 
-def _run_scenario(path: str | Path, serials: list[str], *, scenario: str, **params) -> dict:
+def create_usb_runner(
+    path: str | Path, store: RunStore, probe_factory: Callable[[], USBReadinessProbe],
+) -> ReadinessRunner:
+    def check(handler: Callable[..., dict], serial: str, **params) -> dict:
+        return handler(probe_factory(), serial, **params)
+
+    return ReadinessRunner(
+        store,
+        acquire_writer=partial(claim_journal_writer, path, store=store),
+        handlers={scenario.id: partial(check, scenario.handler) for scenario in SCENARIOS.values()},
+    )
+
+
+def run_usb_scenario(
+    path: str | Path, serials: list[str], *, scenario: str, request_id: str | None = None, **params,
+) -> dict:
     adb = find_adb()
     if not adb.found or not adb.path:
         raise RuntimeError(adb.error or "ADB не найден.")
@@ -66,13 +82,20 @@ def _run_scenario(path: str | Path, serials: list[str], *, scenario: str, **para
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     probe = USBReadinessProbe(adb.path)
     with RunStore(str(path)) as store:
-        runner = ReadinessRunner(
-            store, partial(run_readiness, probe), acquire_writer=partial(claim_journal_writer, path, store=store),
-            check_usb_diagnostics=partial(run_usb_diagnostics, probe),
-            check_phone_diagnostics=partial(run_phone_diagnostics, probe),
-        )
+        runner = create_usb_runner(path, store, lambda: probe)
         try:
-            run_id = runner.start(serials, scenario=scenario, request_id=uuid4().hex, **params)
+            try:
+                run_id = runner.start(serials, scenario=scenario, request_id=request_id or uuid4().hex, **params)
+            except ReadinessBusyError:
+                if request_id is None:
+                    raise
+                definition = SCENARIOS[scenario]
+                run_id = store.lookup_request(
+                    scenario=scenario, scenario_version=definition.version, request_id=request_id,
+                    targets=serials, params=definition.normalize(params),
+                )
+                if run_id is None:
+                    raise
             runner.wait()
             if runner.last_store_error is not None:
                 raise RuntimeError("Не удалось сохранить результаты проверки.") from runner.last_store_error

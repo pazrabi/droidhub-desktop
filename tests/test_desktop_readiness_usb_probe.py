@@ -32,7 +32,10 @@ def inventory(rows):
 )
 def test_invalid_transport_never_runs_shell(serial, devices, error):
     runner = Mock(return_value=inventory(devices))
-    with pytest.raises(ProbeError, match=error):
+    with (
+        patch("desktop.readiness_usb_probe.read_local_transport_types", return_value={}),
+        pytest.raises(ProbeError, match=error),
+    ):
         USBReadinessProbe("adb", runner).battery_level(serial, timeout=1)
     assert runner.call_count == 1
 

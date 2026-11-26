@@ -13,8 +13,8 @@ from tkinter import ttk
 from typing import Any, Callable, Iterator, Sequence
 
 from desktop import theme
-
-PHONE_DIAGNOSTICS_ID = "phone_diagnostics"
+from desktop.readiness_scenario import PHONE_DIAGNOSTICS as PHONE_DIAGNOSTICS_ID
+from desktop.scenario_registry import SCENARIOS
 
 
 @dataclass(frozen=True)
@@ -34,12 +34,9 @@ class ScriptCard:
             raise ValueError("Описание карточки должно быть строкой")
 
 
-DEFAULT_CARDS: tuple[ScriptCard, ...] = (
-    ScriptCard(
-        id=PHONE_DIAGNOSTICS_ID,
-        title="Диагностика телефона",
-        description="USB, Android, экран, батарея, память и сеть. Результат по каждой проверке.",
-    ),
+DEFAULT_CARDS = tuple(
+    ScriptCard(scenario.id, scenario.title, scenario.catalog_description)
+    for scenario in SCENARIOS.values() if scenario.catalog_description is not None
 )
 
 

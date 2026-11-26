@@ -10,19 +10,23 @@ from typing import Callable
 
 from desktop.readiness_scenario import PHONE_DIAGNOSTICS, PROBE_FAILED, READINESS, USB_DIAGNOSTICS
 from desktop.run_store import RunStore
+from desktop.scenario_registry import SCENARIOS
 
 
 class ReadinessRunner:
     def __init__(
-        self, store: RunStore, check_target,
+        self, store: RunStore, check_target=None,
         *, acquire_writer: Callable[[], AbstractContextManager] = nullcontext,
         check_usb_diagnostics: Callable[..., dict] | None = None,
         check_phone_diagnostics: Callable[..., dict] | None = None,
+        handlers: dict[str, Callable[..., dict]] | None = None,
     ) -> None:
         self._store = store
-        self._check_target = check_target
-        self._check_usb_diagnostics = check_usb_diagnostics
-        self._check_phone_diagnostics = check_phone_diagnostics
+        self._handlers = dict(handlers) if handlers is not None else {
+            READINESS: check_target,
+            USB_DIAGNOSTICS: check_usb_diagnostics,
+            PHONE_DIAGNOSTICS: check_phone_diagnostics,
+        }
         self._acquire_writer = acquire_writer
         self._lock = Lock()
         self._closed = False
@@ -38,43 +42,31 @@ class ReadinessRunner:
             return self._last_store_error
 
     def start(
-        self, target_ids: list[str], *, min_battery: int = 20,
-        request_id: str, parent_run_id: str | None = None,
-        scenario: str = READINESS, check_frame: bool = False,
+        self, target_ids: list[str], *, request_id: str, parent_run_id: str | None = None,
+        scenario: str = READINESS, **parameters,
     ) -> str:
-        if type(min_battery) is not int or not 0 <= min_battery <= 100:
-            raise ValueError("Порог заряда должен быть целым числом от 0 до 100.")
-        if type(check_frame) is not bool:
-            raise ValueError("check_frame должен быть логическим значением.")
-        if scenario == READINESS:
-            if check_frame:
-                raise ValueError("Проверка кадра доступна в диагностике USB.")
-            check = partial(self._check_target, min_battery=min_battery)
-            params = {"min_battery": min_battery}
-        elif scenario == USB_DIAGNOSTICS:
-            if min_battery != 20:
-                raise ValueError("Порог заряда применяется только к проверке готовности.")
-            if self._check_usb_diagnostics is None:
-                raise ValueError("Исполнитель диагностики USB не настроен.")
-            check = partial(self._check_usb_diagnostics, check_frame=check_frame)
-            params = {"check_frame": check_frame}
-        elif scenario == PHONE_DIAGNOSTICS:
-            if min_battery != 20 or check_frame:
-                raise ValueError("Полная диагностика использует фиксированный набор проверок.")
-            if self._check_phone_diagnostics is None:
-                raise ValueError("Исполнитель диагностики телефона не настроен.")
-            check = self._check_phone_diagnostics
-            params = {}
-        else:
+        definition = SCENARIOS.get(scenario)
+        if definition is None:
             raise ValueError("Неизвестный USB-сценарий.")
+        handler = self._handlers.get(scenario)
+        if handler is None:
+            raise ValueError(f"Исполнитель сценария «{definition.title}» не настроен.")
+        params = definition.normalize(parameters)
+        check = partial(handler, **params)
+        request = {
+            "scenario": scenario, "request_id": request_id, "targets": target_ids,
+            "params": params, "parent_run_id": parent_run_id, "scenario_version": definition.version,
+        }
         with self._lock, ExitStack() as stack:
-            if self._closed or self._active_id is not None:
+            if self._closed:
+                raise RuntimeError("Проверку сейчас запустить нельзя.")
+            if self._active_id is not None:
+                existing = self._store.lookup_request(**request)
+                if existing is not None:
+                    return existing
                 raise RuntimeError("Проверку сейчас запустить нельзя.")
             stack.enter_context(self._acquire_writer())
-            run_id = self._store.create_run(
-                scenario=scenario, request_id=request_id, targets=target_ids,
-                params=params, parent_run_id=parent_run_id,
-            )
+            run_id = self._store.create_run(**request)
             snapshot = self._store.get_run(run_id)
             if snapshot is None:
                 raise RuntimeError("Журнал не вернул созданную проверку.")

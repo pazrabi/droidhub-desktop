@@ -28,6 +28,10 @@ def test_runner_cancels_active_targets_and_does_not_replay_persisted_request(tmp
         runner = ReadinessRunner(store, probe)
         run_id = runner.start(["A", "B"], min_battery=17, request_id="request")
         assert started.wait(2) and second_started.wait(2)
+        assert runner.start(["A", "B"], min_battery=17, request_id="request") == run_id
+        assert runner.snapshot(run_id)["scenario_version"] == "1.0.0"
+        with pytest.raises(ValueError, match="different snapshot"):
+            runner.start(["A", "B"], min_battery=18, request_id="request")
         with pytest.raises(RuntimeError):
             runner.start(["C"], request_id="other")
         assert runner.cancel(run_id)

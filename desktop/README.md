@@ -208,3 +208,14 @@ python3 desktop/main.py
   - В любых сообщениях об ошибках токен надёжно маскируется.
 - **Запросы только по требованию**: при запуске приложения запросы к удалённому серверу без действия пользователя не выполняются.
 - **Без перенастройки**: контроллер не меняет системные настройки ADB-сервера, не выполняет `adb tcpip` и не переводит устройства в другие режимы.
+
+## Сценарии из терминала
+
+```sh
+python -m desktop.run_cli scenarios --json
+python -m desktop.run_cli plan --scenario phone_diagnostics --device SERIAL --json
+python -m desktop.run_cli check --scenario phone_diagnostics --device SERIAL --confirm SERIAL --request-id CHECK-1 --json
+python -m desktop.run_cli status RUN_ID --json
+```
+
+План показывает версию сценария и точный набор целей. Сохраните уникальный `--request-id` и передайте его ещё раз с теми же целями и параметрами, если потеряли ответ о запуске. Просмотр статуса читает SQLite. Для запроса из второго процесса требуется тот же путь к журналу.

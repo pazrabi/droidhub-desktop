@@ -42,9 +42,8 @@ from desktop.preview_feed import PreviewFeed
 from desktop.preview_grid import PreviewGrid
 from desktop.proxy_dialog import USBProxyDialog
 from desktop.readiness_runner import ReadinessRunner
-from desktop.readiness_runtime import ReadinessBusyError, claim_journal_writer
-from desktop.phone_diagnostics import run_phone_diagnostics
-from desktop.readiness_scenario import PHONE_DIAGNOSTICS, READINESS, USB_DIAGNOSTICS, run_readiness, run_usb_diagnostics
+from desktop.readiness_runtime import ReadinessBusyError, claim_journal_writer, create_usb_runner
+from desktop.readiness_scenario import PHONE_DIAGNOSTICS, READINESS, USB_DIAGNOSTICS
 from desktop.readiness_usb_probe import USBReadinessProbe
 from desktop.run_history import RunHistoryError, get_run as read_saved_run, list_runs
 from desktop.run_history_view import RunHistoryView
@@ -1443,39 +1442,24 @@ class DesktopApp:
         self._start_usb_scenario(serials, scenario=PHONE_DIAGNOSTICS)
 
     def _start_usb_scenario(
-        self, serials: list[str], *, scenario: str, min_battery: int = 20,
-        check_frame: bool = False, parent_run_id: str | None = None,
+        self, serials: list[str], *, scenario: str, parent_run_id: str | None = None, **params,
     ) -> None:
         try:
             if self._readiness_runner is None:
                 path = self._readiness_journal_path()
                 path.parent.mkdir(parents=True, exist_ok=True)
                 self._readiness_store = RunStore(str(path))
-                self._readiness_runner = ReadinessRunner(
-                    self._readiness_store, self._check_readiness,
-                    check_usb_diagnostics=self._check_usb_diagnostics,
-                    check_phone_diagnostics=self._check_phone_diagnostics,
-                    acquire_writer=partial(claim_journal_writer, path, store=self._readiness_store),
+                self._readiness_runner = create_usb_runner(
+                    path, self._readiness_store, self._usb_readiness_probe,
                 )
             run_id = self._readiness_runner.start(
-                serials, scenario=scenario, min_battery=min_battery, check_frame=check_frame,
-                request_id=uuid4().hex,
-                parent_run_id=parent_run_id,
+                serials, scenario=scenario, request_id=uuid4().hex, parent_run_id=parent_run_id, **params,
             )
         except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
             self._show_readiness_error(exc)
             return
         self.scripts_view.confirm_scope(False)
         self._poll_readiness(run_id)
-
-    def _check_readiness(self, serial: str, *, min_battery: int, cancelled) -> dict:
-        return run_readiness(self._usb_readiness_probe(), serial, min_battery=min_battery, cancelled=cancelled)
-
-    def _check_usb_diagnostics(self, serial: str, *, check_frame: bool, cancelled) -> dict:
-        return run_usb_diagnostics(self._usb_readiness_probe(), serial, check_frame=check_frame, cancelled=cancelled)
-
-    def _check_phone_diagnostics(self, serial: str, *, cancelled) -> dict:
-        return run_phone_diagnostics(self._usb_readiness_probe(), serial, cancelled=cancelled)
 
     def _usb_readiness_probe(self) -> USBReadinessProbe:
         client = self.controller.adb_client
