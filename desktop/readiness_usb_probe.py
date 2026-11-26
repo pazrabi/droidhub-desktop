@@ -118,8 +118,13 @@ class USBReadinessProbe:
             raise ProbeError(PROBE_FAILED)
         return output.strip()
 
-    def battery_level(self, device_id: str, *, timeout: float) -> int:
-        output = self._read(device_id, monotonic() + timeout, ["shell", "dumpsys", "battery"])
+    def battery_level(
+        self, device_id: str, *, timeout: float, expected_transport_id: str | None = None,
+    ) -> int:
+        output = self._read(
+            device_id, monotonic() + timeout, ["shell", "dumpsys", "battery"],
+            expected_transport_id=expected_transport_id,
+        )
         return self._parse_battery_level(output)
 
     @staticmethod

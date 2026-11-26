@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
 import platform
+import plistlib
 import re
 import subprocess
 import sys
@@ -88,18 +90,26 @@ def main(argv: list[str] | None = None) -> int:
         str(desktop_dir / "main.py"),
     ]
     result = subprocess.run(command, check=False)
-    if result.returncode or not args.signing_identity:
+    if result.returncode:
         return result.returncode
+
+    bundle = dist_dir / "DroidHub.app"
+    plist_path = bundle / "Contents" / "Info.plist"
+    build_version = json.loads(manifest.read_text(encoding="utf-8"))["version"]
+    with plist_path.open("rb") as source:
+        info = plistlib.load(source)
+    info["CFBundleShortVersionString"] = info["CFBundleVersion"] = build_version
+    with plist_path.open("wb") as destination:
+        plistlib.dump(info, destination)
 
     # PyInstaller signs the nested binaries. Sign the enclosing app with the
     # persistent identity so Keychain can recognize it across updates.
     sign = [
-        "/usr/bin/codesign", "--force", "--sign", args.signing_identity,
+        "/usr/bin/codesign", "--force", "--sign", args.signing_identity or "-",
         "--timestamp=none", "--preserve-metadata=identifier,entitlements,flags",
     ]
     if args.signing_keychain:
         sign.extend(["--keychain", str(args.signing_keychain.resolve())])
-    bundle = dist_dir / "DroidHub.app"
     result = subprocess.run([*sign, str(bundle)], check=False)
     if result.returncode:
         return result.returncode

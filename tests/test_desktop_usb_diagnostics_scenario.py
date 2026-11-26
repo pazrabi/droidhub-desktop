@@ -131,6 +131,26 @@ def test_cli_diagnostics_two_targets_and_reopened_report(adb, tmp_path, capsys):
     assert "PHONE_B  failed  USB_DISCONNECTED" in text and "last_ok_step=battery" in text
 
 
+def test_usb_diagnostics_rejects_transport_changed_mid_run():
+    fake = FakeAdb()
+
+    def replace_transport_after_android_version(command, **kwargs):
+        if (command[1:] == ["devices", "-l"]
+                and any("ro.build.version.release" in call for call in fake.calls)):
+            fake.calls.append(command)
+            return subprocess.CompletedProcess(
+                command, 0, "List of devices attached\nPHONE_A device usb:1-1 transport_id:12\n", "",
+            )
+        return fake(command, **kwargs)
+
+    probe = USBReadinessProbe("fake-adb", runner=replace_transport_after_android_version)
+    report = run_usb_diagnostics(probe, "PHONE_A", check_frame=True)
+    assert report["status"] == "failed"
+    assert report["code"] == "USB_DISCONNECTED"
+    assert report["last_ok_step"] == "android_version"
+    assert not any(cmd[1:3] == ["-t", "12"] for cmd in fake.calls)
+
+
 def test_cli_default_readiness_still_applies_battery_threshold(adb, tmp_path, capsys):
     db = ["--database", str(tmp_path / "runs.sqlite3")]
     target = ["--device", "PHONE_A", "--confirm", "PHONE_A"]

@@ -150,19 +150,21 @@ def _run_usb_checks(
         return _make_result(STATUS_CANCELLED, STEP_TRANSPORT, None)
 
     try:
-        probe.check_transport(device_id, timeout=TIMEOUT_TRANSPORT)
+        transport = probe.check_transport(device_id, timeout=TIMEOUT_TRANSPORT)
     except Exception as exc:
         return _probe_failure(STEP_TRANSPORT, exc)
 
     steps.append({"id": STEP_TRANSPORT, "status": STATUS_SUCCEEDED})
     last_ok_step = STEP_TRANSPORT
+    transport_id = getattr(transport, "transport_id", None)
+    binding = {"expected_transport_id": transport_id} if transport_id is not None else {}
 
     # Step 2: android_version
     if is_cancelled():
         return _make_result(STATUS_CANCELLED, STEP_ANDROID_VERSION, None)
 
     try:
-        ver = probe.android_version(device_id, timeout=TIMEOUT_ANDROID_VERSION)
+        ver = probe.android_version(device_id, timeout=TIMEOUT_ANDROID_VERSION, **binding)
         if not isinstance(ver, str) or not ver.strip():
             raise ProbeError(PROBE_FAILED)
         if min_battery is None and not re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3}){0,3}", ver):
@@ -184,7 +186,7 @@ def _run_usb_checks(
         return _make_result(STATUS_CANCELLED, STEP_BATTERY, None)
 
     try:
-        raw_battery = probe.battery_level(device_id, timeout=TIMEOUT_BATTERY)
+        raw_battery = probe.battery_level(device_id, timeout=TIMEOUT_BATTERY, **binding)
         if not _is_valid_battery(raw_battery):
             raise ProbeError(PROBE_FAILED)
     except Exception as exc:
@@ -207,7 +209,7 @@ def _run_usb_checks(
         if is_cancelled():
             return _make_result(STATUS_CANCELLED, STEP_FRAME)
         try:
-            width, height = probe.frame_size(device_id, timeout=TIMEOUT_FRAME)
+            width, height = probe.frame_size(device_id, timeout=TIMEOUT_FRAME, **binding)
             if (type(width) is not int or type(height) is not int
                     or width <= 0 or height <= 0 or width * height > MAX_FRAME_PIXELS):
                 raise ProbeError(INVALID_FRAME)
