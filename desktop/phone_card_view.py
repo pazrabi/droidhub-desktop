@@ -5,8 +5,8 @@ docs/desktop-strategy.md. Показывает состояние выбранн
 - раздельное отображение маршрутов USB и Hub;
 - заряд батареи (прочерк при отсутствии, пометка «старые данные» при battery_stale);
 - причину недоступности проверки или экрана;
-- кнопки «Проверить» и «Открыть экран» с учётом can_check и can_open_screen;
-- кнопку «Диагностика» и переименование;
+- кнопки «Диагностика» и «Экран» с учётом can_check и can_open_screen;
+- кнопку «Отчёт» и переименование;
 - пустое состояние «Выберите телефон в Парке» при set_phone(None);
 - адаптацию под компактную ширину и клавиатурные команды.
 """
@@ -212,13 +212,13 @@ class PhoneCardView(ttk.Frame):
         )
         self._lbl_reason.pack(fill=tk.X)
 
-        # Панель действий: Проверить, Экран, Диагностика
+        # Панель действий: Диагностика, Экран, Отчёт
         self._actions_frame = ttk.Frame(self._content_frame)
         self._actions_frame.pack(fill=tk.X, side=tk.BOTTOM, pady=(6, 0))
 
         self._btn_check = ttk.Button(
             self._actions_frame,
-            text="Проверить",
+            text="Диагностика",
             style="Compact.TButton",
             command=self._handle_check,
         )
@@ -234,7 +234,7 @@ class PhoneCardView(ttk.Frame):
 
         self._btn_diag = ttk.Button(
             self._actions_frame,
-            text="Диагностика",
+            text="Отчёт",
             style="Compact.TButton",
             command=self._handle_diagnostics,
         )
@@ -456,7 +456,7 @@ class PhoneCardView(ttk.Frame):
         return self._empty_label.winfo_manager() == "pack"
 
     def is_check_enabled(self) -> bool:
-        """True, если кнопка «Проверить» активна."""
+        """True, если кнопка «Диагностика» активна."""
         return str(self._btn_check.cget("state")) == "normal"
 
     def is_open_screen_enabled(self) -> bool:

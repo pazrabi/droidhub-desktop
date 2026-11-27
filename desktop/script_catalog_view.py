@@ -13,7 +13,7 @@ from tkinter import ttk
 from typing import Any, Callable, Iterator, Sequence
 
 from desktop import theme
-from desktop.readiness_scenario import PHONE_DIAGNOSTICS as PHONE_DIAGNOSTICS_ID
+from desktop.readiness_scenario import FULL_DIAGNOSTICS as PHONE_DIAGNOSTICS_ID
 from desktop.scenario_registry import SCENARIOS
 
 

@@ -41,7 +41,7 @@ from desktop.phone_card_view import PhoneCardView
 from desktop.preview_feed import PreviewFeed
 from desktop.preview_grid import PreviewGrid
 from desktop.proxy_dialog import USBProxyDialog
-from desktop.readiness_scenario import PHONE_DIAGNOSTICS, READINESS, USB_DIAGNOSTICS
+from desktop.readiness_scenario import FULL_DIAGNOSTICS, PHONE_DIAGNOSTICS, READINESS, USB_DIAGNOSTICS
 from desktop.run_history import RunHistoryError, get_run as read_saved_run, list_runs
 from desktop.run_history_view import RunHistoryView
 from desktop.route_check import verify_android_route
@@ -68,6 +68,7 @@ HUB_RETRY_INITIAL = 2
 HUB_RETRY_MAX = 60
 HISTORY_PAGE_SIZE = 50
 PHONE_BATTERY_FRESH_SECONDS = 60
+_LEGACY_DIAGNOSTICS = {"diagnostics", READINESS, USB_DIAGNOSTICS, PHONE_DIAGNOSTICS}
 
 _CARD_USB_LABELS = {
     "ready": "Готов · USB", "unauthorized": "Ждёт авторизации",
@@ -359,9 +360,6 @@ class DesktopApp:
 
         self.scripts_view = ScriptsView(
             self.tab_scripts,
-            on_start=self._start_readiness,
-            on_start_diagnostics=self._start_usb_diagnostics,
-            on_start_phone_diagnostics=self._start_phone_diagnostics,
             on_start_scenario=self._start_usb_scenario,
             on_choose_targets=self._choose_diagnostic_phones,
             on_confirm_scope=self._confirm_script_scope,
@@ -1166,14 +1164,15 @@ class DesktopApp:
 
     def _open_script_by_id(self, script_id: str) -> None:
         """Переход на нужный сценарий по его идентификатору из каталога."""
-        scenario = PHONE_DIAGNOSTICS if script_id in {"diagnostics", READINESS} else script_id
+        scenario = FULL_DIAGNOSTICS if script_id in _LEGACY_DIAGNOSTICS else script_id
         if scenario not in SCENARIOS:
             logger.warning("Неизвестный сценарий: %s", script_id)
             return
         if str(self.scripts_view) in self.tab_scripts.tabs():
             if self._readiness_poll_timer is None:
                 self.scripts_view.select_scenario(scenario)
-            self._show_script_workspace(self.scripts_view, SCENARIOS[scenario].title)
+            title = self.tab_scripts.tab(self.scripts_view, "text") if self._readiness_poll_timer is not None else SCENARIOS[scenario].title
+            self._show_script_workspace(self.scripts_view, title)
         else:
             serials, excluded = self.park_view.get_launch_targets_and_excluded()
             self._open_scripts(serials, excluded, scenario=scenario)
@@ -1320,13 +1319,16 @@ class DesktopApp:
         )
 
     def _open_scripts(
-        self, serials: list[str], excluded: list[dict[str, Any]] | None = None, *, scenario: str = READINESS,
+        self, serials: list[str], excluded: list[dict[str, Any]] | None = None, *, scenario: str = FULL_DIAGNOSTICS,
     ) -> None:
         if excluded is None and hasattr(self, "park_view"):
             excluded = self.park_view.get_last_excluded_targets()
         self._sync_script_targets(serials, excluded=excluded)
-        if self._readiness_poll_timer is None:
-            self.scripts_view.select_scenario(scenario)
+        if self._readiness_poll_timer is not None:
+            self.notebook.select(self.tab_scripts)
+            self.tab_scripts.select(self.scripts_view)
+            return
+        self.scripts_view.select_scenario(scenario)
         self._show_script_workspace(self.scripts_view, SCENARIOS[scenario].title)
 
     def _show_script_workspace(self, workspace: ttk.Frame, title: str) -> None:
@@ -1412,9 +1414,11 @@ class DesktopApp:
             return
         self._readiness_run = report
         self.scripts_view.set_run(report)
-        definition = SCENARIOS.get(report["scenario"])
-        self._show_script_workspace(self.scripts_view, definition.title if definition else "Диагностика телефона")
-        if report["status"] in {"queued", "running"} and definition:
+        scenario = report["scenario"]
+        catalog_id = FULL_DIAGNOSTICS if scenario in _LEGACY_DIAGNOSTICS or scenario not in SCENARIOS else scenario
+        self.scripts_view.select_scenario(catalog_id)
+        self._show_script_workspace(self.scripts_view, SCENARIOS[catalog_id].title)
+        if report["status"] in {"queued", "running"} and scenario in SCENARIOS:
             self._poll_readiness(run_id)
 
     @staticmethod
@@ -1453,19 +1457,6 @@ class DesktopApp:
             for row in self.scripts_view.get_excluded_targets()
         ]
         return None
-
-    def _start_readiness(
-        self, serials: list[str], threshold: int, *, parent_run_id: str | None = None,
-    ) -> None:
-        self._start_usb_scenario(
-            serials, scenario=READINESS, min_battery=threshold, parent_run_id=parent_run_id,
-        )
-
-    def _start_usb_diagnostics(self, serials: list[str], check_frame: bool) -> None:
-        self._start_usb_scenario(serials, scenario=USB_DIAGNOSTICS, check_frame=check_frame)
-
-    def _start_phone_diagnostics(self, serials: list[str]) -> None:
-        self._start_usb_scenario(serials, scenario=PHONE_DIAGNOSTICS)
 
     def _start_usb_scenario(
         self, serials: list[str], *, scenario: str, parent_run_id: str | None = None,

@@ -6,8 +6,8 @@ import re
 from typing import Callable
 
 from desktop.readiness_scenario import (
-    ADB_UNAUTHORIZED, INVALID_FRAME, PROBE_FAILED, STATUS_CANCELLED, STATUS_FAILED,
-    STATUS_SUCCEEDED, STEP_ANDROID_VERSION, STEP_BATTERY, STEP_FRAME, STEP_TRANSPORT,
+    ADB_UNAUTHORIZED, BATTERY_LOW, INVALID_FRAME, PROBE_FAILED, STATUS_CANCELLED, STATUS_FAILED,
+    STATUS_SUCCEEDED, STEP_ANDROID_VERSION, STEP_BATTERY, STEP_CHECK_THRESHOLD, STEP_FRAME, STEP_TRANSPORT,
     TIMEOUT, TIMEOUT_ANDROID_VERSION, TIMEOUT_BATTERY, TIMEOUT_FRAME, TIMEOUT_TRANSPORT,
     USB_DISCONNECTED, USB_SESSION_CHANGED, ProbeError,
 )
@@ -104,6 +104,7 @@ def run_phone_diagnostics(
     probe: USBReadinessProbe,
     device_id: str,
     *,
+    min_battery: int | None = None,
     cancelled: Callable[[], bool] | None = None,
     on_step: Callable[[dict], None] | None = None,
 ) -> dict:
@@ -111,6 +112,9 @@ def run_phone_diagnostics(
         raise TypeError("probe must be provided")
     if not isinstance(device_id, str) or not device_id.strip():
         raise ValueError("device_id must be a non-empty string")
+
+    if min_battery is not None and (type(min_battery) is not int or not 0 <= min_battery <= 100):
+        raise ValueError("min_battery must be an integer between 0 and 100")
 
     steps = []
     last_ok_step = None
@@ -181,6 +185,23 @@ def run_phone_diagnostics(
         else:
             record_step({"id": step, "status": STATUS_SUCCEEDED, **fields})
             last_ok_step = step
+
+        if step == STEP_BATTERY and min_battery is not None and battery is not None:
+            if cancelled and cancelled():
+                return result(STATUS_CANCELLED, STEP_CHECK_THRESHOLD)
+            threshold_failed = battery < min_battery
+            threshold = {
+                "id": STEP_CHECK_THRESHOLD,
+                "status": STATUS_FAILED if threshold_failed else STATUS_SUCCEEDED,
+                "summary": f"Заряд {battery}%, минимум {min_battery}%",
+            }
+            if threshold_failed:
+                threshold["code"] = BATTERY_LOW
+                if first_failure is None:
+                    first_failure = (STEP_CHECK_THRESHOLD, BATTERY_LOW)
+            else:
+                last_ok_step = STEP_CHECK_THRESHOLD
+            record_step(threshold)
 
     if first_failure is not None:
         return result(STATUS_FAILED, *first_failure)

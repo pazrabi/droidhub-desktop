@@ -17,7 +17,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 from desktop import theme
 from desktop.package_check import APP_NOT_INSTALLED, STEP_INSTALLED_APP
-from desktop.readiness_scenario import PHONE_DIAGNOSTICS, READINESS, USB_DIAGNOSTICS
+from desktop.readiness_scenario import FULL_DIAGNOSTICS, PHONE_DIAGNOSTICS, READINESS
 
 from desktop.scenario_registry import SCENARIOS, Scenario
 
@@ -110,8 +110,6 @@ class ScriptsView(ttk.Frame):
         parent: tk.Misc,
         *,
         on_start: Callable[[list[str], int], None] | None = None,
-        on_start_diagnostics: Callable[[list[str], bool], None] | None = None,
-        on_start_phone_diagnostics: Callable[[list[str]], None] | None = None,
         on_start_scenario: Callable[..., None] | None = None,
         on_choose_targets: Callable[[], None] | None = None,
         on_confirm_scope: Callable[[list[str]], str | None] | None = None,
@@ -121,8 +119,6 @@ class ScriptsView(ttk.Frame):
     ) -> None:
         super().__init__(parent, **kwargs)
         self.on_start = on_start
-        self.on_start_diagnostics = on_start_diagnostics
-        self.on_start_phone_diagnostics = on_start_phone_diagnostics
         self.on_start_scenario = on_start_scenario
         self._custom_params: dict[str, tk.Variable] = {}
         self._custom_controls: list[ttk.Widget] = []
@@ -140,8 +136,7 @@ class ScriptsView(ttk.Frame):
 
         # Переменные формы
         self._battery_threshold_var = tk.IntVar(master=self, value=20)
-        self._scenario_var = tk.StringVar(master=self, value=SCENARIO_LABELS[READINESS])
-        self._check_frame_var = tk.BooleanVar(master=self, value=False)
+        self._scenario = FULL_DIAGNOSTICS if on_start_scenario is not None else READINESS
         self._scope_confirmed_var = tk.BooleanVar(master=self, value=False)
 
         # Виджеты повтора для отдельных телефонов: device_id -> Button
@@ -190,7 +185,7 @@ class ScriptsView(ttk.Frame):
         """Создает первую карточку: Проверка готовности."""
         self._card_readiness = ttk.LabelFrame(
             self._content,
-            text=" Запуск сценария " if self.on_start_diagnostics else " Проверка готовности ",
+            text=" Запуск сценария " if self.on_start_scenario else " Проверка готовности ",
             padding="14 12 14 14",
         )
         self._card_readiness.pack(fill=tk.X, padx=16, pady=(12, 6))
@@ -206,25 +201,6 @@ class ScriptsView(ttk.Frame):
             style="Header.TLabel",
         )
         self._lbl_scenario_description.pack(side=tk.LEFT)
-
-        self._scenario_picker = None
-        if self.on_start_diagnostics or self.on_start_phone_diagnostics or self.on_start_scenario:
-            scenario_line = ttk.Frame(self._card_readiness)
-            scenario_line.pack(fill=tk.X, pady=(0, 8))
-            ttk.Label(scenario_line, text="Сценарий").pack(side=tk.LEFT, padx=(0, 8))
-            choices = [READINESS]
-            if self.on_start_phone_diagnostics:
-                choices.insert(0, PHONE_DIAGNOSTICS)
-            if self.on_start_diagnostics:
-                choices.append(USB_DIAGNOSTICS)
-            if self.on_start_scenario:
-                choices.extend(key for key in SCENARIOS if key not in choices)
-            self._scenario_picker = ttk.Combobox(
-                scenario_line, textvariable=self._scenario_var,
-                values=tuple(SCENARIO_LABELS[key] for key in choices), state="readonly", width=24,
-            )
-            self._scenario_picker.pack(side=tk.LEFT)
-            self._scenario_picker.bind("<<ComboboxSelected>>", self._on_scenario_changed)
 
         # Область точного списка выбранных устройств
         targets_header = ttk.Frame(self._card_readiness)
@@ -308,11 +284,6 @@ class ScriptsView(ttk.Frame):
         self._custom_options = ttk.Frame(param_box)
         self._battery_options = ttk.Frame(param_box)
         self._battery_options.pack(fill=tk.X)
-        self._frame_option = ttk.Checkbutton(
-            param_box, text="Проверить получение кадра", variable=self._check_frame_var,
-            command=self._invalidate_confirmation,
-        )
-
         lbl_threshold = ttk.Label(
             self._battery_options,
             text="Порог заряда (0–100%):",
@@ -446,32 +417,16 @@ class ScriptsView(ttk.Frame):
         self.confirm_scope(self._scope_confirmed_var.get())
 
     def select_scenario(self, scenario: str) -> None:
-        label = SCENARIO_LABELS[scenario]
-        if self._scenario_var.get() != label:
-            self._scenario_var.set(label)
-            self._on_scenario_changed()
-
-    def _on_scenario_changed(self, _event: tk.Event | None = None) -> None:
-        self._update_scenario_options()
-        self._invalidate_confirmation()
+        if self._scenario != scenario:
+            self._scenario = scenario
+            self._update_scenario_options()
+            self._invalidate_confirmation()
 
     def _invalidate_confirmation(self) -> None:
         self.confirm_scope(False)
 
-    def _is_usb_diagnostics(self) -> bool:
-        return self.on_start_diagnostics is not None and self._scenario_var.get() == SCENARIO_LABELS[USB_DIAGNOSTICS]
-
-    def _is_phone_diagnostics(self) -> bool:
-        return self.on_start_phone_diagnostics is not None and self._scenario_var.get() == SCENARIO_LABELS[PHONE_DIAGNOSTICS]
-
     def _custom_scenario(self) -> Scenario | None:
-        label = self._scenario_var.get()
-        if self.on_start_scenario is not None:
-            return next(
-                (item for item in SCENARIOS.values() if item.id != READINESS and item.title == label),
-                None,
-            )
-        return None
+        return SCENARIOS[self._scenario] if self.on_start_scenario is not None else None
 
     def _build_custom_options(self, scenario: Scenario) -> None:
         for name, parameter in scenario.parameters.items():
@@ -497,21 +452,11 @@ class ScriptsView(ttk.Frame):
         self._custom_controls.clear()
         for child in self._custom_options.winfo_children():
             child.destroy()
-        if self._is_phone_diagnostics():
-            self._battery_options.pack_forget()
-            self._frame_option.pack_forget()
-            description = "USB, Android, кадр экрана, батарея, память, хранилище и сеть"
-        elif self._is_usb_diagnostics():
-            self._battery_options.pack_forget()
-            self._frame_option.pack(anchor=tk.W)
-            description = "Связь USB, версия Android, заряд и опциональная проверка кадра"
-        elif (custom := self._custom_scenario()) is not None:
-            self._frame_option.pack_forget()
+        if (custom := self._custom_scenario()) is not None:
             self._battery_options.pack_forget()
             self._build_custom_options(custom)
             description = custom.catalog_description or custom.title
         else:
-            self._frame_option.pack_forget()
             self._battery_options.pack(fill=tk.X)
             description = "Сценарий проверки связи, версии ОС и заряда"
         self._lbl_scenario_description.configure(text=description)
@@ -521,9 +466,6 @@ class ScriptsView(ttk.Frame):
         is_running = self._launch_pending or self._is_active_run()
         has_targets = len(self._targets) > 0
         confirmed = self._scope_confirmed_var.get()
-        if self._scenario_picker is not None:
-            self._scenario_picker.configure(state="disabled" if is_running else "readonly")
-        self._frame_option.configure(state="disabled" if is_running else "normal")
         for control in self._custom_controls:
             control.configure(state="disabled" if is_running else "normal")
 
@@ -789,7 +731,7 @@ class ScriptsView(ttk.Frame):
         failed_step = result.get("step")
         safe_retry = result.get("safe_retry") is True
 
-        if self._current_run and self._current_run.get("scenario") == PHONE_DIAGNOSTICS:
+        if self._current_run and self._current_run.get("scenario") in {PHONE_DIAGNOSTICS, FULL_DIAGNOSTICS}:
             labels = {
                 "succeeded": ("Готово", "Status.TLabel"),
                 "failed": ("Сбой", "Danger.TLabel"),
@@ -1052,18 +994,14 @@ class ScriptsView(ttk.Frame):
         self._lbl_confirm_warning.configure(text="")
 
         target_ids = [t.device_id for t in self._targets]
-        if self._is_phone_diagnostics():
-            self.on_start_phone_diagnostics(target_ids)
-        elif self._is_usb_diagnostics():
-            self.on_start_diagnostics(target_ids, self._check_frame_var.get())
-        elif (custom := self._custom_scenario()) is not None:
+        if (custom := self._custom_scenario()) is not None:
             try:
                 supplied = {
                     name: type(custom.parameters[name].default)(variable.get())
                     for name, variable in self._custom_params.items()
                 }
                 params = custom.normalize(supplied)
-            except ValueError:
+            except (ValueError, tk.TclError):
                 self._lbl_confirm_warning.configure(text="Проверьте параметры сценария.")
                 return False
             self.on_start_scenario(target_ids, scenario=custom.id, **params)

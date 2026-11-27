@@ -334,6 +334,11 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
         self.assertEqual(self.app.script_catalog_view._canvas.cget("background"), theme.BACKGROUND)
 
         self.assertIsNone(self.app.script_catalog_view.get_button("autopilot"))
+        self.assertIsNone(self.app.script_catalog_view.get_button("readiness"))
+        self.assertIsNone(self.app.script_catalog_view.get_button("usb_diagnostics"))
+        self.assertIsNone(self.app.script_catalog_view.get_button("phone_diagnostics"))
+        self.assertIsNotNone(self.app.script_catalog_view.get_button("full_diagnostics"))
+        self.assertIsNotNone(self.app.script_catalog_view.get_button("package_check"))
 
         # Переход в «Диагностика телефона»
         self.app._open_script_by_id("phone_diagnostics")

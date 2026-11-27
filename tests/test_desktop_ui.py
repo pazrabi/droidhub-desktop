@@ -729,6 +729,16 @@ def _usb_scenario_inline(probe):
     return start
 
 
+def _stub_full_diagnostic_readings(probe):
+    probe.boot_status = MagicMock(return_value={"completed": True})
+    probe.storage_info = MagicMock(return_value={"free_bytes": 1024, "total_bytes": 2048})
+    probe.memory_info = MagicMock(return_value={"available_bytes": 1024, "total_bytes": 2048})
+    probe.network_summary = MagicMock(return_value={"transport": None})
+    probe.hardware_features = MagicMock(return_value={
+        "declared": dict.fromkeys(("camera", "microphone", "speakers", "wifi", "bluetooth", "touchscreen"), True),
+    })
+
+
 def test_scripts_from_park_records_partial_run_and_retries_only_failed_phone(tk_root, tmp_path):
     controller = AppController()
     devices = [
@@ -767,9 +777,12 @@ def test_scripts_from_park_records_partial_run_and_retries_only_failed_phone(tk_
 
     from desktop.readiness_usb_probe import USBReadinessProbe
 
+    probe = USBReadinessProbe("adb", fake_adb)
+    _stub_full_diagnostic_readings(probe)
+    probe.frame_size = MagicMock(return_value=(32, 48))
     with patch.object(controller, "refresh_devices_async"), patch(
         "desktop.ui.get_default_storage_dir", return_value=tmp_path,
-    ), patch("desktop.ui.start_run", _usb_scenario_inline(USBReadinessProbe("adb", fake_adb))), patch(
+    ), patch("desktop.ui.start_run", _usb_scenario_inline(probe)), patch(
         "desktop.ui.messagebox.showerror", side_effect=AssertionError,
     ):
         app = DesktopApp(tk_root, controller=controller)
@@ -816,8 +829,8 @@ def test_scripts_from_park_records_partial_run_and_retries_only_failed_phone(tk_
         assert store.get_run(retry["run_id"]) == retry
 
 
-def test_usb_diagnostics_from_group_preserves_frame_option_on_retry(tk_root, monkeypatch):
-    from desktop.readiness_scenario import INVALID_FRAME, USB_DIAGNOSTICS, ProbeError
+def test_full_diagnostics_from_group_keeps_threshold_and_retries_frame(tk_root, monkeypatch):
+    from desktop.readiness_scenario import FULL_DIAGNOSTICS, INVALID_FRAME, ProbeError
     from desktop.support_report import build_support_report
 
     controller = AppController()
@@ -832,7 +845,8 @@ def test_usb_diagnostics_from_group_preserves_frame_option_on_retry(tk_root, mon
     app = DesktopApp(tk_root, controller=controller)
     probe = MagicMock()
     probe.android_version.return_value = "13"
-    probe.battery_level.return_value = 5
+    probe.battery_details.return_value = {"level": 80, "health": "good", "temperature_c": 28, "charging": False}
+    _stub_full_diagnostic_readings(probe)
     frames = {"ALPHA": [(32, 48)], "BETA": [ProbeError(INVALID_FRAME), (32, 48)]}
 
     def frame_size(serial, **_kwargs):
@@ -852,10 +866,8 @@ def test_usb_diagnostics_from_group_preserves_frame_option_on_retry(tk_root, mon
 
     view = app.scripts_view
     view.confirm_scope()
-    view.select_scenario(USB_DIAGNOSTICS)
-    assert not view.is_scope_confirmed()
-    view.confirm_scope()
-    view._frame_option.invoke()
+    assert view.is_scope_confirmed()
+    view._custom_params["min_battery"].set("35")
     assert not view.is_scope_confirmed()
     view.confirm_scope()
     assert view.start_run()
@@ -873,10 +885,12 @@ def test_usb_diagnostics_from_group_preserves_frame_option_on_retry(tk_root, mon
         return app._readiness_run
 
     first = await_run()
-    assert first["scenario"] == USB_DIAGNOSTICS
+    assert first["scenario"] == FULL_DIAGNOSTICS
     assert first["status"] == "partial"
-    assert first["params"] == {"check_frame": True}
-    assert first["targets"][0]["result"]["steps"][-1]["width"] == 32
+    assert first["params"] == {"min_battery": 35}
+    steps = {step["id"]: step for step in first["targets"][0]["result"]["steps"]}
+    assert steps["frame"]["width"] == 32
+    assert steps["check_threshold"]["status"] == "succeeded"
     assert first["targets"][1]["result"]["code"] == INVALID_FRAME
     exported = build_support_report(setup=app._usb_setup_snapshot(), versions={}, run=first)
     assert exported["run"]["targets"][1]["result"]["code"] == INVALID_FRAME
@@ -885,7 +899,7 @@ def test_usb_diagnostics_from_group_preserves_frame_option_on_retry(tk_root, mon
     view.retry_target("BETA")
     retry = await_run()
     assert retry["parent_run_id"] == first["run_id"]
-    assert retry["scenario"] == USB_DIAGNOSTICS
+    assert retry["scenario"] == FULL_DIAGNOSTICS
     assert retry["params"] == first["params"]
     assert retry["status"] == "succeeded"
     assert [row["device_id"] for row in retry["targets"]] == ["BETA"]

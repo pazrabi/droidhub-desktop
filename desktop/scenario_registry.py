@@ -10,7 +10,7 @@ from typing import Callable, Mapping
 from desktop.package_check import run_package_check
 from desktop.phone_diagnostics import run_phone_diagnostics
 from desktop.readiness_scenario import (
-    PHONE_DIAGNOSTICS, READINESS, USB_DIAGNOSTICS, run_readiness, run_usb_diagnostics,
+    FULL_DIAGNOSTICS, PHONE_DIAGNOSTICS, READINESS, USB_DIAGNOSTICS, run_readiness, run_usb_diagnostics,
 )
 
 from desktop.readiness_usb_probe import ANDROID_PACKAGE_ID
@@ -88,7 +88,11 @@ SCENARIOS = MappingProxyType({
         Scenario(
             PHONE_DIAGNOSTICS, "1.0.0", "Диагностика телефона", run_phone_diagnostics,
             MappingProxyType({}),
-            catalog_description="USB, Android, экран, батарея, память и сеть. Результат по каждой проверке.",
+        ),
+        Scenario(
+            FULL_DIAGNOSTICS, "1.0.0", "Диагностика телефона", run_phone_diagnostics,
+            MappingProxyType({"min_battery": ScenarioParameter(20, 0, 100, label="Порог заряда (%)")}),
+            catalog_description="USB, Android, экран, заряд и состояние батареи, память, хранилище и сеть.",
         ),
         Scenario(
             "package_check", "1.0.0", "Проверка приложения", run_package_check,
@@ -97,7 +101,7 @@ SCENARIOS = MappingProxyType({
                     "com.android.settings", pattern=ANDROID_PACKAGE_ID, label="Пакет Android",
                 ),
             }),
-            catalog_description="Проверяет, установлено ли приложение в основном профиле Android.",
+            catalog_description="Проверяет по имени пакета, установлено ли нужное приложение в основном профиле Android.",
         ),
     )
 })

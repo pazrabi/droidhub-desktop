@@ -93,7 +93,7 @@ class TestScriptCatalogRegistry(unittest.TestCase):
         with self.assertRaises(ValueError):
             ScriptCatalogRegistry(
                 extra_cards=[
-                    ScriptCard(id="phone_diagnostics", title="Дубликат", description="Тест")
+                    ScriptCard(id=PHONE_DIAGNOSTICS_ID, title="Дубликат", description="Тест")
                 ]
             )
 

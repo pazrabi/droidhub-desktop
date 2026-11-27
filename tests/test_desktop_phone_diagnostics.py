@@ -21,6 +21,7 @@ from desktop.phone_diagnostics import (
 )
 from desktop.readiness_scenario import (
     ADB_UNAUTHORIZED,
+    BATTERY_LOW,
     INVALID_FRAME,
     PROBE_FAILED,
     STATUS_CANCELLED,
@@ -28,6 +29,7 @@ from desktop.readiness_scenario import (
     STATUS_SUCCEEDED,
     STEP_ANDROID_VERSION,
     STEP_BATTERY,
+    STEP_CHECK_THRESHOLD,
     STEP_FRAME,
     STEP_TRANSPORT,
     TIMEOUT,
@@ -200,6 +202,21 @@ def test_full_phone_diagnostics_with_real_probe_and_privacy_safe_output():
     assert net_step["vpn"] is False
     assert net_step["proxy"] is False
     assert net_step["internet_status"] == "validated"
+
+
+def test_unified_diagnostics_reports_low_battery_and_continues_all_checks():
+    runner = _make_full_runner()
+    result = run_phone_diagnostics(USBReadinessProbe("adb", runner), "PHONE", min_battery=90)
+
+    expected = EXPECTED_STEP_IDS.copy()
+    expected.insert(expected.index(STEP_BATTERY) + 1, STEP_CHECK_THRESHOLD)
+    assert [step["id"] for step in result["steps"]] == expected
+    assert result["status"] == STATUS_FAILED
+    assert result["code"] == BATTERY_LOW
+    assert result["last_ok_step"] == STEP_HARDWARE
+    assert result["battery"] == 85
+    battery_calls = [call for call in runner.call_args_list if call.args[0][-2:] == ["dumpsys", "battery"]]
+    assert len(battery_calls) == 1
 
 
 @pytest.mark.parametrize(

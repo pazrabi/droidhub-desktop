@@ -18,12 +18,11 @@ from tkinter import ttk
 from typing import Any, Callable, Mapping, Sequence
 
 from desktop import theme
+from desktop.scenario_registry import SCENARIOS
 
 # Человекочитаемые наименования сценариев
 SCENARIO_NAMES: dict[str, str] = {
-    "readiness": "Проверка готовности",
-    "usb_diagnostics": "Диагностика USB",
-    "phone_diagnostics": "Диагностика телефона",
+    **{item.id: item.title for item in SCENARIOS.values()},
     "smoke": "Дымовой тест",
     "diagnostics": "Сбор диагностики",
 }

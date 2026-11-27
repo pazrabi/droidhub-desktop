@@ -213,11 +213,15 @@ python3 desktop/main.py
 
 ## Сценарии из терминала
 
+В каталоге «Диагностика телефона» одним запуском проверяет USB, Android и загрузку, уровень и состояние батареи, порог заряда, хранилище, память, сеть, кадр экрана и возможности, заявленные Android. Низкий заряд отмечается в отчёте, остальные доступные шаги продолжаются. В CLI этот сценарий называется `full_diagnostics`. Прежние идентификаторы доступны для существующих команд и отчётов.
+
+«Проверка приложения» отдельно подтверждает наличие конкретного Android-пакета в основном профиле. Например, `com.android.chrome` можно проверить на всех выбранных телефонах перед запуском сценария, которому нужен Chrome.
+
 ```sh
 python -m desktop.run_cli scenarios --json
-python -m desktop.run_cli plan --scenario phone_diagnostics --device SERIAL --json
-python -m desktop.run_cli check --scenario phone_diagnostics --device SERIAL --confirm SERIAL --request-id CHECK-1 --json
-python -m desktop.run_cli start --scenario phone_diagnostics --device SERIAL --confirm SERIAL --request-id CHECK-2 --json
+python -m desktop.run_cli plan --scenario full_diagnostics --device SERIAL --json
+python -m desktop.run_cli check --scenario full_diagnostics --device SERIAL --confirm SERIAL --request-id CHECK-1 --json
+python -m desktop.run_cli start --scenario full_diagnostics --device SERIAL --confirm SERIAL --request-id CHECK-2 --json
 python -m desktop.run_cli status RUN_ID --json
 python -m desktop.run_cli cancel RUN_ID --json
 python -m desktop.run_cli events RUN_ID --after 0 --json
