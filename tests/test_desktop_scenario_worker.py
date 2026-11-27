@@ -138,6 +138,7 @@ def test_confirmed_plan_refuses_replacement_before_any_device_command(launcher, 
     bound = (*_SCOPE, "--transport", "PHONE_A=7", "--request-id", "confirmed-plan")
     report = launcher("check", *bound)
     assert report["transport_ids"] == plan["transport_ids"]
+    assert report["execution_plan"] == plan["execution_plan"] == {"route": "usb", "excluded": []}
     result = report["targets"][0]["result"]
     assert result["step"] == "transport"
     assert result["code"] == "USB_SESSION_CHANGED"

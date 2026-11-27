@@ -178,6 +178,7 @@ class DesktopApp:
         self._usb_setup_window: tk.Toplevel | None = None
         self._scenario_launch_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ScenarioLaunch")
         self._confirmed_script_transports: dict[str, str] | None = None
+        self._confirmed_script_exclusions: list[dict[str, str]] = []
         self._readiness_start: Future[str] | None = None
         self._readiness_run: dict | None = None
         self._readiness_poll_timer: str | None = None
@@ -1447,6 +1448,10 @@ class DesktopApp:
         self._confirmed_script_transports = self._current_script_transports(serials)
         if self._confirmed_script_transports is None:
             return "Проверьте USB и обновите список телефонов перед подтверждением."
+        self._confirmed_script_exclusions = [
+            {"device_id": row["device_id"], "reason": row["reason"]}
+            for row in self.scripts_view.get_excluded_targets()
+        ]
         return None
 
     def _start_readiness(
@@ -1469,8 +1474,10 @@ class DesktopApp:
         if self._readiness_poll_timer is not None:
             return
         bindings = transport_ids
+        excluded = []
         if parent_run_id is None and self.scripts_view.is_scope_confirmed():
             bindings = self._confirmed_script_transports
+            excluded = self._confirmed_script_exclusions
         if bindings is None or bindings != self._current_script_transports(serials):
             self.scripts_view.confirm_scope(False, warning="Подтвердите область запуска с текущими USB-подключениями.")
             return
@@ -1478,9 +1485,11 @@ class DesktopApp:
         self._readiness_start = self._scenario_launch_worker.submit(
             start_run, self._readiness_journal_path(), serials,
             scenario=scenario, request_id=uuid4().hex, parent_run_id=parent_run_id,
-            adb_path=adb.path if adb.found else None, transport_ids=bindings, **params,
+            adb_path=adb.path if adb.found else None, transport_ids=bindings,
+            execution_plan={"route": "usb", "excluded": excluded}, **params,
         )
         self._confirmed_script_transports = None
+        self._confirmed_script_exclusions = []
         self.scripts_view.confirm_scope(False)
         self.scripts_view.set_launch_pending(True)
         self._finish_readiness_start()

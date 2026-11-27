@@ -407,6 +407,10 @@ class ScriptsView(ttk.Frame):
         )
         self._lbl_run_id.pack(side=tk.RIGHT)
 
+        self._lbl_run_exclusions = ttk.Label(
+            self._card_run, style="Warning.TLabel", justify=tk.LEFT, wraplength=760,
+        )
+
         # Рамка частичного итога (выводится ТОЛЬКО после завершения всех целей)
         self._partial_summary_frame = ttk.Frame(
             self._card_run,
@@ -614,6 +618,7 @@ class ScriptsView(ttk.Frame):
                 style="Status.TLabel",
             )
             self._lbl_run_id.configure(text="")
+            self._lbl_run_exclusions.pack_forget()
             self._partial_summary_frame.pack_forget()
             self._btn_cancel.configure(state="disabled")
             self._update_start_button_state()
@@ -623,11 +628,22 @@ class ScriptsView(ttk.Frame):
         run_id = str(self._current_run.get("run_id", ""))
         targets = self._current_run.get("targets", [])
 
+        plan = self._current_run.get("execution_plan")
         if run_id:
             scenario_label = SCENARIO_LABELS.get(self._current_run.get("scenario"), "")
-            self._lbl_run_id.configure(text=f"{scenario_label} · ID: {run_id[:12]}…" if scenario_label else f"ID: {run_id[:12]}…")
+            run_label = f"{scenario_label} · ID: {run_id[:12]}…" if scenario_label else f"ID: {run_id[:12]}…"
+            if plan is not None:
+                run_label += f" · {plan['route'].upper()}"
+            self._lbl_run_id.configure(text=run_label)
         else:
             self._lbl_run_id.configure(text="")
+
+        if plan and plan["excluded"]:
+            reasons = "\n".join(f"{row['device_id']} — {row['reason']}" for row in plan["excluded"])
+            self._lbl_run_exclusions.configure(text=f"Исключено до запуска\n{reasons}")
+            self._lbl_run_exclusions.pack(fill=tk.X, pady=(0, 6), before=self._targets_report_container)
+        else:
+            self._lbl_run_exclusions.pack_forget()
 
         # Проверяем завершённость ВСЕХ целей
         all_terminal = bool(

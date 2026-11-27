@@ -83,6 +83,11 @@ def _error(message: str, code: int) -> int:
 def _display_report(report: dict) -> None:
     scenario = f"  {report['scenario']}" if report.get("scenario") else ""
     print(f"{report['run_id']}{scenario}  {report['status']}")
+    plan = report.get("execution_plan")
+    if plan is not None:
+        print(f"  route={plan['route']}")
+        for row in plan["excluded"]:
+            print(f"  {row['device_id']}  excluded  {row['reason']}")
     for target in report.get("targets", []):
         result = target.get("result") or {}
         detail = f"  {result['code']}" if result.get("code") else ""
@@ -147,12 +152,14 @@ def main(
                 print(json.dumps({
                     "schema_version": 1, "scenario": args.scenario, "scenario_version": definition.version,
                     "params": params, "targets": args.device,
-                    **({"transport_ids": transport_ids} if transport_ids is not None else {}),
+                    **({
+                        "transport_ids": transport_ids, "execution_plan": {"route": "usb", "excluded": []},
+                    } if transport_ids is not None else {}),
                 }, ensure_ascii=False))
             else:
                 print(f"{args.scenario}  {', '.join(args.device)}  {json.dumps(params)}")
                 if transport_ids is not None:
-                    print("  ".join(f"{serial}={value}" for serial, value in transport_ids.items()))
+                    print("route=usb", *(f"{serial}={value}" for serial, value in transport_ids.items()), sep="  ")
             return 0
 
     try:

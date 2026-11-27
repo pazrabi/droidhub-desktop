@@ -6,6 +6,8 @@ import threading
 
 import pytest
 
+from desktop.readiness_scenario import READINESS
+from desktop.run_history import get_run
 from desktop.run_store import RunStore, SCHEMA_VERSION
 
 
@@ -121,6 +123,29 @@ class TestCreateRunDedup:
             params={"parallel": 2},
         )
         assert rid1 == rid2
+
+    def test_execution_plan_is_part_of_the_idempotency_key(self, db_path):
+        request = dict(scenario=READINESS, request_id="req-plan", targets=["d1"], params={})
+        plan = {"route": "usb", "excluded": [{"device_id": "d2", "reason": "Не авторизован"}]}
+        with RunStore(db_path) as store:
+            run_id = store.create_run(**request, execution_plan=plan)
+            assert store.lookup_request(**request, execution_plan=plan) == run_id
+            assert store.create_run(**request, execution_plan=plan) == run_id
+            with pytest.raises(ValueError, match="different snapshot"):
+                store.lookup_request(**request, execution_plan={"route": "usb", "excluded": []})
+            with pytest.raises(ValueError, match="уникальны"):
+                store.create_run(
+                    **{**request, "request_id": "invalid-plan"},
+                    execution_plan={"route": "usb", "excluded": [{"device_id": "d1", "reason": "Нет USB"}]},
+                )
+            assert get_run(db_path, run_id) == store.get_run(run_id)
+            assert get_run(db_path, run_id)["execution_plan"] == plan
+
+    def test_empty_usb_plan_can_retry_a_request_from_an_older_build(self, store):
+        request = dict(scenario=READINESS, request_id="req-old", targets=["d1"], params={})
+        run_id = store.create_run(**request)
+        assert store.lookup_request(**request, execution_plan={"route": "usb", "excluded": []}) == run_id
+        assert "execution_plan" not in store.get_run(run_id)
 
     def test_different_scenario_raises(self, store):
         store.create_run(

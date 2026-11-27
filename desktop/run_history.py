@@ -89,6 +89,12 @@ def get_run(path: str | Path, run_id: str) -> dict | None:
             scope = conn.execute("SELECT transport_ids FROM run_transport_scopes WHERE run_id=?", (run_id,)).fetchone()
             if scope is not None:
                 report["transport_ids"] = json.loads(scope["transport_ids"])
+        if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='run_execution_plans'"
+        ).fetchone():
+            plan = conn.execute("SELECT execution_plan FROM run_execution_plans WHERE run_id=?", (run_id,)).fetchone()
+            if plan is not None:
+                report["execution_plan"] = json.loads(plan["execution_plan"])
         progress = {}
         if row["status"] == "running" and conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='run_events'"

@@ -1,4 +1,4 @@
-"""Validate the USB sessions confirmed for a scenario's exact set of targets."""
+"""Validate the route, targets and exclusions confirmed for a scenario."""
 
 from __future__ import annotations
 
@@ -24,3 +24,28 @@ def validate_transport_ids(
     ):
         raise ValueError("Укажите уникальный ADB transport_id для каждой цели.")
     return dict(transport_ids)
+
+
+def validate_execution_plan(targets: Sequence[str], plan: dict | None) -> dict | None:
+    if plan is None:
+        return None
+    if not isinstance(plan, dict) or set(plan) != {"route", "excluded"} or plan["route"] != "usb":
+        raise ValueError("План запуска должен использовать USB-маршрут.")
+    if not isinstance(plan["excluded"], list):
+        raise ValueError("Укажите список исключённых телефонов с причинами.")
+    seen = set(targets)
+    excluded = []
+    for row in plan["excluded"]:
+        if not isinstance(row, dict) or set(row) != {"device_id", "reason"}:
+            raise ValueError("Укажите идентификатор и причину исключения телефона.")
+        device_id, reason = row["device_id"], row["reason"]
+        if not all(
+            isinstance(value, str) and value and value == value.strip() and value.isprintable()
+            for value in (device_id, reason)
+        ):
+            raise ValueError("Укажите непустые идентификатор и причину исключения телефона.")
+        if device_id in seen:
+            raise ValueError("Идентификаторы целей и исключённых телефонов должны быть уникальны.")
+        seen.add(device_id)
+        excluded.append({"device_id": device_id, "reason": reason})
+    return {"route": plan["route"], "excluded": excluded}

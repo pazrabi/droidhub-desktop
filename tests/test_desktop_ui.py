@@ -776,6 +776,8 @@ def test_scripts_from_park_records_partial_run_and_retries_only_failed_phone(tk_
         app._render_devices(devices)
         app.park_view.select_all_visible()
         app.park_view.run_script_for_selected()
+        excluded = [{"device_id": "GAMMA", "reason": "Ожидает разрешения USB"}]
+        app._sync_script_targets(["ALPHA", "BETA"], excluded=excluded)
         assert app.notebook.select() == str(app.tab_scripts)
         assert app.tab_scripts.select() == str(app.scripts_view)
         assert not app.scripts_view.start_run()
@@ -791,6 +793,8 @@ def test_scripts_from_park_records_partial_run_and_retries_only_failed_phone(tk_
         first = await_run(app)
         assert first["status"] == "partial"
         assert first["transport_ids"] == {"ALPHA": "1", "BETA": "2"}
+        assert first["execution_plan"] == {"route": "usb", "excluded": excluded}
+        assert "GAMMA — Ожидает разрешения USB" in app.scripts_view._lbl_run_exclusions.cget("text")
         assert app.scripts_view.is_partial_summary_visible()
         assert [row["status"] for row in first["targets"]] == ["succeeded", "failed"]
         assert first["targets"][1]["result"]["code"] == "BATTERY_LOW"
@@ -800,6 +804,7 @@ def test_scripts_from_park_records_partial_run_and_retries_only_failed_phone(tk_
         app.scripts_view.retry_target("BETA")
         retry = await_run(app)
         assert retry["parent_run_id"] == first["run_id"]
+        assert retry["execution_plan"] == {"route": "usb", "excluded": []}
         assert retry["status"] == "succeeded"
         assert [row["device_id"] for row in retry["targets"]] == ["BETA"]
         assert calls.count("1") == 2

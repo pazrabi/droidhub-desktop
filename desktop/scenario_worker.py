@@ -19,7 +19,7 @@ from desktop.readiness_usb_probe import USBReadinessProbe
 from desktop.run_history import get_run
 from desktop.run_store import RunStore
 from desktop.scenario_registry import SCENARIOS
-from desktop.scenario_scope import validate_transport_ids
+from desktop.scenario_scope import validate_execution_plan, validate_transport_ids
 
 _ACTIVE = {"queued", "running"}
 _POLL_SECONDS = 0.1
@@ -39,7 +39,7 @@ def _publish(directory: Path, result: dict) -> None:
 def start_run(
     path: str | Path, serials: list[str], *, scenario: str, request_id: str | None = None,
     parent_run_id: str | None = None, adb_path: str | None = None,
-    transport_ids: dict[str, str] | None = None, **parameters,
+    transport_ids: dict[str, str] | None = None, execution_plan: dict | None = None, **parameters,
 ) -> str:
     """Return the new or existing run ID after the worker claims the journal."""
     definition = SCENARIOS.get(scenario)
@@ -54,6 +54,9 @@ def start_run(
     if len(serials) != len(set(serials)):
         raise ValueError("Серийные номера устройств должны быть уникальны.")
     scope = validate_transport_ids(serials, transport_ids)
+    if execution_plan is None:
+        execution_plan = {"route": "usb", "excluded": []}
+    plan = validate_execution_plan(serials, execution_plan)
     path = Path(path).expanduser().resolve()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="droidhub-scenario-") as temp:
@@ -67,6 +70,7 @@ def start_run(
             "targets": serials,
             "params": params,
             "transport_ids": scope,
+            "execution_plan": plan,
             "adb_path": os.path.abspath(adb_path) if adb_path else None,
         }), encoding="utf-8")
         bundled = getattr(sys, "frozen", False)
@@ -112,6 +116,7 @@ def worker_main(directory: Path) -> int:
         if definition is None or definition.version != request["scenario_version"]:
             raise ValueError("Версия запрошенного сценария недоступна.")
         request["transport_ids"] = validate_transport_ids(request["targets"], request.get("transport_ids"))
+        request["execution_plan"] = validate_execution_plan(request["targets"], request.get("execution_plan"))
         _execute(directory, path, adb_path, request)
     except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
         # Preserve an acknowledged start even if execution later fails.
@@ -138,7 +143,7 @@ def _execute(directory: Path, path: str, adb_path: str | None, request: dict) ->
                     run_id = runner.start(
                         request["targets"], scenario=request["scenario"], request_id=request["request_id"],
                         parent_run_id=request["parent_run_id"], transport_ids=request["transport_ids"],
-                        **request["params"],
+                        execution_plan=request["execution_plan"], **request["params"],
                     )
                     _publish(directory, {"run_id": run_id})
                     runner.wait()

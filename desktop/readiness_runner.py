@@ -47,7 +47,8 @@ class ReadinessRunner:
 
     def start(
         self, target_ids: list[str], *, request_id: str, parent_run_id: str | None = None,
-        scenario: str = READINESS, transport_ids: dict[str, str] | None = None, **parameters,
+        scenario: str = READINESS, transport_ids: dict[str, str] | None = None,
+        execution_plan: dict | None = None, **parameters,
     ) -> str:
         definition = SCENARIOS.get(scenario)
         if definition is None:
@@ -60,7 +61,7 @@ class ReadinessRunner:
         request = {
             "scenario": scenario, "request_id": request_id, "targets": target_ids,
             "params": params, "parent_run_id": parent_run_id, "scenario_version": definition.version,
-            "transport_ids": transport_ids,
+            "transport_ids": transport_ids, "execution_plan": execution_plan,
         }
         with self._lock, ExitStack() as stack:
             if self._closed:
