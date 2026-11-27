@@ -58,7 +58,7 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument("--transport", action="append", metavar="SERIAL=ID",
                              help="Require the confirmed USB session for each target, repeatable")
         command.add_argument("--adb-server-instance", metavar="ID",
-                             help="Require the macOS local ADB server instance from the USB plan")
+                             help="Require the local ADB server instance from the USB plan")
         command.add_argument("--request-id", help="Reuse the same identifier when repeating a start request")
         command.add_argument(
             "--confirm", nargs="+", required=True, metavar="SERIAL",

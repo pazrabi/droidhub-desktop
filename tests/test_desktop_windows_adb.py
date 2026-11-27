@@ -1,8 +1,14 @@
+from contextlib import contextmanager
 from io import BytesIO
+import socket
+import subprocess
+import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from desktop.adb_server_instance import local_adb_server_instance
+from desktop.windows_adb_listener import read_windows_listener_instance
 from desktop.windows_adb import read_local_transport_types
 
 
@@ -46,3 +52,64 @@ def test_partial_reads_share_one_deadline(monkeypatch):
         conn.recv.return_value = b"OK"
         assert read_local_transport_types(timeout=1.0) == {}
         conn.recv.assert_called_once_with(8)
+
+
+def test_windows_adb_instance_is_sensitive_to_process_creation_time(monkeypatch):
+    monkeypatch.setattr("desktop.adb_server_instance.sys.platform", "win32")
+    monkeypatch.setattr("desktop.adb_server_instance.os.environ", {})
+    with patch("desktop.windows_adb_listener.read_windows_listener_instance") as read:
+        read.side_effect = [(42, 100), (42, 100), (42, 101), None]
+        original = local_adb_server_instance()
+        assert original and len(original) == 64
+        assert local_adb_server_instance() == original
+        assert local_adb_server_instance() != original
+        assert local_adb_server_instance() is None
+        monkeypatch.setenv("ADB_SERVER_SOCKET", "tcp:localhost:5038")
+        assert local_adb_server_instance() is None
+        assert read.call_count == 4
+
+
+@contextmanager
+def _loopback_listener(host: str, port: int):
+    code = """
+import socket
+import sys
+host, port = sys.argv[1], int(sys.argv[2])
+family = socket.AF_INET6 if ":" in host else socket.AF_INET
+with socket.socket(family, socket.SOCK_STREAM) as server:
+    server.bind((host, port))
+    server.listen()
+    print(server.getsockname()[1], flush=True)
+    sys.stdin.read()
+"""
+    with subprocess.Popen(
+        [sys.executable, "-u", "-c", code, host, str(port)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    ) as child:
+        try:
+            output = child.stdout.readline().strip()
+            assert output.isdecimal(), child.stderr.read()
+            yield child.pid, int(output)
+        finally:
+            child.stdin.close()
+            try:
+                child.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Native Windows IP Helper API")
+@pytest.mark.parametrize("host", ["127.0.0.1", "::1"])
+def test_native_listener_recognizes_replacement_on_same_port(host):
+    if host == "::1" and not socket.has_ipv6:
+        pytest.skip("IPv6 unavailable")
+    with _loopback_listener(host, 0) as (pid, port):
+        first = read_windows_listener_instance(port, timeout=2)
+        assert first is not None and first[0] == pid
+        assert read_windows_listener_instance(port, timeout=2) == first
+    assert read_windows_listener_instance(port, timeout=2) is None
+    with _loopback_listener(host, port) as (replacement_pid, _):
+        replacement = read_windows_listener_instance(port, timeout=2)
+        assert replacement is not None and replacement[0] == replacement_pid
+        assert replacement != first
