@@ -19,7 +19,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from uuid import uuid4
 
-from desktop import theme
+from desktop import __version__, theme
 from desktop.adb_client import AdbClient, DeviceInfo, is_network_serial
 from desktop.android_network import inspect_android_network
 from desktop.controller import AppController
@@ -308,10 +308,12 @@ class DesktopApp:
         bottom_frame.pack(fill=tk.X, side=tk.BOTTOM)
         tk.Frame(self.root, height=1, bg=theme.BORDER_SUBTLE).pack(fill=tk.X, side=tk.BOTTOM)
 
+        self.version_label = ttk.Label(bottom_frame, text=__version__, style="Status.TLabel")
+        self.version_label.pack(side=tk.RIGHT)
         self.summary_label = ttk.Label(bottom_frame, text="Поиск устройств…", style="Status.TLabel")
         self.summary_label.pack(side=tk.LEFT)
         self.scrcpy_status_label = ttk.Label(bottom_frame, style="Status.TLabel")
-        self.scrcpy_status_label.pack(side=tk.RIGHT)
+        self.scrcpy_status_label.pack(side=tk.RIGHT, padx=(0, 16))
         self.adb_status_label = ttk.Label(bottom_frame, style="Status.TLabel")
         self.adb_status_label.pack(side=tk.RIGHT, padx=16)
         self.hub_indicator = ttk.Label(bottom_frame, text="○ Hub: отключён", style="Status.TLabel")

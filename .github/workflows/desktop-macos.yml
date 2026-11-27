@@ -3,6 +3,7 @@ name: DroidHub Desktop macOS
 on:
   push:
     branches: [main]
+    tags: ['v[0-9]*']
   pull_request:
   workflow_dispatch:
 
@@ -30,6 +31,7 @@ jobs:
       - name: Test Desktop
         run: python -X faulthandler -m pytest -q
       - name: Build and verify the application
+        id: build
         shell: bash
         run: |
           set -euo pipefail
@@ -43,11 +45,13 @@ jobs:
             --dist-dir "$RUNNER_TEMP/dist" --work-dir "$RUNNER_TEMP/build"
           bundle="$RUNNER_TEMP/dist/DroidHub.app"
           python scripts/verify_desktop_macos.py "$bundle"
-          "$bundle/Contents/MacOS/DroidHub" --build-info
-          ditto -c -k --sequesterRsrc --keepParent "$bundle" "$RUNNER_TEMP/DroidHub-macOS-arm64.zip"
+          "$bundle/Contents/MacOS/DroidHub" --build-info > "$RUNNER_TEMP/desktop-build.json"
+          release_version=$(python -m desktop.build_metadata "$RUNNER_TEMP/desktop-build.json")
+          echo "version=$release_version" >> "$GITHUB_OUTPUT"
+          ditto -c -k --sequesterRsrc --keepParent "$bundle" "$RUNNER_TEMP/DroidHub-$release_version-macOS-arm64.zip"
       - uses: actions/upload-artifact@v4
         with:
-          name: DroidHub-macOS-arm64
-          path: ${{ runner.temp }}/DroidHub-macOS-arm64.zip
+          name: DroidHub-${{ steps.build.outputs.version }}-macOS-arm64
+          path: ${{ runner.temp }}/DroidHub-${{ steps.build.outputs.version }}-macOS-arm64.zip
           if-no-files-found: error
           retention-days: 30

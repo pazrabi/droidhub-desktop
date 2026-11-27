@@ -138,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         print(f"Установка DroidHub: {exc}", file=sys.stderr)
         return 1
-    print(f"Установлен DroidHub {info['commit'][:12]} в {target}")
+    print(f"Установлен DroidHub {info['version']} ({info['commit'][:12]}) в {target}")
     return 0
 
 

@@ -27,7 +27,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, call, patch
 
-from desktop import theme
+from desktop import __version__, theme
 from desktop.controller import AppController, BinaryInfo, DeviceInfo
 from desktop.device_groups import DeviceGroupStore
 from desktop.hub_client import HubClientError, HubDevice
@@ -441,6 +441,10 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
         self.assertEqual(self.app.preview_grid._open_btn.winfo_manager(), "pack")
         self.assertEqual(self.app.preview_grid._btn_manage_groups.winfo_manager(), "pack")
         self.assertEqual(self.app.preview_grid._group_combobox.winfo_manager(), "pack")
+        version_label = self.app.version_label
+        self.assertEqual(version_label.cget("text"), __version__)
+        self.assertEqual(version_label.pack_info()["side"], "right")
+        self.assertEqual(ttk.Style().lookup(version_label.cget("style"), "font"), theme.SMALL_FONT)
 
         # Широкий режим 1200x700
         self.root.geometry("1200x700")
