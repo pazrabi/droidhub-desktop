@@ -243,9 +243,9 @@ python -m desktop.run_cli check --scenario package_check --device SERIAL --confi
 
 Привязки сохраняются в отчёте. При смене USB-сессии исполнитель завершает цель с кодом `USB_SESSION_CHANGED`. Обновите план и подтвердите текущие подключения, если хотите запустить проверку заново. `transport_id` относится к текущему серверу ADB. После перезапуска ADB снимите новый план.
 
-На macOS и Windows GUI запоминает экземпляр локального ADB вместе с USB-подключениями. Поддерживаются стандартный и нестандартные loopback TCP-порты, в том числе `ADB_SERVER_SOCKET=tcp:45037`, `tcp:127.0.0.1:45037` и `tcp:[::1]:45037`. `ADB_SERVER_SOCKET` имеет приоритет над `ANDROID_ADB_SERVER_ADDRESS` и `ANDROID_ADB_SERVER_PORT`. При смене экземпляра исполнитель останавливает проверку, даже если номера транспортов совпали.
+На macOS и Windows GUI запоминает экземпляр локального ADB вместе с USB-подключениями. Поддерживаются стандартный и нестандартные loopback TCP-порты, в том числе `ADB_SERVER_SOCKET=tcp:45037`, `tcp:127.0.0.1:45037` и `tcp:[::1]:45037`. На macOS также поддерживаются Unix-сокеты с абсолютным путём, например `ADB_SERVER_SOCKET=localfilesystem:/tmp/adb.sock` или `local:/tmp/adb.sock`. `ADB_SERVER_SOCKET` имеет приоритет над `ANDROID_ADB_SERVER_ADDRESS` и `ANDROID_ADB_SERVER_PORT`. При смене экземпляра исполнитель останавливает проверку, даже если номера транспортов совпали.
 
-В CLI `plan --snapshot-usb --json` добавляет `execution_plan.adb_server_instance`, когда владелец локального TCP-порта определён однозначно. Передавайте значение как `--adb-server-instance ID` вместе с `--transport` в `start` или `check`. Для удалённых адресов и Unix-сокетов сохраняется проверка `transport_id`.
+В CLI `plan --snapshot-usb --json` добавляет `execution_plan.adb_server_instance`, когда владелец локального TCP-порта или Unix-сокета определён однозначно. Передавайте значение как `--adb-server-instance ID` вместе с `--transport` в `start` или `check`. Для удалённых адресов и неподдерживаемых сокетов сохраняется проверка `transport_id`.
 
 Отчёт новых запусков содержит `execution_plan` с USB-маршрутом и исключёнными телефонами. В GUI причины видны в отчёте из истории. В CLI их показывает `status`, в том числе с `--json`.
 

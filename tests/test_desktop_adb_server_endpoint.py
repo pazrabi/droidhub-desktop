@@ -1,7 +1,12 @@
+import socket
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
 import pytest
 
-from desktop.adb_server_endpoint import local_adb_tcp_endpoint
-from desktop.adb_server_instance import _macos_listener_pids
+from desktop.adb_server_endpoint import local_adb_tcp_endpoint, local_adb_unix_socket_path
+from desktop.adb_server_instance import _macos_listener_pids, local_adb_server_instance
 
 
 @pytest.mark.parametrize(("env", "expected"), [
@@ -23,6 +28,50 @@ from desktop.adb_server_instance import _macos_listener_pids
 def test_resolves_only_unambiguous_loopback_tcp_env(monkeypatch, env, expected):
     monkeypatch.setattr("desktop.adb_server_endpoint.os.environ", env)
     assert local_adb_tcp_endpoint() == expected
+
+
+@pytest.mark.parametrize(("spec", "expected"), [
+    ("localfilesystem:/tmp/adb.sock", "/tmp/adb.sock"),
+    ("local:/tmp/adb.sock", "/tmp/adb.sock"),
+    ("localfilesystem:relative.sock", None),
+    ("localfilesystem:", None),
+    ("localabstract:adb", None),
+    ("localreserved:/tmp/adb.sock", None),
+    ("tcp:5037", None),
+    ("", None),
+])
+def test_resolves_absolute_unix_socket_env(monkeypatch, spec, expected):
+    monkeypatch.setenv("ADB_SERVER_SOCKET", spec)
+    monkeypatch.setenv("ANDROID_ADB_SERVER_PORT", "55037")
+    assert local_adb_unix_socket_path() == expected
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Darwin peer credentials")
+def test_macos_unix_instance_tracks_the_listener_at_the_configured_path(monkeypatch):
+    with TemporaryDirectory(dir="/tmp") as directory:
+        path = Path(directory) / "adb.sock"
+        monkeypatch.setenv("ADB_SERVER_SOCKET", f"localfilesystem:{path}")
+        assert local_adb_server_instance() is None
+        path.touch()
+        assert local_adb_server_instance() is None
+        path.unlink()
+
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+            listener.bind(str(path))
+            listener.listen(4)
+            first = local_adb_server_instance(timeout=2)
+            assert first is not None
+            monkeypatch.setenv("ADB_SERVER_SOCKET", f"local:{path}")
+            assert local_adb_server_instance(timeout=2) == first
+            path.rename(path.with_name("previous.sock"))
+
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as replacement:
+                replacement.bind(str(path))
+                replacement.listen(4)
+                second = local_adb_server_instance(timeout=2)
+                assert second is not None and second != first
+
+        assert local_adb_server_instance() is None
 
 
 def test_macos_listener_filters_address_and_family():

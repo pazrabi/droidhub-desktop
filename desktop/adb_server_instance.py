@@ -4,11 +4,18 @@ from __future__ import annotations
 
 from hashlib import sha256
 import os
+import socket
+import stat
+import struct
 import subprocess
 import sys
 from time import monotonic
 
-from desktop.adb_server_endpoint import local_adb_tcp_endpoint
+from desktop.adb_server_endpoint import local_adb_tcp_endpoint, local_adb_unix_socket_path
+
+# Darwin sys/un.h. Python does not expose these on all macOS builds.
+_SOL_LOCAL = 0
+_LOCAL_PEERPID = 2
 
 
 def _macos_listener_pids(output: str, host: str, port: int) -> set[str]:
@@ -32,9 +39,45 @@ def _macos_listener_pids(output: str, host: str, port: int) -> set[str]:
     return owners
 
 
+def _macos_process_started(pid: str, deadline: float) -> str:
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        return ""
+    return subprocess.check_output(
+        ["/bin/ps", "-p", pid, "-o", "lstart="],
+        stderr=subprocess.DEVNULL, text=True, timeout=remaining, env={**os.environ, "LC_ALL": "C", "TZ": "UTC"},
+    ).strip()
+
+
+def _macos_unix_instance(path: str, timeout: float) -> str | None:
+    deadline = monotonic() + timeout
+    try:
+        before = os.stat(path)
+        remaining = deadline - monotonic()
+        if not stat.S_ISSOCK(before.st_mode) or remaining <= 0:
+            return None
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            connection.settimeout(remaining)
+            connection.connect(path)
+            peer_pid = connection.getsockopt(_SOL_LOCAL, _LOCAL_PEERPID, struct.calcsize("=i"))
+            (pid,) = struct.unpack("=i", peer_pid)
+            if pid <= 0:
+                return None
+            started = _macos_process_started(str(pid), deadline)
+            after = os.stat(path)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    node = (before.st_dev, before.st_ino)
+    if not started or node != (after.st_dev, after.st_ino):
+        return None
+    return sha256(f"unix:{pid}:{started}:{node[0]}:{node[1]}:".encode("ascii") + os.fsencode(path)).hexdigest()
+
+
 def local_adb_server_instance(timeout: float = 0.5) -> str | None:
     endpoint = local_adb_tcp_endpoint()
     if endpoint is None:
+        if sys.platform == "darwin" and (path := local_adb_unix_socket_path()) is not None:
+            return _macos_unix_instance(path, timeout)
         return None
     host, port = endpoint
     # Preserve tokens already saved by earlier Desktop versions for default ADB.
@@ -57,14 +100,10 @@ def local_adb_server_instance(timeout: float = 0.5) -> str | None:
             stderr=subprocess.DEVNULL, text=True, timeout=timeout,
         )
         owners = _macos_listener_pids(output, host, port)
-        remaining = deadline - monotonic()
-        if len(owners) != 1 or remaining <= 0:
+        if len(owners) != 1:
             return None
         pid = owners.pop()
-        started = subprocess.check_output(
-            ["/bin/ps", "-p", pid, "-o", "lstart="],
-            stderr=subprocess.DEVNULL, text=True, timeout=remaining, env={**os.environ, "LC_ALL": "C", "TZ": "UTC"},
-        ).strip()
+        started = _macos_process_started(pid, deadline)
     except (OSError, subprocess.SubprocessError):
         return None
     return sha256(f"{pid}:{started}{suffix}".encode("ascii")).hexdigest() if started else None

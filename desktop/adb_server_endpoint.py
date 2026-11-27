@@ -1,4 +1,4 @@
-"""Resolve the supported loopback TCP endpoints of the ADB client."""
+"""Resolve the supported local endpoints of the ADB client."""
 
 from __future__ import annotations
 
@@ -39,3 +39,11 @@ def local_adb_tcp_endpoint() -> tuple[str, int] | None:
     if not host.is_loopback or "%" in address:
         return None
     return str(host), int(port)
+
+
+def local_adb_unix_socket_path() -> str | None:
+    spec = os.environ.get("ADB_SERVER_SOCKET", "")
+    kind, _, path = spec.partition(":")
+    if kind in {"local", "localfilesystem"} and path.startswith("/"):
+        return path
+    return None
