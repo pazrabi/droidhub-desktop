@@ -347,12 +347,25 @@ class TestBindingMapAndMerging(unittest.TestCase):
         self.assertEqual(len(inventory), 2)
         self.assertEqual(inventory[0].key, "usb:s1")
         self.assertIsNone(inventory[0].hub_id)
-        self.assertEqual(inventory[1].key, "hub:h1")
+        self.assertEqual(inventory[1].key, "usb:unknown-serial")
+        self.assertEqual(inventory[1].device_id, "unknown-serial")
         self.assertIsNone(inventory[1].usb_serial)
+        self.assertEqual(inventory[1].routes, ("Hub",))
 
 
 class TestCollisions(unittest.TestCase):
     """Проверка обработки коллизий привязок."""
+
+    def test_duplicate_endpoint_records_do_not_inherit_a_saved_identity(self) -> None:
+        usb = {"serial": "s1", "state": "device"}
+        hub = {"id": "h1", "online": True}
+        for usb_rows, hub_rows in (([usb, usb], [hub]), ([usb], [hub, hub]), ([], [hub, hub])):
+            with self.subTest(usb_rows=usb_rows, hub_rows=hub_rows):
+                inventory = build_park_inventory(usb_rows, hub_rows, hub_to_usb={"h1": "s1"})
+                self.assertEqual(inventory[-1].key, "hub:h1")
+                self.assertEqual(inventory[-1].routes, ("Hub",))
+                if usb_rows:
+                    self.assertEqual(inventory[0].routes, ("USB",))
 
     def test_collision_two_hubs_to_one_serial(self) -> None:
         # При коллизии две Hub-цели привязаны к одному serial:

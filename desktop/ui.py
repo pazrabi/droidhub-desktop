@@ -1191,13 +1191,16 @@ class DesktopApp:
         mapping: dict[str, str] = {}
         if self._link_service is not None and self._link_service.registry is not None:
             try:
-                mapping = {link.hub_id: link.serial for link in self._link_service.registry.list()}
+                mapping = {
+                    link.hub_id: link.serial for link in self._link_service.registry.list()
+                    if not is_network_serial(link.serial)
+                }
             except (DeviceLinkError, OSError, sqlite3.Error):
                 logger.warning("Не удалось прочитать сохранённые соответствия USB и Hub")
 
         usb_devices = [device for device in self._link_usb_devices if self.preview_grid._is_usb_device(device)]
         inventory = build_park_inventory(
-            self.preview_grid.inventory_usb_rows(usb_devices),
+            usb_devices,
             self._link_hub_devices,
             hub_to_usb=mapping,
             hub_stale=self._link_hub_stale,
@@ -1227,9 +1230,7 @@ class DesktopApp:
             return "unavailable"
         if hub_id is None:
             return "unlinked"
-        if self._link_hub_stale:
-            return "stale"
-        return "available" if any(dev.id == hub_id and dev.online for dev in self._link_hub_devices) else "unavailable"
+        return "unavailable"
 
     def _refresh_phone_card(self, _event: tk.Event | None = None) -> None:
         selection = self.park_view.tree.selection()
@@ -2104,11 +2105,7 @@ class DesktopApp:
         self._sync_display_names()
 
     def _sync_display_names(self) -> None:
-        names = self._accepted_device_names | self._local_device_names
-        if callable(getattr(self.preview_grid, "set_device_names", None)):
-            self.preview_grid.set_device_names(names)
-        self.park_view.set_names(names)
-        self._refresh_phone_card()
+        self.park_view.set_names(self._local_device_names)
         self._update_park_inventory()
 
     def _on_dialog_destroy(self, event: tk.Event, dialog: tk.Toplevel) -> None:

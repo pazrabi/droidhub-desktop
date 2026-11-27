@@ -17,7 +17,7 @@ class ParkDevice:
     """Неизменяемое представление устройства в объединенном парке DroidHub.
 
     Поля:
-    - key: уникальный строковый ключ с префиксом 'usb:' или 'hub:'
+    - key: стабильный ключ привязанного телефона с префиксом 'usb:'; для отдельного Hub — 'hub:'
     - name: имя устройства (пользовательское или имя из Hub/USB)
     - model: модель устройства (форматированная или исходная)
     - usb_serial: серийный номер USB/ADB (или None для Hub-only)
@@ -37,6 +37,11 @@ class ParkDevice:
     hub_online: bool = False
     hub_stale: bool = False
     battery: Optional[int] = None
+
+    @property
+    def device_id(self) -> str:
+        """Ключ выбора, имён и групп, сохраняющий прежние USB-серийные номера."""
+        return self.key.removeprefix("usb:")
 
     @property
     def routes(self) -> Tuple[str, ...]:
@@ -254,6 +259,7 @@ def build_park_inventory(
     - детерминированный порядок: сначала USB-устройства (с подтянутыми Hub-данными),
       затем оставшиеся Hub-only устройства.
     - объединение только при явной однозначной связи (1:1 через hub_to_usb).
+    - при отсутствии USB однозначная связь сохраняет ключ телефона за записью Hub.
     - при коллизии (несколько Hub-целей на один serial) объединение не выполняется,
       ни одна произвольная цель не выбирается.
     - значения 0 (заряд) и False (статусы) сохраняются корректно.
@@ -272,7 +278,10 @@ def build_park_inventory(
             if row is None:
                 continue
             serial = _extract_str(row, "serial")
-            if not serial or serial in seen_usb_serials:
+            if not serial:
+                continue
+            if serial in seen_usb_serials:
+                collided_serials.add(serial)
                 continue
             seen_usb_serials.add(serial)
 
@@ -298,13 +307,17 @@ def build_park_inventory(
     # 2. Сбор уникальных Hub-устройств с сохранением порядка
     unique_hub: list[_ParsedHub] = []
     seen_hub_ids: set[str] = set()
+    collided_hub_ids: set[str] = set()
 
     if hub_rows is not None:
         for row in hub_rows:
             if row is None:
                 continue
             hub_id = _extract_str(row, "id")
-            if not hub_id or hub_id in seen_hub_ids:
+            if not hub_id:
+                continue
+            if hub_id in seen_hub_ids:
+                collided_hub_ids.add(hub_id)
                 continue
             seen_hub_ids.add(hub_id)
 
@@ -324,16 +337,17 @@ def build_park_inventory(
             )
 
     hub_by_id = {h.id: h for h in unique_hub}
-    usb_by_serial = {u.serial: u for u in unique_usb}
+    resolved_links = {
+        hub_id: serial for hub_id, serial in clean_map.items()
+        if serial not in collided_serials and hub_id not in collided_hub_ids
+    }
 
     # 3. Вычисление однозначных привязок 1:1
     merged_usb_to_hub: dict[str, str] = {}
     merged_hub_ids: set[str] = set()
 
-    for h_id, u_ser in clean_map.items():
-        if u_ser in collided_serials:
-            continue
-        if u_ser in usb_by_serial and h_id in hub_by_id:
+    for h_id, u_ser in resolved_links.items():
+        if u_ser in seen_usb_serials and h_id in hub_by_id:
             merged_usb_to_hub[u_ser] = h_id
             merged_hub_ids.add(h_id)
 
@@ -379,9 +393,10 @@ def build_park_inventory(
     for h in unique_hub:
         if h.id in merged_hub_ids:
             continue
+        linked_serial = resolved_links.get(h.id)
         result.append(
             ParkDevice(
-                key=f"hub:{h.id}",
+                key=f"usb:{linked_serial}" if linked_serial else f"hub:{h.id}",
                 name=h.name,
                 model=h.model,
                 usb_serial=None,

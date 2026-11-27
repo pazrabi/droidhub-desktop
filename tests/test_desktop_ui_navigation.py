@@ -420,17 +420,49 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
         grid.set_filter("all")
         self.assertEqual([device.serial for device in grid.preview_targets()], ["USB_ALPHA"])
 
+        grid.select_device("USB_ALPHA")
         self.app._link_usb_devices = []
         self.app._update_park_inventory()
         self.assertEqual(set(grid._cards), {"USB_ALPHA", "hub:hub_02"})
-        self.assertEqual(grid._cards["USB_ALPHA"].status, "Нет связи")
+        self.assertIs(grid._cards["USB_ALPHA"], usb_card)
+        self.assertEqual(usb_card.status, "Hub · Данные устарели")
+        self.assertFalse(usb_card._has_usb)
+        self.assertEqual(grid.get_launch_targets_and_excluded(), ([], [
+            {"device_id": "USB_ALPHA", "reason": "Для сценария требуется USB-подключение"},
+        ]))
 
         self.app._reset_link_server()
         self.assertEqual(set(grid._cards), {"USB_ALPHA"})
+        self.assertIs(grid._cards["USB_ALPHA"], usb_card)
+        self.assertEqual(usb_card.status, "Нет связи")
 
         self.assertEqual(self.app.hub_indicator.winfo_manager(), "")
         self.assertEqual(self.app.notebook.tab(self.app.tab_hub, "state"), "hidden")
         self.assertFalse(hasattr(grid, "_hub_btn"))
+
+    def test_linked_phone_keeps_its_card_and_group_when_usb_arrives_after_hub(self) -> None:
+        self.app._requested_devices_url = DEFAULT_HUB_URL + "/api/devices"
+        self.app._links_url = self.app._requested_devices_url
+        self.app._link_service = MagicMock()
+        self.app._link_service.registry.list.return_value = [SimpleNamespace(hub_id="hub_01", serial="USB_ALPHA")]
+        self.group_store.create("Стенд", ["USB_ALPHA"])
+        self.app._handle_hub_success([HubDevice(id="hub_01", name="Alpha Hub", online=True)])
+
+        grid = self.app.preview_grid
+        card = grid._cards["USB_ALPHA"]
+        grid.set_names({"USB_ALPHA": "Телефон стенда"})
+        grid.reload_groups()
+        grid.select_group("Стенд")
+        self.assertEqual(grid.get_device("USB_ALPHA").name, "Телефон стенда")
+        self.assertEqual(grid.selected_device_ids(), ["USB_ALPHA"])
+        self.assertEqual(grid.visible_ready_selection(), [])
+
+        self.app._link_usb_devices = [make_device("USB_ALPHA")]
+        self.app._update_park_inventory()
+        self.assertEqual(list(grid._cards), ["USB_ALPHA"])
+        self.assertIs(grid._cards["USB_ALPHA"], card)
+        self.assertTrue(card._has_usb and card._has_hub)
+        self.assertEqual(grid.visible_ready_selection(), ["USB_ALPHA"])
 
     def test_compact_layout_940_540_and_wide_1200_700(self) -> None:
         """Проверка отсутствия клиппинга в 940×540 и корректного расширения в 1200×700."""

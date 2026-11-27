@@ -1239,12 +1239,13 @@ def test_ui_grid_optional_set_device_names_lifecycle(tk_root):
 
             # Успешный ответ сервера с HubDevice
             hub_dev = HubDevice(id="hub_id_1", name="Pixel Lab Unit 1")
-            app._link_hub_devices = [hub_dev]
+            app._link_hub_devices = [hub_dev, HubDevice(id="hub_id_net", name="Network record")]
 
             app._update_device_names()
 
             # Сетевое устройство отфильтровано, USB_SERIAL_1 сопоставлен
-            app.preview_grid.set_device_names.assert_called_with({"USB_SERIAL_1": "Pixel Lab Unit 1"})
+            assert app.preview_grid.inventory_device("USB_SERIAL_1").name == "Pixel Lab Unit 1"
+            assert app.preview_grid.inventory_device("192.168.1.50:5555") is None
             assert app._get_device_title("USB_SERIAL_1") == "Pixel Lab Unit 1"
 
             # 2. Кратковременный сбой на том же сервере: имена сохраняются

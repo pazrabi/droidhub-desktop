@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 import logging
 import sys
 import tkinter as tk
@@ -505,7 +505,6 @@ class PreviewGrid(tk.Frame):
         self._preview_sources: dict[str, str | None] = {}
         self._active_connections: dict[str, tuple[str, str | None, str | None]] = {}
         self.retain_disconnected: bool = False
-        self._offline_devices: dict[str, DeviceInfo] = {}
         self._known_devices_store: dict[str, Any] = {}
         self._pixel_scroll = sys.platform == "darwin"
         self._scroll_after_id: str | None = None
@@ -938,95 +937,42 @@ class PreviewGrid(tk.Frame):
                 filtered_usb.append(dev)
 
         self._usb_devices = filtered_usb
-        hub_only = [
-            DeviceInfo(
-                serial=item.key, state="hub_only",
-                state_display=self._hub_state(item),
-                is_ready=False, is_network=True, connection_type="Hub",
-                model=item.model or item.name,
-            )
-            for item in self._park_inventory.values()
-            if item.usb_serial is None
-        ]
-        display_devices = [*filtered_usb, *hub_only]
-        current_serials = {getattr(d, "serial", getattr(d, "device_id", "")) for d in display_devices}
-        new_devices_by_serial = {getattr(d, "serial", getattr(d, "device_id", "")): d for d in display_devices}
-        new_connections = {getattr(d, "serial", getattr(d, "device_id", "")): _device_connection_key(d) for d in display_devices}
-
-        # 1. Отслеживание известных устройств для get_device
-        for dev in filtered_usb:
-            s_id = getattr(dev, "serial", getattr(dev, "device_id", ""))
-            self._known_devices_store[s_id] = dev
-        for s in set(self._known_devices_store.keys()) - current_serials:
-            old_dev = self._known_devices_store[s]
-            self._known_devices_store[s] = DeviceInfo(
-                serial=s,
-                state="disconnected",
-                state_display="Нет связи",
-                is_ready=False,
-                is_network=getattr(old_dev, "is_network", False),
-                connection_type="USB",
-                model=getattr(old_dev, "model", s),
-                product=getattr(old_dev, "product", None),
-                device_code=getattr(old_dev, "device_code", None),
-                usb_info=getattr(old_dev, "usb_info", None),
-            )
-
-        # 2. Обработка отключившихся устройств
-        old_serials = set(self._cards.keys())
-        missing_serials = old_serials - current_serials
-        for serial in tuple(missing_serials):
-            if self._cards[serial].device.connection_type == "Hub":
-                self._cards.pop(serial).destroy()
-                self._selected_serials.discard(serial)
-                missing_serials.remove(serial)
-        if getattr(self, "retain_disconnected", False):
-            for s in missing_serials:
-                old_dev = self._devices_by_serial.get(s, self._known_devices_store.get(s))
-                offline_dev = DeviceInfo(
-                    serial=s,
-                    state="offline",
-                    state_display="Нет связи",
-                    is_ready=False,
-                    is_network=getattr(old_dev, "is_network", False),
-                    connection_type="USB",
-                    model=getattr(old_dev, "model", s),
-                    product=getattr(old_dev, "product", None),
-                    device_code=getattr(old_dev, "device_code", None),
-                    usb_info=getattr(old_dev, "usb_info", None),
+        display_by_serial = {
+            getattr(dev, "serial", getattr(dev, "device_id", "")): dev for dev in filtered_usb
+        }
+        self._known_devices_store.update(display_by_serial)
+        for device_id, item in self._park_inventory.items():
+            if item.usb_serial is None and device_id not in display_by_serial:
+                display_by_serial[device_id] = DeviceInfo(
+                    serial=device_id, state="hub_only",
+                    state_display=self._hub_state(item),
+                    is_ready=False, is_network=True, connection_type="Hub",
+                    model=item.model or item.name,
                 )
-                self._offline_devices[s] = offline_dev
-                if s in self._cards:
-                    card = self._cards[s]
-                    card.update_device(offline_dev)
-                    card.clear_preview()
-                    card.set_preview_source(None)
-                self._previews.pop(s, None)
-                self._preview_sources.pop(s, None)
-                self._active_connections.pop(s, None)
-        else:
-            for s in missing_serials:
-                if s in self._cards:
-                    self._cards[s].destroy()
-                    del self._cards[s]
-                self._previews.pop(s, None)
-                self._preview_sources.pop(s, None)
-                self._active_connections.pop(s, None)
-                self._selected_serials.discard(s)
 
-        # 3. Обновление devices_by_serial
-        for dev in filtered_usb:
-            s_id = getattr(dev, "serial", getattr(dev, "device_id", ""))
-            self._offline_devices.pop(s_id, None)
-        self._devices_by_serial = {getattr(d, "serial", getattr(d, "device_id", "")): d for d in display_devices}
-        if getattr(self, "retain_disconnected", False):
-            for s, off_dev in self._offline_devices.items():
-                if s not in self._devices_by_serial:
-                    self._devices_by_serial[s] = off_dev
+        if self.retain_disconnected:
+            for serial, old_dev in self._known_devices_store.items():
+                if serial not in display_by_serial:
+                    display_by_serial[serial] = DeviceInfo(
+                        serial=serial, state="offline", state_display="Нет связи",
+                        is_ready=False, is_network=False, connection_type="USB",
+                        model=getattr(old_dev, "model", serial),
+                        product=getattr(old_dev, "product", None),
+                        device_code=getattr(old_dev, "device_code", None),
+                        usb_info=getattr(old_dev, "usb_info", None),
+                    )
 
-        # 2. Обновление существующих или создание новых карточек
-        for dev in display_devices:
-            serial = getattr(dev, "serial", getattr(dev, "device_id", ""))
+        new_connections = {
+            serial: _device_connection_key(dev) for serial, dev in display_by_serial.items()
+        }
+        for serial in self._cards.keys() - display_by_serial.keys():
+            self._cards.pop(serial).destroy()
+            self._previews.pop(serial, None)
+            self._preview_sources.pop(serial, None)
+            self._selected_serials.discard(serial)
+
+        self._devices_by_serial = display_by_serial
+        for serial, dev in display_by_serial.items():
             old_conn = self._active_connections.get(serial)
             new_conn = new_connections.get(serial)
             is_reconnected = (old_conn is not None and old_conn != new_conn)
@@ -1044,8 +990,8 @@ class PreviewGrid(tk.Frame):
                     card.clear_preview()
                     card.set_preview_source(None)
                 elif not self._is_device_ready(dev):
-                    # Убирай кадр при потере готовности
                     self._previews.pop(serial, None)
+                    self._preview_sources.pop(serial, None)
                     card.clear_preview()
                     card.set_preview_source(None)
                 elif serial in self._previews:
@@ -1534,6 +1480,8 @@ class PreviewGrid(tk.Frame):
                         reason = "Требуется подтверждение RSA на телефоне"
                     elif state_raw in ("offline", "disconnected"):
                         reason = "Устройство офлайн (нет связи)"
+                    elif state_raw == "hub_only":
+                        reason = "Для сценария требуется USB-подключение"
                 excluded_targets.append({"device_id": s, "reason": reason})
 
         self._last_excluded_targets = excluded_targets
@@ -1541,17 +1489,6 @@ class PreviewGrid(tk.Frame):
 
     def get_last_excluded_targets(self) -> list[dict[str, str]]:
         return list(self._last_excluded_targets)
-
-    def inventory_usb_rows(self, devices: list[DeviceInfo]) -> list[DeviceInfo]:
-        """Сохраняет известные USB-цели в инвентаре после отключения."""
-        if not self.retain_disconnected:
-            return devices
-        connected = {device.serial for device in devices}
-        return [
-            *devices,
-            *(replace(device, state="offline", is_ready=False)
-              for serial, device in self._known_devices_store.items() if serial not in connected),
-        ]
 
     def _card_name(self, serial: str) -> str | None:
         item = self._park_inventory.get(serial)
@@ -1568,7 +1505,9 @@ class PreviewGrid(tk.Frame):
 
     def set_inventory(self, inventory: list[ParkDevice], devices: list[DeviceInfo]) -> None:
         """Отображает физические USB и отдельные карточки Hub в одной сетке."""
-        self._park_inventory = {item.usb_serial or item.key: item for item in inventory}
+        self._park_inventory = {}
+        for item in inventory:
+            self._park_inventory.setdefault(item.device_id, item)
         self.set_devices(devices)
 
     update_devices = set_devices
