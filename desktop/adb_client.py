@@ -47,6 +47,7 @@ class DeviceInfo:
     transport_id: str | None = None
     usb_info: str | None = None
     extra: dict[str, str] = field(default_factory=dict)
+    adb_server_instance: str | None = None
 
     @property
     def display_name(self) -> str:

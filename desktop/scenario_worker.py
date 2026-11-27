@@ -137,7 +137,10 @@ def _execute(directory: Path, path: str, adb_path: str | None, request: dict) ->
                 adb = find_adb(adb_path)
                 if not adb.found or not adb.path:
                     raise RuntimeError(adb.error or "ADB не найден.")
-                probe = USBReadinessProbe(adb.path, transport_ids=request["transport_ids"])
+                probe = USBReadinessProbe(
+                    adb.path, transport_ids=request["transport_ids"],
+                    adb_server_instance=(request["execution_plan"] or {}).get("adb_server_instance"),
+                )
                 runner = create_usb_runner(path, store, lambda: probe, writer_held=True)
                 try:
                     run_id = runner.start(

@@ -8,7 +8,7 @@ import sys
 
 from desktop.readiness_scenario import PHONE_DIAGNOSTICS, READINESS, USB_DIAGNOSTICS
 from desktop.scenario_registry import SCENARIOS
-from desktop.scenario_scope import validate_transport_ids
+from desktop.scenario_scope import validate_execution_plan, validate_transport_ids
 
 
 class _Parser(argparse.ArgumentParser):
@@ -57,6 +57,8 @@ def _parser() -> argparse.ArgumentParser:
     for command in (start, check):
         command.add_argument("--transport", action="append", metavar="SERIAL=ID",
                              help="Require the confirmed USB session for each target, repeatable")
+        command.add_argument("--adb-server-instance", metavar="ID",
+                             help="Require the macOS local ADB server instance from the USB plan")
         command.add_argument("--request-id", help="Reuse the same identifier when repeating a start request")
         command.add_argument(
             "--confirm", nargs="+", required=True, metavar="SERIAL",
@@ -65,14 +67,24 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _capture_usb_scope(serials: list[str]) -> dict:
+def _capture_usb_scope(serials: list[str]) -> tuple[dict, str | None]:
+    from desktop.adb_server_instance import local_adb_server_instance
     from desktop.binaries import find_adb
     from desktop.readiness_usb_probe import USBReadinessProbe
 
     adb = find_adb()
     if not adb.found or not adb.path:
         raise RuntimeError(adb.error or "ADB не найден.")
-    return validate_transport_ids(serials, USBReadinessProbe(adb.path).capture_transport_ids(serials, timeout=3))
+    before = local_adb_server_instance()
+    probe = USBReadinessProbe(adb.path)
+    bindings = probe.capture_transport_ids(serials, timeout=3)
+    after = local_adb_server_instance()
+    if before != after:
+        if after is None:
+            raise ValueError("Сервер ADB изменился во время подтверждения USB-плана.")
+        # adb devices may start ADB; resnapshot once against the running instance.
+        bindings = USBReadinessProbe(adb.path, adb_server_instance=after).capture_transport_ids(serials, timeout=3)
+    return bindings, after
 
 
 def _error(message: str, code: int) -> int:
@@ -116,6 +128,7 @@ def main(
     if args.command == "events" and not 0 <= args.after < 2**63:
         return _error("--after must be a non-negative SQLite cursor", 1)
     transport_ids = None
+    execution_plan = None
     if args.command in {"plan", "start", "check"}:
         if any(not serial or serial != serial.strip() for serial in args.device):
             return _error("invalid device serial", 1)
@@ -142,10 +155,22 @@ def main(
                 transport_ids = validate_transport_ids(args.device, {serial: value for serial, _, value in pairs})
             except ValueError as exc:
                 return _error(str(exc), 1)
+        if args.command != "plan" and args.adb_server_instance is not None:
+            if transport_ids is None:
+                return _error("--adb-server-instance requires --transport for all targets", 1)
+            try:
+                execution_plan = validate_execution_plan(args.device, {
+                    "route": "usb", "excluded": [], "adb_server_instance": args.adb_server_instance,
+                })
+            except ValueError as exc:
+                return _error(str(exc), 1)
         if args.command == "plan":
             if args.snapshot_usb:
                 try:
-                    transport_ids = _capture_usb_scope(args.device)
+                    transport_ids, instance = _capture_usb_scope(args.device)
+                    execution_plan = {"route": "usb", "excluded": []}
+                    if instance is not None:
+                        execution_plan["adb_server_instance"] = instance
                 except Exception as exc:
                     return _error(str(exc), 3)
             if getattr(args, "json", False):
@@ -153,13 +178,15 @@ def main(
                     "schema_version": 1, "scenario": args.scenario, "scenario_version": definition.version,
                     "params": params, "targets": args.device,
                     **({
-                        "transport_ids": transport_ids, "execution_plan": {"route": "usb", "excluded": []},
+                        "transport_ids": transport_ids, "execution_plan": execution_plan,
                     } if transport_ids is not None else {}),
                 }, ensure_ascii=False))
             else:
                 print(f"{args.scenario}  {', '.join(args.device)}  {json.dumps(params)}")
                 if transport_ids is not None:
                     print("route=usb", *(f"{serial}={value}" for serial, value in transport_ids.items()), sep="  ")
+                    if instance is not None:
+                        print(f"adb_server_instance={instance}")
             return 0
 
     try:
@@ -200,12 +227,14 @@ def main(
                          PHONE_DIAGNOSTICS: run_full_diagnostics_fn}
             custom_run = overrides.get(args.scenario)
             print(f"Running {args.scenario} on {len(args.device)} device(s)", file=sys.stderr)
-            if custom_run is not None and args.command == "check":
+            if custom_run is not None and args.command == "check" and execution_plan is None:
                 payload = custom_run(path, args.device, **params)
             else:
                 from desktop.scenario_worker import cancel_run, start_run, wait_for_run
 
                 scope = {"transport_ids": transport_ids} if transport_ids is not None else {}
+                if execution_plan is not None:
+                    scope["execution_plan"] = execution_plan
                 run_id = start_run(
                     path, args.device, scenario=args.scenario, request_id=args.request_id, **scope, **params,
                 )

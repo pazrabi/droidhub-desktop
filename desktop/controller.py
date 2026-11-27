@@ -9,6 +9,7 @@ import threading
 from typing import Callable
 
 from desktop.adb_client import AdbClient, AdbClientError, DeviceInfo
+from desktop.adb_server_instance import local_adb_server_instance
 from desktop.binaries import BinaryInfo, find_adb, find_scrcpy, get_installation_guide
 from desktop.hub_client import HubClient, HubClientError, HubDevice
 from desktop.link_service import is_valid_usb_device
@@ -128,7 +129,18 @@ class AppController:
             return [], "Утилита ADB не найдена. Проверьте установку или укажите путь."
 
         try:
+            before = local_adb_server_instance()
             new_devices = self.adb_client.list_devices()
+            after = local_adb_server_instance() if new_devices else None
+            if new_devices and before != after:
+                if after is None:
+                    raise AdbClientError("Не удалось подтвердить экземпляр сервера ADB после обновления.")
+                # Listing may have started ADB. Read the inventory again against the new listener.
+                new_devices = self.adb_client.list_devices()
+                if local_adb_server_instance() != after:
+                    raise AdbClientError("Сервер ADB изменился во время обновления списка телефонов.")
+            for device in new_devices:
+                device.adb_server_instance = after
             current_serials = {dev.serial for dev in new_devices}
 
             # Обрабатываем физически отключенные устройства

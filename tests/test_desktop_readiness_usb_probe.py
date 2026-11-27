@@ -4,7 +4,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from desktop.readiness_scenario import ADB_UNAUTHORIZED, PROBE_FAILED, TIMEOUT, USB_DISCONNECTED, ProbeError
+from desktop.readiness_scenario import ADB_UNAUTHORIZED, PROBE_FAILED, TIMEOUT, USB_DISCONNECTED, USB_SESSION_CHANGED, ProbeError
 from desktop.readiness_usb_probe import USBReadinessProbe
 
 
@@ -167,3 +167,16 @@ def test_unix_behavior_unchanged_no_enrichment():
     mock_rtt.assert_not_called()
     assert device.serial == "PHONE"
     assert device.usb_info == "1-2"
+
+
+@pytest.mark.parametrize(("checks", "calls"), [(2, 1), (3, 2)])
+def test_server_change_stops_or_discards_read_even_if_transport_id_is_reused(checks, calls):
+    instance = "a" * 64
+    runner = Mock(side_effect=[inventory("PHONE device usb:1-2 transport_id:7"), reply("level: 40")])
+    probe = USBReadinessProbe("adb", runner, transport_ids={"PHONE": "7"}, adb_server_instance=instance)
+    with (
+        patch("desktop.readiness_usb_probe.local_adb_server_instance", side_effect=[instance] * checks + ["b" * 64]),
+        pytest.raises(ProbeError, match=USB_SESSION_CHANGED),
+    ):
+        probe.battery_level("PHONE", timeout=3)
+    assert runner.call_count == calls

@@ -50,6 +50,7 @@ else:
     )
     adb.chmod(0o700)
     monkeypatch.setenv("DROIDHUB_ADB_PATH", str(adb))
+    monkeypatch.setenv("ADB_SERVER_SOCKET", "tcp:127.0.0.1:55037")
     database = tmp_path / "runs.sqlite3"
 
     def cli(*args, expected=0):
@@ -167,3 +168,11 @@ def test_confirmed_session_change_between_steps_stops_the_remaining_commands(lau
     assert result["code"] == "USB_SESSION_CHANGED"
     assert not result["safe_retry"]
     assert not (tmp_path / "battery.log").exists()
+
+
+def test_worker_persists_and_checks_adb_server_instance(launcher, tmp_path):
+    instance = "a" * 64
+    report = launcher("check", *_SCOPE, "--transport", "PHONE_A=7", "--adb-server-instance", instance)
+    assert report["execution_plan"]["adb_server_instance"] == instance
+    assert report["targets"][0]["result"]["code"] == "USB_SESSION_CHANGED"
+    assert not (tmp_path / "getprop.log").exists()

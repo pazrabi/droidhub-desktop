@@ -14,6 +14,7 @@ from desktop.adb_client import (
     apply_windows_usb_enrichment,
     parse_adb_devices_output,
 )
+from desktop.adb_server_instance import local_adb_server_instance
 from desktop.android_network_parse import parse_connectivity
 from desktop.readiness_scenario import (
     ADB_UNAUTHORIZED, INVALID_FRAME, MAX_FRAME_PIXELS,
@@ -30,12 +31,23 @@ ANDROID_PACKAGE_ID = re.compile(r"(?=.{3,225}$)(?:[A-Za-z_][A-Za-z0-9_]*\.)+[A-Z
 class USBReadinessProbe:
     def __init__(
         self, adb_path: str, runner=None, *, transport_ids: dict[str, str] | None = None,
+        adb_server_instance: str | None = None,
     ) -> None:
         self._adb_path = adb_path
         self._run = runner if runner is not None else subprocess.run
         self._transport_ids = None if transport_ids is None else dict(transport_ids)
+        self._adb_server_instance = adb_server_instance
+
+    def _check_adb_server(self, deadline: float) -> None:
+        if self._adb_server_instance is not None:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise ProbeError(TIMEOUT)
+            if local_adb_server_instance(timeout=min(0.5, remaining)) != self._adb_server_instance:
+                raise ProbeError(USB_SESSION_CHANGED)
 
     def _adb(self, args: list[str], deadline: float, *, binary: bool = False) -> str | bytes:
+        self._check_adb_server(deadline)
         remaining = deadline - monotonic()
         if remaining <= 0:
             raise ProbeError(TIMEOUT)
@@ -49,6 +61,7 @@ class USBReadinessProbe:
             raise ProbeError(TIMEOUT) from None
         except OSError:
             raise ProbeError(PROBE_FAILED) from None
+        self._check_adb_server(deadline)
         if result.returncode != 0:
             stderr = result.stderr or ""
             if isinstance(stderr, bytes):

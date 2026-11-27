@@ -741,10 +741,12 @@ def _stub_full_diagnostic_readings(probe):
 
 def test_scripts_from_park_records_partial_run_and_retries_only_failed_phone(tk_root, tmp_path):
     controller = AppController()
+    instance = "1" * 64
     devices = [
         DeviceInfo(
             serial=serial, state="device", state_display="Готов", is_network=False,
             connection_type="USB", is_ready=True, usb_info=f"1-{index}", model=serial, transport_id=str(index),
+            adb_server_instance=instance,
         )
         for index, serial in enumerate(("ALPHA", "BETA"), 1)
     ]
@@ -802,11 +804,16 @@ def test_scripts_from_park_records_partial_run_and_retries_only_failed_phone(tk_
         assert not app.scripts_view.start_run()
         app._render_devices(devices)
         app.scripts_view.confirm_scope()
+        app._render_devices([replace(device, adb_server_instance="2" * 64) for device in devices])
+        assert not app.scripts_view.is_scope_confirmed()
+        assert not app.scripts_view.start_run()
+        app._render_devices(devices)
+        app.scripts_view.confirm_scope()
         assert app.scripts_view.start_run()
         first = await_run(app)
         assert first["status"] == "partial"
         assert first["transport_ids"] == {"ALPHA": "1", "BETA": "2"}
-        assert first["execution_plan"] == {"route": "usb", "excluded": excluded}
+        assert first["execution_plan"] == {"route": "usb", "excluded": excluded, "adb_server_instance": instance}
         assert "GAMMA — Ожидает разрешения USB" in app.scripts_view._lbl_run_exclusions.cget("text")
         assert app.scripts_view.is_partial_summary_visible()
         assert [row["status"] for row in first["targets"]] == ["succeeded", "failed"]
@@ -817,7 +824,7 @@ def test_scripts_from_park_records_partial_run_and_retries_only_failed_phone(tk_
         app.scripts_view.retry_target("BETA")
         retry = await_run(app)
         assert retry["parent_run_id"] == first["run_id"]
-        assert retry["execution_plan"] == {"route": "usb", "excluded": []}
+        assert retry["execution_plan"] == {"route": "usb", "excluded": [], "adb_server_instance": instance}
         assert retry["status"] == "succeeded"
         assert [row["device_id"] for row in retry["targets"]] == ["BETA"]
         assert calls.count("1") == 2
