@@ -55,7 +55,9 @@ def _windows_functions():
     return tcp_table, open_process, process_times, close_handle
 
 
-def _listener_pids(tcp_table, family: int, port: int, deadline: float) -> set[int]:
+def _listener_pids(tcp_table, host: str, port: int, deadline: float) -> set[int]:
+    target = ip_address(host)
+    family = _AF_INET6 if target.version == 6 else _AF_INET
     size = _DWORD()
     buffer = None
     for _ in range(4):
@@ -84,19 +86,16 @@ def _listener_pids(tcp_table, family: int, port: int, deadline: float) -> set[in
         if not entry.pid or ntohs(entry.local_port & 0xFFFF) != port:
             continue
         address = ip_address(bytes(entry.local_address))
-        mapped = getattr(address, "ipv4_mapped", None)
-        if address.is_unspecified or address.is_loopback or (mapped is not None and mapped.is_loopback):
+        if address.is_unspecified or address == target:
             owners.add(entry.pid)
     return owners
 
 
-def read_windows_listener_instance(port: int, timeout: float) -> tuple[int, int] | None:
+def read_windows_listener_instance(host: str, port: int, timeout: float) -> tuple[int, int] | None:
     deadline = monotonic() + timeout
     try:
         tcp_table, open_process, process_times, close_handle = _windows_functions()
-        owners = _listener_pids(tcp_table, _AF_INET, port, deadline) | _listener_pids(
-            tcp_table, _AF_INET6, port, deadline,
-        )
+        owners = _listener_pids(tcp_table, host, port, deadline)
         if len(owners) != 1 or monotonic() >= deadline:
             return None
         pid = owners.pop()

@@ -50,7 +50,7 @@ else:
     )
     adb.chmod(0o700)
     monkeypatch.setenv("DROIDHUB_ADB_PATH", str(adb))
-    monkeypatch.setenv("ADB_SERVER_SOCKET", "tcp:127.0.0.1:55037")
+    monkeypatch.setenv("ADB_SERVER_SOCKET", "tcp:192.0.2.42:55037")
     database = tmp_path / "runs.sqlite3"
 
     def cli(*args, expected=0):

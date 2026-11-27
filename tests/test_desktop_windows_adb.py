@@ -13,7 +13,7 @@ from desktop.windows_adb import read_local_transport_types
 
 
 def test_reads_first_typed_adb_snapshot(monkeypatch):
-    monkeypatch.setattr("desktop.windows_adb.os.environ", {})
+    monkeypatch.setattr("desktop.adb_server_endpoint.os.environ", {})
     snapshot = (
         b'device {\n  serial: "USB_A"\n  connection_type: USB\n  transport_id: 5\n}\n'
         b'device {\n  serial: "REMOTE"\n  connection_type: SOCKET\n  transport_id: 7\n}\n'
@@ -28,7 +28,7 @@ def test_reads_first_typed_adb_snapshot(monkeypatch):
 
 @pytest.mark.parametrize("frame", [b"", b"FAIL0004", b"OKAYffffshort", b"OKAY-001"])
 def test_does_not_use_malformed_or_truncated_snapshot(frame, monkeypatch):
-    monkeypatch.setattr("desktop.windows_adb.os.environ", {})
+    monkeypatch.setattr("desktop.adb_server_endpoint.os.environ", {})
     conn = MagicMock()
     conn.recv.side_effect = BytesIO(frame).read
     with patch("desktop.windows_adb.socket.create_connection") as connect:
@@ -36,15 +36,24 @@ def test_does_not_use_malformed_or_truncated_snapshot(frame, monkeypatch):
         assert not read_local_transport_types()
 
 
-def test_does_not_cross_check_an_alternate_adb_server(monkeypatch):
-    monkeypatch.setenv("ADB_SERVER_SOCKET", "tcp:localhost:5038")
+def test_does_not_query_a_remote_adb_server_for_usb_classification(monkeypatch):
+    monkeypatch.setenv("ADB_SERVER_SOCKET", "tcp:192.0.2.1:5038")
     with patch("desktop.windows_adb.socket.create_connection") as connect:
         assert not read_local_transport_types()
         connect.assert_not_called()
 
 
+def test_queries_the_configured_ipv6_loopback_instead_of_default_adb(monkeypatch):
+    monkeypatch.setattr("desktop.adb_server_endpoint.os.environ", {"ADB_SERVER_SOCKET": "tcp:[::1]:55037"})
+    with patch("desktop.windows_adb.socket.create_connection") as connect:
+        conn = connect.return_value.__enter__.return_value
+        conn.recv.side_effect = BytesIO(b"OKAY0000").read
+        assert read_local_transport_types() == {}
+        assert connect.call_args.args == (("::1", 55037),)
+
+
 def test_partial_reads_share_one_deadline(monkeypatch):
-    monkeypatch.setattr("desktop.windows_adb.os.environ", {})
+    monkeypatch.setattr("desktop.adb_server_endpoint.os.environ", {})
     clock = iter((0.0, 0.1, 0.2, 0.7, 1.1))
     monkeypatch.setattr("desktop.windows_adb.monotonic", lambda: next(clock))
     with patch("desktop.windows_adb.socket.create_connection") as connect:
@@ -64,9 +73,13 @@ def test_windows_adb_instance_is_sensitive_to_process_creation_time(monkeypatch)
         assert local_adb_server_instance() == original
         assert local_adb_server_instance() != original
         assert local_adb_server_instance() is None
-        monkeypatch.setenv("ADB_SERVER_SOCKET", "tcp:localhost:5038")
+        monkeypatch.setenv("ADB_SERVER_SOCKET", "tcp:192.0.2.1:5038")
         assert local_adb_server_instance() is None
         assert read.call_count == 4
+        monkeypatch.setenv("ADB_SERVER_SOCKET", "tcp:127.0.0.1:5038")
+        read.side_effect = [(42, 100)]
+        assert local_adb_server_instance() != original
+        read.assert_called_with("127.0.0.1", 5038, 0.5)
 
 
 @contextmanager
@@ -105,11 +118,11 @@ def test_native_listener_recognizes_replacement_on_same_port(host):
     if host == "::1" and not socket.has_ipv6:
         pytest.skip("IPv6 unavailable")
     with _loopback_listener(host, 0) as (pid, port):
-        first = read_windows_listener_instance(port, timeout=2)
+        first = read_windows_listener_instance(host, port, timeout=2)
         assert first is not None and first[0] == pid
-        assert read_windows_listener_instance(port, timeout=2) == first
-    assert read_windows_listener_instance(port, timeout=2) is None
+        assert read_windows_listener_instance(host, port, timeout=2) == first
+    assert read_windows_listener_instance(host, port, timeout=2) is None
     with _loopback_listener(host, port) as (replacement_pid, _):
-        replacement = read_windows_listener_instance(port, timeout=2)
+        replacement = read_windows_listener_instance(host, port, timeout=2)
         assert replacement is not None and replacement[0] == replacement_pid
         assert replacement != first

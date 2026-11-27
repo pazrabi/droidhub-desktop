@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import socket
 from time import monotonic
+
+from desktop.adb_server_endpoint import local_adb_tcp_endpoint
 
 
 def _remaining(deadline: float) -> float:
@@ -28,17 +29,14 @@ def _receive_exactly(conn: socket.socket, size: int, deadline: float) -> bytes:
 
 
 def read_local_transport_types(timeout: float = 1.0) -> dict[tuple[str, str], str]:
-    # Query the same stock local ADB server as "adb devices -l". Alternative
-    # server endpoints may have independent transport IDs, so skip enrichment.
-    if any(os.environ.get(key) for key in (
-        "ADB_SERVER_SOCKET", "ANDROID_ADB_SERVER_ADDRESS", "ANDROID_ADB_SERVER_PORT",
-    )):
+    endpoint = local_adb_tcp_endpoint()
+    if endpoint is None:
         return {}
 
     request = b"host:track-devices-proto-text"
     deadline = monotonic() + timeout
     try:
-        with socket.create_connection(("127.0.0.1", 5037), timeout=_remaining(deadline)) as conn:
+        with socket.create_connection(endpoint, timeout=_remaining(deadline)) as conn:
             conn.settimeout(_remaining(deadline))
             conn.sendall(f"{len(request):04x}".encode("ascii") + request)
             header = re.fullmatch(rb"OKAY([0-9a-fA-F]{4})", _receive_exactly(conn, 8, deadline))

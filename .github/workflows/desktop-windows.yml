@@ -9,6 +9,7 @@ on:
       - 'desktop/**'
       - 'pyproject.toml'
       - 'tests/test_desktop_adb.py'
+      - 'tests/test_desktop_adb_server_endpoint.py'
       - 'tests/test_desktop_windows_adb.py'
       - 'tests/test_desktop_readiness_usb_probe.py'
       - '.github/workflows/desktop-windows.yml'
@@ -36,7 +37,7 @@ jobs:
       - name: Install build dependencies
         run: python -m pip install -r desktop/requirements-build.txt pytest==9.2.0
       - name: Test USB transport classification
-        run: python -m pytest -q tests/test_desktop_adb.py tests/test_desktop_windows_adb.py tests/test_desktop_readiness_usb_probe.py
+        run: python -m pytest -q tests/test_desktop_adb.py tests/test_desktop_adb_server_endpoint.py tests/test_desktop_windows_adb.py tests/test_desktop_readiness_usb_probe.py
       - name: Build portable application
         id: build
         shell: pwsh
