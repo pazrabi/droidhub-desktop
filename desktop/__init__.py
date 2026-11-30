@@ -5,7 +5,7 @@ from desktop.binaries import BinaryInfo, find_adb, find_scrcpy, get_installation
 from desktop.controller import AppController
 from desktop.scrcpy_manager import ScrcpyManager, ScrcpySession
 
-__version__ = "1.0.12"
+__version__ = "1.0.13"
 __all__ = [
     "AdbClient",
     "DeviceInfo",

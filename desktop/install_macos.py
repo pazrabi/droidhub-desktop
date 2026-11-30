@@ -1,13 +1,16 @@
-"""Build and update the single DroidHub installation in ~/Applications."""
+"""Install or roll back the single DroidHub application in ~/Applications."""
 
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterator
+from contextlib import contextmanager
 import ctypes
 import json
 import os
 from pathlib import Path
 import platform
+import plistlib
 import re
 import shutil
 import subprocess
@@ -57,19 +60,35 @@ def _ensure_closed(bundle: Path) -> None:
         raise RuntimeError("Закройте DroidHub и дождитесь завершения запущенных сценариев перед обновлением.")
 
 
-def _install(args: argparse.Namespace) -> tuple[Path, dict]:
+@contextmanager
+def _lock_installation() -> Iterator[tuple[Path, Path]]:
     import fcntl
-
-    from desktop.package_macos import main as build
 
     target = Path.home() / "Applications/DroidHub.app"
     target.parent.mkdir(exist_ok=True)
     if target.is_symlink() or (target.exists() and not target.is_dir()):
         raise ValueError("Путь установленного DroidHub должен указывать на обычный .app.")
     storage = target.parent / ".DroidHub-updates.noindex"
+    if storage.is_symlink():
+        raise ValueError("Каталог резервных сборок не должен быть символической ссылкой.")
     storage.mkdir(mode=0o700, exist_ok=True)
     with (storage / "install.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield target, storage
+
+
+def _activate(target: Path, info: dict, identity: str, *, check_hub: bool) -> None:
+    if _verify(target, identity) != info:
+        raise RuntimeError("Установленный пакет отличается от проверенной сборки.")
+    if check_hub and not _hub_available(target):
+        raise RuntimeError("После замены приложения не удалось подключиться к Hub.")
+    subprocess.run([_LSREGISTER, "-f", target], check=True)
+
+
+def _install(args: argparse.Namespace) -> tuple[Path, dict]:
+    from desktop.package_macos import main as build
+
+    with _lock_installation() as (target, storage):
         installed = target.exists()
         if installed:
             _verify(target, args.signing_identity)
@@ -99,11 +118,7 @@ def _install(args: argparse.Namespace) -> tuple[Path, dict]:
             else:
                 candidate.rename(target)
             try:
-                if _verify(target, args.signing_identity) != info:
-                    raise RuntimeError("Установленный пакет отличается от проверенной сборки.")
-                if check_hub and not _hub_available(target):
-                    raise RuntimeError("После обновления не удалось подключиться к Hub.")
-                subprocess.run([_LSREGISTER, "-f", target], check=True)
+                _activate(target, info, args.signing_identity, check_hub=check_hub)
                 if installed:
                     backup = Path(tempfile.mkdtemp(prefix="rollback-", dir=storage))
                     candidate.rename(backup / "DroidHub.app-backup")
@@ -122,9 +137,59 @@ def _install(args: argparse.Namespace) -> tuple[Path, dict]:
     return target, info
 
 
+def _find_backup(storage: Path, version: str, identity: str) -> tuple[Path, dict]:
+    matches = []
+    for folder in sorted(storage.glob("rollback-*")):
+        backup = folder / "DroidHub.app-backup"
+        if folder.is_symlink() or backup.is_symlink() or not backup.is_dir():
+            continue
+        try:
+            with (backup / "Contents/Info.plist").open("rb") as source:
+                properties = plistlib.load(source)
+        except (OSError, ValueError, plistlib.InvalidFileException):
+            continue
+        if isinstance(properties, dict) and properties.get("CFBundleShortVersionString") == version:
+            info = _verify(backup, identity)
+            if info.get("version") != version:
+                raise ValueError("Версия резервной сборки не совпадает с её паспортом.")
+            matches.append((backup, info))
+    if not matches:
+        raise ValueError(f"Резервная сборка DroidHub {version} не найдена.")
+    if any(info != matches[0][1] for _, info in matches[1:]):
+        raise ValueError(f"Для версии {version} найдены разные резервные сборки.")
+    return matches[0]
+
+
+def _rollback(version: str, identity: str) -> tuple[Path, dict]:
+    with _lock_installation() as (target, storage):
+        if not target.is_dir():
+            raise ValueError("Сначала установите DroidHub.")
+        _ensure_closed(target)
+        current = _verify(target, identity)
+        if current.get("version") == version:
+            return target, current
+        backup, info = _find_backup(storage, version, identity)
+        if (target / "Contents/Resources/hub/signing-cert.sha1").is_file() and not (
+            backup / "Contents/Resources/hub/signing-cert.sha1"
+        ).is_file():
+            raise ValueError("Резервная сборка не содержит подписанный клиент Hub.")
+        check_hub = _hub_available(target)
+        _ensure_closed(target)
+        _exchange(target, backup)
+        try:
+            _activate(target, info, identity, check_hub=check_hub)
+        except BaseException:
+            _exchange(target, backup)
+            subprocess.run([_LSREGISTER, "-f", target], check=False)
+            raise
+    return target, info
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--scrcpy-dir", required=True, type=Path)
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--scrcpy-dir", type=Path)
+    action.add_argument("--rollback", metavar="VERSION", help="Restore a signed local backup by version.")
     parser.add_argument("--signing-identity", required=True, help="SHA-1 of the local code-signing certificate")
     parser.add_argument("--signing-keychain", type=Path)
     parser.add_argument("--hub-client-library", type=Path)
@@ -133,8 +198,15 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("Установщик предназначен для macOS arm64.")
     if not re.fullmatch(r"[0-9a-fA-F]{40}", args.signing_identity):
         parser.error("--signing-identity должен содержать 40 шестнадцатеричных символов.")
+    if args.rollback is not None and (
+        not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", args.rollback) or args.hub_client_library or args.signing_keychain
+    ):
+        parser.error("--rollback принимает версию в формате X.Y.Z и --signing-identity.")
     try:
-        target, info = _install(args)
+        if args.rollback is None:
+            target, info = _install(args)
+        else:
+            target, info = _rollback(args.rollback, args.signing_identity)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         print(f"Установка DroidHub: {exc}", file=sys.stderr)
         return 1
