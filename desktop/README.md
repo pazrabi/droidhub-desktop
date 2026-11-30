@@ -46,7 +46,14 @@ python -m pip install -r desktop/requirements.txt
 
 Полный номер версии указан внизу справа. Он совпадает с полем `version` в паспорте и с тегом выпуска без начальной `v`. На macOS паспорт можно вывести командой `~/Applications/DroidHub.app/Contents/MacOS/DroidHub --build-info`. На Windows он лежит в файле `_internal/desktop-build.json`. Свойства пакета macOS показывают тот же номер.
 
-GitHub Actions проверяет версию и коммит паспорта, а при сборке по тегу сверяет и сам тег. Архивы обеих платформ включают номер версии в имя файла.
+GitHub используется для исходников и тегов. Тесты и сборки запускайте локально. Для полного прогона на Mac установите зависимости сборки и pytest.
+
+```bash
+python -m pip install -r desktop/requirements-build.txt pytest==9.2.0
+python -X faulthandler -m pytest -q
+```
+
+Команда `python -m desktop.build_metadata ПУТЬ_К_ПАСПОРТУ` сверяет версию и коммит чистого дерева. Для выпуска убедитесь, что тег этой версии указывает на тот же коммит. Храните ZIP с номером версии и платформой в имени вне GitHub Actions.
 
 ### Сборка приложения для Apple Silicon
 
@@ -61,7 +68,7 @@ python -m desktop.install_macos \
 open "$HOME/Applications/DroidHub.app"
 ```
 
-Используйте сертификат действующей локальной установки. Путь к подписанной библиотеке Hub требуется для обновления установки с нативным клиентом Hub. Для сборки артефакта CI используйте `python -m desktop.package_macos`.
+Используйте сертификат действующей локальной установки. Путь к подписанной библиотеке Hub требуется для обновления установки с нативным клиентом Hub. Для отдельного локального архива используйте `python -m desktop.package_macos`. Проверьте собранный пакет через `python scripts/verify_desktop_macos.py ПУТЬ_К_DroidHub.app`, затем запишите его паспорт командой `DroidHub.app/Contents/MacOS/DroidHub --build-info` и передайте файл паспорта в `desktop.build_metadata`.
 
 SHA-256 архива macOS — `33611e51977a8289e2e124b220f727895181ef2eb9060e0987a4dc2db9cf0d6b`.
 Для отчёта о сборке сохраните коммит (`git rev-parse HEAD`), версии инструментов и вывод проверки подписи (`codesign -dvv "$HOME/Applications/DroidHub.app"`).
@@ -86,8 +93,11 @@ open "$HOME/Applications/DroidHub.app"
 Для самостоятельной сборки используйте 64-битный Python с Tk и распакуйте `scrcpy-win64-v5.0.1.zip`. [Официальный архив и SHA-256](https://github.com/Genymobile/scrcpy/blob/v5.0.1/doc/windows.md)
 
 ```powershell
-python -m pip install -r desktop/requirements-build.txt
+python -m pip install -r desktop/requirements-build.txt pytest==9.2.0
+python -m pytest -q tests/test_desktop_adb.py tests/test_desktop_adb_server_endpoint.py tests/test_desktop_windows_adb.py tests/test_desktop_readiness_usb_probe.py tests/test_desktop_vault.py
 python -m desktop.package_windows --scrcpy-dir C:\tools\scrcpy-win64-v5.0.1 --dist-dir .\dist --work-dir .\build
+python -m desktop.build_metadata .\dist\DroidHub\_internal\desktop-build.json
+.\desktop\packaging\windows_smoke.ps1 -AppDir .\dist\DroidHub
 .\dist\DroidHub\DroidHub.exe
 ```
 
