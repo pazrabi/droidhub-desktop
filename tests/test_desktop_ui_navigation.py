@@ -285,6 +285,46 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
         self.assertEqual(worker.update_devices.call_args_list, [call([before]), call([after])])
         set_preview.assert_called_once_with(before.serial, None)
 
+    def test_park_preview_drops_conflicting_transport_from_full_inventory(self) -> None:
+        phone = make_device(serial="USB_PHONE")
+        phone.transport_id = "23"
+        neighbor = make_device(serial="USB_NEIGHBOR")
+        neighbor.transport_id = "24"
+        network = replace(phone, serial="192.0.2.1:5555", is_network=True, usb_info=None)
+        worker = MagicMock()
+        worker.update_devices.side_effect = [set(), {phone.serial}, set()]
+        worker.drain.side_effect = [
+            {phone.serial: b"original", neighbor.serial: b"neighbor"},
+            {phone.serial: b"late"},
+            {phone.serial: b"recovered"},
+        ]
+
+        self.app._stop_preview_worker()
+        with (
+            patch("desktop.ui.PreviewFeed", return_value=worker),
+            patch.object(self.app.preview_grid, "preview_targets", return_value=[phone, neighbor]),
+            patch.object(self.app.preview_grid, "set_preview") as set_preview,
+        ):
+            self.app._render_devices([phone, neighbor])
+            self.app._poll_preview()
+            self.assertIn(phone.serial, self.app._preview_connection_keys)
+            set_preview.reset_mock()
+
+            self.app._render_devices([phone, neighbor, network])
+            self.app._poll_preview()
+            set_preview.assert_called_once_with(phone.serial, None)
+            self.assertNotIn(phone.serial, self.app._preview_connection_keys)
+            self.assertIn(neighbor.serial, self.app._preview_connection_keys)
+            set_preview.reset_mock()
+
+            self.app._render_devices([phone, neighbor])
+            self.app._poll_preview()
+            set_preview.assert_called_once_with(phone.serial, b"recovered")
+
+        self.assertEqual(worker.update_devices.call_args_list, [
+            call([phone, neighbor]), call([neighbor]), call([phone, neighbor]),
+        ])
+
     def test_usb_disconnect_and_reconnect_preserves_neighbor_slot_and_park_status(self) -> None:
         """При обрыве одного USB соседний слот продолжает работать, а карточка в Парке показывает «Нет связи»."""
         dev1 = make_device(serial="USB_PHONE_1", is_ready=True, state="device", model="Phone 1")

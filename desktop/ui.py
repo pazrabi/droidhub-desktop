@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Iterable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -55,7 +56,7 @@ from desktop.support_report import build_support_report, write_support_archive
 from desktop.usb_bridge import publish_presence
 from desktop.usb_diagnostics import summarize_usb_devices
 from desktop.usb_presence_client import USBPresenceClient, USBPresenceClientError
-from desktop.usb_preview import USBConnectionKey, _device_connection_key
+from desktop.usb_preview import USBConnectionKey, _device_connection_key, _get_valid_positive_transport_id
 from desktop.network_profiles import NetworkProfiles
 from desktop.network_service import NetworkService
 from desktop.network_view import NetworkView
@@ -1041,51 +1042,36 @@ class DesktopApp:
         if hasattr(self, "_preview_sources"):
             self._preview_sources.pop(serial, None)
 
-    def _recheck_preview_connections(self) -> None:
-        usb_by_serial = {d.serial: d for d in self._link_usb_devices if getattr(d, "serial", None)}
-        for serial in list(self._preview_connection_keys.keys()):
-            dev = usb_by_serial.get(serial)
-            if dev is None:
+    def _preview_usb_devices(self) -> dict[str, DeviceInfo]:
+        devices = self._link_usb_devices
+        serial_counts = Counter(device.serial for device in devices)
+        transports = [_get_valid_positive_transport_id(device) for device in devices]
+        transport_counts = Counter(transport for transport in transports if transport is not None)
+        return {
+            device.serial: device
+            for device, transport in zip(devices, transports)
+            if serial_counts[device.serial] == 1
+            and (transport is None or transport_counts[transport] == 1)
+            and is_valid_usb_device(device)
+        }
+
+    def _recheck_preview_connections(self, usb_by_serial: dict[str, DeviceInfo]) -> None:
+        for serial, previous_key in list(self._preview_connection_keys.items()):
+            device = usb_by_serial.get(serial)
+            if device is None or _device_connection_key(device) != previous_key:
                 self.preview_grid.set_preview(serial, None)
                 self._clear_preview_source(serial)
-                self._preview_connection_keys.pop(serial, None)
-            else:
-                conn_key = _device_connection_key(dev)
-                if conn_key != self._preview_connection_keys[serial]:
-                    self.preview_grid.set_preview(serial, None)
-                    self._clear_preview_source(serial)
-                    self._preview_connection_keys[serial] = conn_key
-
-    def _handle_stale_preview_serials(self, stale: Sequence[str] | set[str]) -> None:
-        usb_by_serial = {d.serial: d for d in self._link_usb_devices if getattr(d, "serial", None)}
-        for serial in stale:
-            dev = usb_by_serial.get(serial)
-            if dev is None:
-                # Физически отключено
-                self.preview_grid.set_preview(serial, None)
-                self._preview_connection_keys.pop(serial, None)
-            else:
-                conn_key = _device_connection_key(dev)
-                last_key = self._preview_connection_keys.get(serial)
-                if last_key is not None and last_key != conn_key:
-                    # Реконнект с новым ключом соединения: старый кадр невалиден
-                    self.preview_grid.set_preview(serial, None)
-                    self._preview_connection_keys[serial] = conn_key
-                else:
-                    # Тот же ключ соединения (same connection paused card):
-                    # сохраняем последний кадр, сбрасываем только источник
-                    if last_key is None:
-                        self._preview_connection_keys[serial] = conn_key
-            self._clear_preview_source(serial)
+                self._preview_connection_keys.pop(serial)
 
     def _sync_preview_devices(self) -> None:
         if self._is_closing:
             return
-        self._recheck_preview_connections()
+        usb_by_serial = self._preview_usb_devices()
+        self._recheck_preview_connections(usb_by_serial)
         if self.notebook.select() != str(self.preview_grid):
             if self._preview_worker is not None:
-                stale = self._preview_worker.update_devices([])
-                self._handle_stale_preview_serials(stale)
+                for serial in self._preview_worker.update_devices([]):
+                    self._clear_preview_source(serial)
             self._last_target_signature = None
             return
 
@@ -1109,20 +1095,24 @@ class DesktopApp:
             self._last_target_signature = None
         self._sync_preview_scrcpy_windows()
 
-        self._sync_preview_targets()
+        self._sync_preview_targets(usb_by_serial)
 
-    def _sync_preview_targets(self) -> list[DeviceInfo]:
+    def _sync_preview_targets(self, usb_by_serial: dict[str, DeviceInfo]) -> list[DeviceInfo]:
         if callable(getattr(self.preview_grid, "preview_targets", None)):
-            targets = self.preview_grid.preview_targets()
+            candidates = self.preview_grid.preview_targets()
         else:
-            targets = self._link_usb_devices
+            candidates = usb_by_serial.values()
 
-        targets = [device for device in targets if not self._is_inspector_active_for_serial(device.serial)]
+        targets = [
+            usb_by_serial[device.serial]
+            for device in candidates
+            if device.serial in usb_by_serial and not self._is_inspector_active_for_serial(device.serial)
+        ]
         target_sig = tuple((_device_connection_key(device), device.state) for device in targets)
         if self._preview_worker is not None and target_sig != self._last_target_signature:
             self._last_target_signature = target_sig
-            stale = self._preview_worker.update_devices(targets)
-            self._handle_stale_preview_serials(stale)
+            for serial in self._preview_worker.update_devices(targets):
+                self._clear_preview_source(serial)
         return targets
 
     def _stop_preview_worker(self) -> None:
@@ -1866,8 +1856,9 @@ class DesktopApp:
                 self._preview_worker.drain()
             return
 
-        self._recheck_preview_connections()
-        targets = self._sync_preview_targets()
+        usb_by_serial = self._preview_usb_devices()
+        self._recheck_preview_connections(usb_by_serial)
+        targets = self._sync_preview_targets(usb_by_serial)
 
         if self._preview_worker is not None:
             frames = self._preview_worker.drain()

@@ -1177,10 +1177,11 @@ def test_ui_grid_optional_preview_targets_and_feed_signature(tk_root):
             # Переключаемся на вкладку Экраны USB
             app.notebook.select(str(app.preview_grid))
 
-            dev1 = DeviceInfo(serial="USB_T1", state="device", state_display="Готов", is_network=False, connection_type="USB", is_ready=True)
-            dev2 = DeviceInfo(serial="USB_T2", state="device", state_display="Готов", is_network=False, connection_type="USB", is_ready=True)
+            dev1 = DeviceInfo(serial="USB_T1", state="device", state_display="Готов", is_network=False, connection_type="USB", is_ready=True, usb_info="1-1")
+            dev2 = DeviceInfo(serial="USB_T2", state="device", state_display="Готов", is_network=False, connection_type="USB", is_ready=True, usb_info="1-2")
 
             targets = [dev1, dev2]
+            app._link_usb_devices = targets
             app.preview_grid.preview_targets = MagicMock(return_value=targets)
             app._preview_paths = (fake_adb.path, fake_scrcpy.path, fake_scrcpy.version)
             app._preview_worker = MagicMock()
@@ -1215,7 +1216,7 @@ def test_ui_grid_optional_set_preview_source_and_source_for(tk_root):
             app = DesktopApp(tk_root, controller=ctrl)
             app.notebook.select(app.preview_grid)
 
-            dev1 = DeviceInfo(serial="USB_1", state="device", state_display="Готов", is_network=False, connection_type="USB", is_ready=True)
+            dev1 = DeviceInfo(serial="USB_1", state="device", state_display="Готов", is_network=False, connection_type="USB", is_ready=True, usb_info="1-1")
             app._link_usb_devices = [dev1]
             app.preview_grid.preview_targets = MagicMock(return_value=[dev1])
             app.preview_grid.set_preview_source = MagicMock()
