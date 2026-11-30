@@ -18,6 +18,7 @@ from desktop.scenario_scope import validate_execution_plan, validate_transport_i
 
 SCHEMA_VERSION = 1
 _SQLITE_TIMEOUT = 5.0
+_MAX_WAITING_RUNS = 16
 _EVENT_ID = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _EVENT_CODE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 
@@ -70,6 +71,11 @@ CREATE TABLE IF NOT EXISTS run_execution_plans (
 
 CREATE TABLE IF NOT EXISTS run_cancel_requests (
     run_id TEXT PRIMARY KEY REFERENCES runs(run_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS run_dispatch_queue (
+    position INTEGER PRIMARY KEY,
+    run_id TEXT NOT NULL UNIQUE REFERENCES runs(run_id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS run_targets (
@@ -270,6 +276,7 @@ class RunStore:
         scenario_version: str | None = None,
         transport_ids: dict[str, str] | None = None,
         execution_plan: dict | None = None,
+        queued_worker_id: str | None = None,
     ) -> str:
         """Create a new run or return an existing run for the same request_id.
 
@@ -299,8 +306,11 @@ class RunStore:
                     self._conn.execute("COMMIT")
                     return existing_id
 
-                # New run
-                run_id = str(uuid.uuid4())
+                if queued_worker_id is not None and self._conn.execute(
+                    "SELECT COUNT(*) FROM run_dispatch_queue"
+                ).fetchone()[0] >= _MAX_WAITING_RUNS:
+                    raise RuntimeError("Очередь USB-сценариев заполнена.")
+                run_id = queued_worker_id or str(uuid.uuid4())
                 self._conn.execute(
                     "INSERT INTO runs(run_id,scenario,request_id,params,parent_run_id,status,created_at)"
                     " VALUES(?,?,?,?,?,?,?)",
@@ -327,23 +337,55 @@ class RunStore:
                         "INSERT INTO run_targets(run_id,device_id,ord,status) VALUES(?,?,?,?)",
                         (run_id, device_id, ord_, "queued"),
                     )
+                if queued_worker_id is not None:
+                    self._conn.execute("INSERT INTO run_dispatch_queue(run_id) VALUES (?)", (run_id,))
                 self._conn.execute("COMMIT")
                 return run_id
             except Exception:
                 self._conn.execute("ROLLBACK")
                 raise
 
-    def has_active_scenario(self) -> bool:
-        placeholders = ", ".join("?" for _ in SCENARIOS)
+    def first_queued_run(self) -> str | None:
         with self._lock:
-            return self._conn.execute(
-                f"SELECT 1 FROM runs WHERE status IN ('queued','running') AND scenario IN ({placeholders}) LIMIT 1",
-                tuple(SCENARIOS),
-            ).fetchone() is not None
+            row = self._conn.execute("SELECT run_id FROM run_dispatch_queue ORDER BY position LIMIT 1").fetchone()
+            return None if row is None else row["run_id"]
+
+    def waiting_runs(self) -> list[str]:
+        with self._lock:
+            return [row["run_id"] for row in self._conn.execute("SELECT run_id FROM run_dispatch_queue")]
+
+    def is_waiting(self, run_id: str) -> bool:
+        with self._lock:
+            return self._conn.execute("SELECT 1 FROM run_dispatch_queue WHERE run_id=?", (run_id,)).fetchone() is not None
+
+    def dispatch_queued_run(self, run_id: str) -> bool:
+        """Dispatch the head under the journal's execution lock."""
+        with self._lock, self._conn:
+            dispatched = self._conn.execute(
+                "DELETE FROM run_dispatch_queue WHERE run_id=? AND position=(SELECT MIN(position) FROM run_dispatch_queue)",
+                (run_id,),
+            ).rowcount
+            if dispatched:
+                self._conn.execute("UPDATE runs SET status='running' WHERE run_id=?", (run_id,))
+            return bool(dispatched)
+
+    def interrupt_queued_run(self, run_id: str) -> None:
+        """Resolve a queued run whose submitting worker owns no lease."""
+        with self._lock, self._conn:
+            self._finish_queued_run(run_id, "failed", "RUN_INTERRUPTED")
+
+    def _finish_queued_run(self, run_id: str, status: str, code: str | None) -> bool:
+        if not self._conn.execute("DELETE FROM run_dispatch_queue WHERE run_id=?", (run_id,)).rowcount:
+            return False
+        self._settle_pending_targets(run_id, status, code)
+        self._conn.execute("UPDATE runs SET status=? WHERE run_id=?", (status, run_id))
+        return True
 
     def request_cancel(self, run_id: str) -> bool | None:
         """Record cancellation for an active run. Return None for an unknown run."""
         with self._lock, self._conn:
+            if self._finish_queued_run(run_id, "cancelled", None):
+                return True
             changed = self._conn.execute(
                 """INSERT OR IGNORE INTO run_cancel_requests(run_id)
                    SELECT run_id FROM runs WHERE run_id=? AND status IN ('queued','running')""",
@@ -464,7 +506,6 @@ class RunStore:
 
     def recover_interrupted_runs(self) -> None:
         """Завершить цели известных USB-сценариев под блокировкой писателя."""
-        result = json.dumps({"status": "failed", "code": "RUN_INTERRUPTED", "safe_retry": True})
         scenario_ids = tuple(SCENARIOS)
         placeholders = ", ".join("?" for _ in scenario_ids)
         with self._lock:
@@ -472,22 +513,13 @@ class RunStore:
             try:
                 runs = self._conn.execute(
                     f"SELECT run_id FROM runs WHERE scenario IN ({placeholders}) "
-                    "AND status IN ('queued', 'running')",
+                    "AND status IN ('queued', 'running') "
+                    "AND run_id NOT IN (SELECT run_id FROM run_dispatch_queue)",
                     scenario_ids,
                 ).fetchall()
                 for run in runs:
                     run_id = run["run_id"]
-                    self._conn.execute(
-                        """INSERT INTO run_events(run_id,device_id,status,code,created_at)
-                           SELECT run_id,device_id,'failed','RUN_INTERRUPTED',? FROM run_targets
-                           WHERE run_id=? AND status IN ('queued','running')""",
-                        (int(time.time() * 1000), run_id),
-                    )
-                    self._conn.execute(
-                        "UPDATE run_targets SET status='failed', result=? "
-                        "WHERE run_id=? AND status IN ('queued', 'running')",
-                        (result, run_id),
-                    )
+                    self._settle_pending_targets(run_id, "failed", "RUN_INTERRUPTED")
                     targets = self._conn.execute(
                         "SELECT status FROM run_targets WHERE run_id=?", (run_id,),
                     ).fetchall()
@@ -500,6 +532,21 @@ class RunStore:
             except BaseException:
                 self._conn.rollback()
                 raise
+
+    def _settle_pending_targets(self, run_id: str, status: str, code: str | None) -> None:
+        result = {"status": status, "safe_retry": True}
+        if code is not None:
+            result["code"] = code
+        self._conn.execute(
+            """INSERT INTO run_events(run_id,device_id,status,code,created_at)
+               SELECT run_id,device_id,?,?,? FROM run_targets
+               WHERE run_id=? AND status IN ('queued','running')""",
+            (status, code, int(time.time() * 1000), run_id),
+        )
+        self._conn.execute(
+            "UPDATE run_targets SET status=?, result=? WHERE run_id=? AND status IN ('queued','running')",
+            (status, json.dumps(result, sort_keys=True), run_id),
+        )
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
         """Return the full run snapshot or None if not found."""

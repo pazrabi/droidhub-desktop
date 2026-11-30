@@ -115,6 +115,7 @@ class ScriptsView(ttk.Frame):
         on_confirm_scope: Callable[[list[str]], str | None] | None = None,
         on_cancel: Callable[[], None] | None = None,
         on_retry: Callable[[str], None] | None = None,
+        on_new_run: Callable[[], None] | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(parent, **kwargs)
@@ -126,6 +127,7 @@ class ScriptsView(ttk.Frame):
         self.on_confirm_scope = on_confirm_scope
         self.on_cancel = on_cancel
         self.on_retry = on_retry
+        self.on_new_run = on_new_run
 
         # Внутреннее состояние
         self._targets: list[TargetRow] = []
@@ -378,6 +380,11 @@ class ScriptsView(ttk.Frame):
         )
         self._lbl_run_id.pack(side=tk.RIGHT)
 
+        self._btn_new_run = (
+            ttk.Button(self._card_run, text="Новый запуск", command=self.on_new_run)
+            if self.on_new_run is not None else None
+        )
+
         self._lbl_run_exclusions = ttk.Label(
             self._card_run, style="Warning.TLabel", justify=tk.LEFT, wraplength=760,
         )
@@ -484,6 +491,8 @@ class ScriptsView(ttk.Frame):
     def _is_active_run(self) -> bool:
         """Проверяет, выполняется ли сценарий в текущий момент."""
         if not self._current_run:
+            if self._btn_new_run is not None:
+                self._btn_new_run.pack_forget()
             return False
         status = str(self._current_run.get("status", "")).lower()
         if status in ("queued", "running"):
@@ -596,11 +605,14 @@ class ScriptsView(ttk.Frame):
         )
         is_active = (run_status in ("queued", "running")) and not all_terminal
 
+        if self._btn_new_run is not None:
+            self._btn_new_run.pack(anchor=tk.W, pady=(0, 8), before=self._targets_report_container)
+
         # Кнопка отмены активна только во время работы
         if is_active:
             self._btn_cancel.configure(state="normal")
             self._lbl_run_status.configure(
-                text="● Выполняется проверка устройств…",
+                text="В очереди на выполнение" if run_status == "queued" else "● Выполняется проверка устройств…",
                 style="Header.TLabel",
             )
         else:

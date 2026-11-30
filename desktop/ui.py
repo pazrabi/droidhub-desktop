@@ -367,6 +367,7 @@ class DesktopApp:
             on_confirm_scope=self._confirm_script_scope,
             on_cancel=self._cancel_readiness,
             on_retry=self._retry_readiness,
+            on_new_run=self._new_readiness_run,
         )
         self.history_view = RunHistoryView(
             self.tab_scripts,
@@ -1404,8 +1405,8 @@ class DesktopApp:
         self.history_view.set_runs(self._history_rows, has_more=len(rows) > HISTORY_PAGE_SIZE)
 
     def _open_saved_run(self, run_id: str) -> None:
-        if self._readiness_poll_timer is not None:
-            self.history_view.set_error("Дождитесь завершения текущей проверки, чтобы открыть сохранённый отчёт.")
+        if self._readiness_start is not None:
+            self.history_view.set_error("Дождитесь записи запуска в журнал.")
             return
         try:
             report = read_run(self._readiness_journal_path(), run_id)
@@ -1415,6 +1416,7 @@ class DesktopApp:
         if report is None:
             self.history_view.set_error("Сохранённый запуск не найден.")
             return
+        self._stop_readiness_poll()
         self._readiness_run = report
         self.scripts_view.set_run(report)
         scenario = report["scenario"]
@@ -1423,6 +1425,23 @@ class DesktopApp:
         self._show_script_workspace(self.scripts_view, SCENARIOS[catalog_id].title)
         if report["status"] in {"queued", "running"} and scenario in SCENARIOS:
             self._poll_readiness(run_id)
+
+    def _stop_readiness_poll(self) -> None:
+        if self._readiness_poll_timer is not None:
+            self.root.after_cancel(self._readiness_poll_timer)
+            self._readiness_poll_timer = None
+
+    def _new_readiness_run(self) -> None:
+        if self._readiness_start is not None:
+            return
+        self._stop_readiness_poll()
+        self._readiness_run = None
+        self._confirmed_script_scope = None
+        self._confirmed_script_exclusions = []
+        self.scripts_view.confirm_scope(False)
+        self.scripts_view.set_run(None)
+        self._refresh_phone_card()
+        self.show_script_catalog()
 
     @staticmethod
     def _readiness_journal_path():

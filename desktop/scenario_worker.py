@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -11,10 +13,10 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 from time import monotonic, sleep
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from desktop.binaries import find_adb
-from desktop.readiness_runtime import ReadinessBusyError, claim_journal_writer, create_usb_runner
+from desktop.readiness_runtime import ReadinessBusyError, claim_file_lock, claim_journal_writer, create_usb_runner
 from desktop.readiness_usb_probe import USBReadinessProbe
 from desktop.run_history import get_run
 from desktop.run_store import RunStore
@@ -23,6 +25,7 @@ from desktop.scenario_scope import validate_execution_plan, validate_transport_i
 
 _ACTIVE = {"queued", "running"}
 _POLL_SECONDS = 0.1
+_QUEUE_POLL_SECONDS = 0.25
 _START_TIMEOUT_SECONDS = 20
 
 
@@ -41,7 +44,7 @@ def start_run(
     parent_run_id: str | None = None, adb_path: str | None = None,
     transport_ids: dict[str, str] | None = None, execution_plan: dict | None = None, **parameters,
 ) -> str:
-    """Return the new or existing run ID after the worker claims the journal."""
+    """Return the new or existing run ID after the worker registers it in the journal."""
     definition = SCENARIOS.get(scenario)
     if definition is None:
         raise ValueError("Неизвестный USB-сценарий.")
@@ -126,58 +129,104 @@ def worker_main(directory: Path) -> int:
     return 0
 
 
+def _lease_path(path: str | Path, run_id: str) -> Path:
+    journal = Path(path)
+    # Stored IDs are generated locally. Reject malformed IDs before building a file path.
+    if len(run_id) != 36 or str(UUID(run_id)) != run_id:
+        raise ValueError("Некорректный идентификатор задачи в очереди.")
+    return journal.with_name(f"{journal.name}.{run_id}.worker-lock")
+
+
+def _remove_lease(lease: Path) -> None:
+    try:
+        lease.unlink(missing_ok=True)
+    except PermissionError:
+        # A concurrent observer may still have an open handle on Windows.
+        pass
+
+
+def _recover_waiter(store: RunStore, path: str | Path, run_id: str) -> bool:
+    """Return True when the waiter is gone or was already settled."""
+    lease = _lease_path(path, run_id)
+    try:
+        with claim_file_lock(lease, create=False):
+            store.interrupt_queued_run(run_id)
+    except ReadinessBusyError:
+        return False
+    except FileNotFoundError:
+        store.interrupt_queued_run(run_id)
+    _remove_lease(lease)
+    return True
+
+
 def _execute(directory: Path, path: str, adb_path: str | None, request: dict) -> None:
     with RunStore(path) as store:
-        try:
-            with claim_journal_writer(path, store=store):
-                run_id = store.lookup_request(**request)
-                if run_id is not None:
-                    _publish(directory, {"run_id": run_id})
-                    return
-                adb = find_adb(adb_path)
-                if not adb.found or not adb.path:
-                    raise RuntimeError(adb.error or "ADB не найден.")
-                probe = USBReadinessProbe(
-                    adb.path, transport_ids=request["transport_ids"],
-                    adb_server_instance=(request["execution_plan"] or {}).get("adb_server_instance"),
-                )
-                runner = create_usb_runner(path, store, lambda: probe, writer_held=True)
-                try:
-                    run_id = runner.start(
-                        request["targets"], scenario=request["scenario"], request_id=request["request_id"],
-                        parent_run_id=request["parent_run_id"], transport_ids=request["transport_ids"],
-                        execution_plan=request["execution_plan"], **request["params"],
-                    )
-                    _publish(directory, {"run_id": run_id})
-                    runner.wait()
-                    if runner.last_store_error is not None:
-                        store.recover_interrupted_runs()
-                finally:
-                    runner.close()
-        except ReadinessBusyError:
-            # A concurrent launcher can own the lock before its run is committed.
-            # Retry this read only. A distinct request must never start later by itself.
-            deadline = monotonic() + _START_TIMEOUT_SECONDS - 1
-            run_id = store.lookup_request(**request)
-            while run_id is None and monotonic() < deadline and not store.has_active_scenario():
-                try:
-                    with claim_journal_writer(path):
-                        break
-                except ReadinessBusyError:
-                    sleep(_POLL_SECONDS)
-                run_id = store.lookup_request(**request)
-            if run_id is None:
-                run_id = store.lookup_request(**request)
-            if run_id is None:
-                raise
+        existing = store.lookup_request(**request)
+        if existing is not None:
+            _publish(directory, {"run_id": existing})
+            return
+        adb = find_adb(adb_path)
+        if not adb.found or not adb.path:
+            raise RuntimeError(adb.error or "ADB не найден.")
+        for waiting in store.waiting_runs():
+            _recover_waiter(store, path, waiting)
+        worker_id = str(uuid4())
+        lease = _lease_path(path, worker_id)
+        with ExitStack() as owner:
+            owner.callback(_remove_lease, lease)
+            owner.enter_context(claim_file_lock(lease))
+            run_id = store.create_run(**request, queued_worker_id=worker_id)
             _publish(directory, {"run_id": run_id})
+            if run_id == worker_id:
+                _wait_and_execute(store, path, adb.path, request, run_id, owner.close)
+
+
+def _wait_and_execute(
+    store: RunStore, path: str, adb_path: str, request: dict, run_id: str, release_lease: Callable[[], None],
+) -> None:
+    while store.is_waiting(run_id):
+        head = store.first_queued_run()
+        if head == run_id:
+            try:
+                with claim_journal_writer(path, store=store):
+                    if store.dispatch_queued_run(run_id):
+                        release_lease()
+                        _run_dispatched(store, path, adb_path, request)
+                    return
+            except ReadinessBusyError:
+                pass
+        elif head is not None and _recover_waiter(store, path, head):
+            continue
+        sleep(_QUEUE_POLL_SECONDS)
+
+
+def _run_dispatched(store: RunStore, path: str, adb_path: str, request: dict) -> None:
+    probe = USBReadinessProbe(
+        adb_path, transport_ids=request["transport_ids"],
+        adb_server_instance=(request["execution_plan"] or {}).get("adb_server_instance"),
+    )
+    runner = create_usb_runner(path, store, lambda: probe, writer_held=True)
+    try:
+        runner.start(
+            request["targets"], scenario=request["scenario"], request_id=request["request_id"],
+            parent_run_id=request["parent_run_id"], transport_ids=request["transport_ids"],
+            execution_plan=request["execution_plan"], **request["params"],
+        )
+        runner.wait()
+    finally:
+        runner.close()
+        store.recover_interrupted_runs()
 
 
 def read_run(path: str | Path, run_id: str) -> dict | None:
-    """Read a live run or reconcile an abandoned one after its writer releases."""
+    """Read a live run or reconcile an abandoned one after its worker releases."""
     path = Path(path).expanduser().resolve()
     report = get_run(path, run_id)
     if report and report["status"] in _ACTIVE and report["scenario"] in SCENARIOS:
+        if report["status"] == "queued":
+            with RunStore(str(path)) as store:
+                if store.is_waiting(run_id):
+                    return get_run(path, run_id) if _recover_waiter(store, path, run_id) else report
         try:
             with claim_journal_writer(path), RunStore(str(path)) as store:
                 store.recover_interrupted_runs()

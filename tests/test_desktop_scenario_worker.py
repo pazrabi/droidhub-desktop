@@ -28,13 +28,16 @@ args = sys.argv[1:]
 session_file = root / "transport"
 session = session_file.read_text() if session_file.exists() else "7"
 if args == ["version"]:
+    label = os.environ.get("DROIDHUB_TEST_SUBMISSION")
+    if label:
+        (root / f"{label}.pid").write_text(str(os.getppid()))
     print("Android Debug Bridge version 1.0.41")
 elif args == ["devices", "-l"]:
     print("List of devices attached")
     print(f"PHONE_A device usb:1-1 transport_id:{session}")
 elif args == ["-t", session, "shell", "getprop", "ro.build.version.release"]:
     with (root / "getprop.log").open("a") as log:
-        log.write("getprop\\n")
+        print(os.environ.get("DROIDHUB_TEST_SUBMISSION", "getprop"), file=log)
     (root / "worker.pid").write_text(str(os.getppid()))
     deadline = monotonic() + 4
     while not (root / "release").exists() and monotonic() < deadline:
@@ -53,10 +56,11 @@ else:
     monkeypatch.setenv("ADB_SERVER_SOCKET", "tcp:192.0.2.42:55037")
     database = tmp_path / "runs.sqlite3"
 
-    def cli(*args, expected=0):
+    def cli(*args, expected=0, submission=None):
+        env = None if submission is None else {**os.environ, "DROIDHUB_TEST_SUBMISSION": submission}
         proc = subprocess.run(
             [sys.executable, "-m", "desktop.run_cli", "--database", str(database), "--json", *args],
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, text=True, timeout=30, env=env,
         )
         assert proc.returncode == expected, proc.stderr
         return json.loads(proc.stdout) if expected == 0 else proc.stderr
@@ -99,8 +103,13 @@ def test_detached_start_reuses_request_and_accepts_cancel_from_another_cli(launc
         assert second.result() == run_id
 
     _wait_for_live_step(launcher, run_id, tmp_path)
-    busy = launcher("start", *_SCOPE, "--request-id", "new-request", expected=3)
-    assert "уже выполняется" in busy
+    queued = launcher("start", *_SCOPE, "--request-id", "new-request")["run_id"]
+    assert queued != run_id
+    assert launcher("status", queued)["status"] == "queued"
+    assert launcher("start", *_SCOPE, "--request-id", "new-request")["run_id"] == queued
+    assert launcher("cancel", queued)["cancel_requested"]
+    assert launcher("status", queued)["status"] == "cancelled"
+    assert [event["status"] for event in launcher("events", queued)["events"]] == ["cancelled"]
     assert launcher("cancel", run_id)["cancel_requested"]
     (tmp_path / "release").touch()
     report = _wait_for_terminal(launcher, run_id)
@@ -129,6 +138,36 @@ def test_status_recovers_a_dead_executor_without_replaying_the_run(launcher, tmp
     result = launcher("check", *_SCOPE, "--request-id", "new-after-crash")
     assert result["run_id"] != run_id
     assert result["status"] == "succeeded"
+
+
+def test_queue_survives_the_active_worker_crash_and_dispatches_in_order(launcher, tmp_path):
+    active = launcher("start", *_SCOPE, "--request-id", "active", submission="active")["run_id"]
+    _wait_for_live_step(launcher, active, tmp_path)
+    first = launcher("start", *_SCOPE, "--request-id", "first", submission="first")["run_id"]
+    dead = launcher("start", *_SCOPE, "--request-id", "dead", submission="dead")["run_id"]
+    second = launcher("start", *_SCOPE, "--request-id", "second", submission="second")["run_id"]
+    for run_id in (first, dead, second):
+        assert launcher("status", run_id)["status"] == "queued"
+    os.kill(int((tmp_path / "dead.pid").read_text()), signal.SIGKILL)
+    os.kill(int((tmp_path / "active.pid").read_text()), signal.SIGKILL)
+    (tmp_path / "release").touch()
+    assert _wait_for_terminal(launcher, second)["status"] == "succeeded"
+    assert launcher("status", first)["status"] == "succeeded"
+    for run_id in (active, dead):
+        assert launcher("status", run_id)["targets"][0]["result"]["code"] == "RUN_INTERRUPTED"
+    assert (tmp_path / "getprop.log").read_text().splitlines() == ["active", "first", "second"]
+
+
+def test_queued_confirmed_plan_rechecks_transport_at_dispatch(launcher, tmp_path):
+    active = launcher("start", *_SCOPE, "--request-id", "hold")["run_id"]
+    _wait_for_live_step(launcher, active, tmp_path)
+    queued = launcher("start", *_SCOPE, "--transport", "PHONE_A=7", "--request-id", "pinned")["run_id"]
+    assert launcher("status", queued)["status"] == "queued"
+    (tmp_path / "transport").write_text("8")
+    (tmp_path / "release").touch()
+    report = _wait_for_terminal(launcher, queued)
+    assert report["targets"][0]["result"]["code"] == "USB_SESSION_CHANGED"
+    assert (tmp_path / "getprop.log").read_text().splitlines() == ["getprop"]
 
 
 def test_confirmed_plan_refuses_replacement_before_any_device_command(launcher, tmp_path):

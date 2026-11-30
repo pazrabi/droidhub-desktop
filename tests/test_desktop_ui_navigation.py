@@ -368,6 +368,24 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
             self.assertTrue(view.start_run())
             start.assert_called_once_with(["USB_ONE"], scenario="package_check", package="com.example.app")
 
+    def test_new_run_leaves_the_queued_report_available_in_history(self) -> None:
+        report = {
+            "run_id": "queue-id", "scenario": "package_check", "status": "queued",
+            "targets": [{"device_id": "USB_ONE", "status": "queued", "result": None}],
+        }
+        with patch("desktop.ui.read_run", return_value=report), patch("desktop.ui.cancel_run") as cancel:
+            self.app._open_saved_run("queue-id")
+            view = self.app.scripts_view
+            self.assertEqual(view._lbl_run_status.cget("text"), "В очереди на выполнение")
+            self.assertIsNotNone(self.app._readiness_poll_timer)
+            view._btn_new_run.invoke()
+            self.assertIsNone(self.app._readiness_poll_timer)
+            self.assertIsNone(self.app._readiness_run)
+            self.assertEqual(self.app.tab_scripts.select(), str(self.app.script_catalog_view))
+            self.app._open_saved_run("queue-id")
+            self.assertEqual(self.app._readiness_run, report)
+            cancel.assert_not_called()
+
     def test_diagnostics_select_all_keeps_exact_usb_targets(self) -> None:
         first = make_device("USB_ONE")
         second = make_device("USB_TWO", usb_info="usb:1-2")

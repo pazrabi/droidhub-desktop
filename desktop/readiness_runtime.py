@@ -27,7 +27,16 @@ def claim_journal_writer(path: str | Path, *, store: RunStore | None = None):
     """Hold the OS lock for the duration of a run against this journal."""
     journal_path = Path(path).resolve()
     lock_path = journal_path.with_name(f"{journal_path.name}.lock")
-    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    with claim_file_lock(lock_path):
+        if store is not None:
+            store.recover_interrupted_runs()
+        yield
+
+
+@contextmanager
+def claim_file_lock(lock_path: Path, *, create: bool = True):
+    flags = os.O_RDWR | (os.O_CREAT if create else 0)
+    fd = os.open(lock_path, flags, 0o600)
     with os.fdopen(fd, "r+b") as handle:
         try:
             if os.name == "nt":
@@ -42,8 +51,6 @@ def claim_journal_writer(path: str | Path, *, store: RunStore | None = None):
             if exc.errno in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
                 raise ReadinessBusyError("Другой USB-сценарий уже выполняется.") from exc
             raise
-        if store is not None:
-            store.recover_interrupted_runs()
         yield
 
 
