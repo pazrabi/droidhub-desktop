@@ -22,6 +22,7 @@ from desktop.adb_client import DeviceInfo
 from desktop.link_service import is_valid_usb_device
 from desktop.usb_preview import (
     MAX_CONCURRENT_DEVICES,
+    USBConnectionKey,
     _device_connection_key,
     _get_valid_positive_transport_id,
 )
@@ -63,7 +64,7 @@ def _close_resource(res: Any) -> None:
 class _DeviceStream:
     """Контекст активного потока декодирования для одного устройства."""
 
-    conn_key: tuple[str, str | None, str | None]
+    conn_key: USBConnectionKey
     stop_event: threading.Event
     thread: threading.Thread
 
@@ -164,7 +165,7 @@ class VideoPreviewWorker:
             return None
 
     def _create_and_start_stream(
-        self, device: DeviceInfo, conn_key: tuple[str, str | None, str | None]
+        self, device: DeviceInfo, conn_key: USBConnectionKey
     ) -> _DeviceStream:
         """Создает и запускает отдельный поток декодирования для устройства."""
         stop_event = threading.Event()

@@ -18,7 +18,7 @@ from desktop.park_card_header import ParkCardHeader, _truncate_text
 from desktop.park_inventory import ParkDevice
 from desktop.park_screen_selection import plan_screen_open
 from desktop.park_view import DeviceRow, GroupManagerDialog
-from desktop.usb_preview import MAX_CONCURRENT_DEVICES, _device_connection_key
+from desktop.usb_preview import MAX_CONCURRENT_DEVICES, USBConnectionKey, _device_connection_key
 
 logger = logging.getLogger(__name__)
 
@@ -505,7 +505,7 @@ class PreviewGrid(tk.Frame):
         self._columns: int = 1
         self._device_names: dict[str, str] = {}
         self._preview_sources: dict[str, str | None] = {}
-        self._active_connections: dict[str, tuple[str, str | None, str | None]] = {}
+        self._active_connections: dict[str, USBConnectionKey] = {}
         self.retain_disconnected: bool = False
         self._known_devices_store: dict[str, Any] = {}
         self._pixel_scroll = sys.platform == "darwin"

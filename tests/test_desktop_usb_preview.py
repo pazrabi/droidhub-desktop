@@ -890,7 +890,7 @@ class TestSnapshotChangeAndInsignificantFields:
         dev_spaces = make_test_device("DEV_K", transport_id="   ")
 
         base_key = _device_connection_key(dev_none)
-        assert base_key == ("DEV_K", "1-1.2", None)
+        assert base_key == ("DEV_K", "1-1.2", None, None)
         assert _device_connection_key(dev_empty) == base_key
         assert _device_connection_key(dev_zero) == base_key
         assert _device_connection_key(dev_neg) == base_key
@@ -901,7 +901,7 @@ class TestSnapshotChangeAndInsignificantFields:
         dev_pos_spaced = make_test_device("DEV_K", transport_id="  77  ")
 
         pos_key = _device_connection_key(dev_pos_int)
-        assert pos_key == ("DEV_K", "1-1.2", "77")
+        assert pos_key == ("DEV_K", "1-1.2", "77", None)
         assert _device_connection_key(dev_pos_str) == pos_key
         assert _device_connection_key(dev_pos_spaced) == pos_key
 

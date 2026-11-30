@@ -1363,7 +1363,7 @@ def test_ui_grid_paused_card_keeps_last_frame_and_clears_on_reconnect(tk_root):
             app._poll_preview()
 
             app.preview_grid.set_preview.assert_called_with("USB_DEV1", b"frame_1")
-            assert app._preview_connection_keys.get("USB_DEV1") == ("USB_DEV1", "1-1", "10")
+            assert app._preview_connection_keys.get("USB_DEV1") == ("USB_DEV1", "1-1", "10", None)
 
             app.preview_grid.set_preview.reset_mock()
             app.preview_grid.set_preview_source.reset_mock()

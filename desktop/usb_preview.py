@@ -65,7 +65,10 @@ def _get_valid_positive_transport_id(device: DeviceInfo) -> str | None:
     return None
 
 
-def _device_connection_key(device: DeviceInfo) -> tuple[str, str | None, str | None]:
+USBConnectionKey = tuple[str, str | None, str | None, str | None]
+
+
+def _device_connection_key(device: DeviceInfo) -> USBConnectionKey:
     """Возвращает кортеж значимых атрибутов физического/логического USB-соединения.
 
     Смена незначимых полей (model, product, device_code, state_display, extra)
@@ -75,7 +78,7 @@ def _device_connection_key(device: DeviceInfo) -> tuple[str, str | None, str | N
     usb_info = getattr(device, "usb_info", None)
     usb_info_str = str(usb_info).strip() if usb_info is not None else None
     tid_str = _get_valid_positive_transport_id(device)
-    return (serial, usb_info_str, tid_str)
+    return (serial, usb_info_str, tid_str, getattr(device, "adb_server_instance", None))
 
 
 class USBPreviewWorker:
@@ -94,7 +97,7 @@ class USBPreviewWorker:
 
         self._pending: dict[str, bytes | None] = {}
         self._devices: list[DeviceInfo] = []
-        self._active_connections: dict[str, tuple[str, str | None, str | None]] = {}
+        self._active_connections: dict[str, USBConnectionKey] = {}
 
         self._thread = threading.Thread(
             target=self._worker_loop,

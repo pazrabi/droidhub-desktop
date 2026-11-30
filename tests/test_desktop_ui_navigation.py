@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import gc
 from pathlib import Path
 import tempfile
@@ -258,6 +259,31 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
                 mock_stop.assert_called_once()
                 self.assertEqual(inspector.slots, {})
                 self.assertEqual(self.app.notebook.select(), str(self.app.park_view))
+
+    def test_park_preview_resets_when_adb_reuses_transport_id(self) -> None:
+        before = make_device(serial="USB_PHONE")
+        before.transport_id = "23"
+        before.adb_server_instance = "a" * 64
+        after = replace(before, adb_server_instance="b" * 64)
+        worker = MagicMock()
+        worker.update_devices.side_effect = [set(), {before.serial}]
+        worker.drain.side_effect = [{before.serial: None}, {}]
+
+        self.app._stop_preview_worker()
+        with (
+            patch("desktop.ui.PreviewFeed", return_value=worker),
+            patch.object(self.app.preview_grid, "set_preview") as set_preview,
+        ):
+            self.app._render_devices([before])
+            self.app._poll_preview()
+            self.assertIn(before.serial, self.app._preview_connection_keys)
+            set_preview.reset_mock()
+
+            self.app._render_devices([after])
+            self.app._poll_preview()
+
+        self.assertEqual(worker.update_devices.call_args_list, [call([before]), call([after])])
+        set_preview.assert_called_once_with(before.serial, None)
 
     def test_usb_disconnect_and_reconnect_preserves_neighbor_slot_and_park_status(self) -> None:
         """При обрыве одного USB соседний слот продолжает работать, а карточка в Парке показывает «Нет связи»."""

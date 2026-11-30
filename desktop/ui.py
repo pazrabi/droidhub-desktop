@@ -55,7 +55,7 @@ from desktop.support_report import build_support_report, write_support_archive
 from desktop.usb_bridge import publish_presence
 from desktop.usb_diagnostics import summarize_usb_devices
 from desktop.usb_presence_client import USBPresenceClient, USBPresenceClientError
-from desktop.usb_preview import _device_connection_key
+from desktop.usb_preview import USBConnectionKey, _device_connection_key
 from desktop.network_profiles import NetworkProfiles
 from desktop.network_service import NetworkService
 from desktop.network_view import NetworkView
@@ -249,8 +249,8 @@ class DesktopApp:
         except DeviceAliasError:
             self._local_device_names = {}
             logger.warning("Не удалось загрузить локальные имена телефонов")
-        self._last_target_signature: tuple[tuple, tuple | None] | None = None
-        self._preview_connection_keys: dict[str, tuple[str, str | None, str | None]] = {}
+        self._last_target_signature: tuple[tuple[USBConnectionKey, str | None], ...] | None = None
+        self._preview_connection_keys: dict[str, USBConnectionKey] = {}
         self._preview_sources: dict[str, str | None] = {}
 
         theme.install(self.root)
@@ -1109,29 +1109,21 @@ class DesktopApp:
             self._last_target_signature = None
         self._sync_preview_scrcpy_windows()
 
+        self._sync_preview_targets()
+
+    def _sync_preview_targets(self) -> list[DeviceInfo]:
         if callable(getattr(self.preview_grid, "preview_targets", None)):
-            targets = list(self.preview_grid.preview_targets())
+            targets = self.preview_grid.preview_targets()
         else:
-            targets = list(self._link_usb_devices)
+            targets = self._link_usb_devices
 
-        targets = [d for d in targets if not self._is_inspector_active_for_serial(d.serial)]
-        target_sig = (
-            tuple(
-                (
-                    d.serial,
-                    getattr(d, "transport_id", None),
-                    getattr(d, "usb_info", None),
-                    getattr(d, "state", None),
-                )
-                for d in targets
-            ),
-            paths,
-        )
-
+        targets = [device for device in targets if not self._is_inspector_active_for_serial(device.serial)]
+        target_sig = tuple((_device_connection_key(device), device.state) for device in targets)
         if self._preview_worker is not None and target_sig != self._last_target_signature:
             self._last_target_signature = target_sig
             stale = self._preview_worker.update_devices(targets)
             self._handle_stale_preview_serials(stale)
+        return targets
 
     def _stop_preview_worker(self) -> None:
         if self._preview_worker is not None:
@@ -1875,27 +1867,7 @@ class DesktopApp:
             return
 
         self._recheck_preview_connections()
-        if callable(getattr(self.preview_grid, "preview_targets", None)):
-            targets = list(self.preview_grid.preview_targets())
-        else:
-            targets = list(self._link_usb_devices)
-
-        target_sig = (
-            tuple(
-                (
-                    d.serial,
-                    getattr(d, "transport_id", None),
-                    getattr(d, "usb_info", None),
-                    getattr(d, "state", None),
-                )
-                for d in targets
-            ),
-            self._preview_paths,
-        )
-        if self._preview_worker is not None and target_sig != self._last_target_signature:
-            self._last_target_signature = target_sig
-            stale = self._preview_worker.update_devices(targets)
-            self._handle_stale_preview_serials(stale)
+        targets = self._sync_preview_targets()
 
         if self._preview_worker is not None:
             frames = self._preview_worker.drain()

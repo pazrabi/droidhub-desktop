@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from dataclasses import replace
 import io
 import threading
 import time
@@ -763,40 +764,28 @@ class TestConnectionIdentityAndHotplug:
         finally:
             worker.close()
 
-    def test_transport_id_change_invalidates_old_frames_and_restarts(self) -> None:
-        """Смена transport_id (reconnect) инвалидирует старые кадры и запускает новый поток."""
-        dev1 = make_test_device("DEV_RECONN", usb_info="1-1.2", transport_id=10)
+    @pytest.mark.parametrize(("change", "value"), [("transport_id", "20"), ("adb_server_instance", "b" * 64)])
+    def test_connection_change_invalidates_old_frames_and_restarts(self, change: str, value: str) -> None:
+        before = make_test_device("DEV_RECONN", usb_info="1-1.2", transport_id=10)
+        before.adb_server_instance = "a" * 64
+        after = replace(before, **{change: value})
         first_stopped = threading.Event()
 
         def source(d: DeviceInfo, stop: threading.Event) -> Iterator[bytes]:
-            tid = getattr(d, "transport_id", None)
-            if str(tid) == "10":
-                yield b"packet_old"
-                while not stop.is_set():
-                    stop.wait(0.01)
+            yield b"packet"
+            stop.wait()
+            if d == before:
                 first_stopped.set()
-            else:
-                yield b"packet_new"
-                while not stop.is_set():
-                    stop.wait(0.01)
 
         worker = VideoPreviewWorker(source, av_module=MockAvModule())
         try:
-            worker.update_devices([dev1])
-            res1 = wait_for_drain(worker)
-            assert "DEV_RECONN" in res1
+            worker.update_devices([before])
+            assert wait_for_drain(worker)["DEV_RECONN"] is not None
 
-            # Смена transport_id
-            dev2 = make_test_device("DEV_RECONN", usb_info="1-1.2", transport_id=20)
-            worker.update_devices([dev2])
+            worker.update_devices([after])
 
-            # Первый поток должен быть остановлен
             assert first_stopped.wait(timeout=1.0)
-
-            # Приходит новый кадр
-            res2 = wait_for_drain(worker)
-            assert "DEV_RECONN" in res2
-            assert res2["DEV_RECONN"] is not None
+            assert wait_for_drain(worker)["DEV_RECONN"] is not None
         finally:
             worker.close()
 
