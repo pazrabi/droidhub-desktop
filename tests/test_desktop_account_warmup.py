@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -25,9 +26,15 @@ from desktop.account_warmup import (
     _safe_sleep,
     resolve_account,
     run_account_warmup,
+    run_vault_account_warmup,
 )
 from desktop.adb_client import DeviceInfo
 from desktop.readiness_scenario import ProbeError, STEP_TRANSPORT
+from desktop.run_history import get_run
+from desktop.run_store import RunStore
+from desktop.scenario_registry import SCENARIOS
+from desktop.vault_store import VaultEntry
+
 
 
 class TestAccountParsingAndResolution(unittest.TestCase):
@@ -246,3 +253,46 @@ class TestRunAccountWarmup(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestAccountRunJournal(unittest.TestCase):
+    def test_vault_credentials_stay_in_handler_and_out_of_journal(self) -> None:
+        entry_id = "a" * 32
+        definition = SCENARIOS["account_warmup"]
+        normalized = definition.normalize({"account_entry_id": entry_id})
+        with self.assertRaises(ValueError):
+            definition.normalize({"account_entry_id": entry_id, "password": "private-password"})
+        with self.assertRaises(ValueError):
+            definition.validate_targets(["phone-1", "phone-2"])
+
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "runs.sqlite3"
+            with RunStore(path) as store:
+                run_id = store.create_run(
+                    scenario=definition.id, request_id="request", scenario_version=definition.version,
+                    targets=["phone-1"], params=normalized,
+                )
+                with (
+                    patch("desktop.account_warmup.VaultStore") as vault,
+                    patch("desktop.account_warmup.run_account_warmup", return_value={
+                        "status": "succeeded", "account": "private-login",
+                    }) as handler,
+                ):
+                    vault.return_value.get.return_value = VaultEntry(
+                        entry_id, 1, "google", "Test", login="private-login", password="private-password",
+                    )
+                    result = run_vault_account_warmup(
+                        MagicMock(), "phone-1", cancelled=lambda: False, **normalized,
+                    )
+                self.assertEqual(result, {"status": "succeeded"})
+                self.assertEqual(handler.call_args.kwargs["account_credentials"].password, "private-password")
+                self.assertEqual(store.get_run(run_id)["params"], normalized)
+
+            with sqlite3.connect(path) as connection:
+                payload, = connection.execute("SELECT params FROM runs").fetchone()
+                self.assertNotIn("private-", payload)
+                connection.execute(
+                    "UPDATE runs SET params = ? WHERE run_id = ?",
+                    (json.dumps({**normalized, "login": "private-login", "password": "private-password"}), run_id),
+                )
+            self.assertEqual(get_run(path, run_id)["params"], normalized)

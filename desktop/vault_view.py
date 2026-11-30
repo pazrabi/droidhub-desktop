@@ -84,6 +84,8 @@ class VaultView(ttk.Frame):
         self.reveal_button.pack(side=tk.LEFT)
         self.edit_button = ttk.Button(actions, text="Изменить", command=self._edit)
         self.edit_button.pack(side=tk.LEFT, padx=6)
+        self.copy_id_button = ttk.Button(actions, text="Копировать ID", command=self._copy_account_id)
+        self.copy_id_button.pack(side=tk.LEFT)
         self.delete_button = ttk.Button(actions, text="Удалить", command=self._delete, style="Danger.TButton")
         self.delete_button.pack(side=tk.RIGHT)
         self.status = ttk.Label(self, style="Status.TLabel")
@@ -113,6 +115,12 @@ class VaultView(ttk.Frame):
     def _folder_selected(self, _event: tk.Event) -> None:
         if self._active:
             self.refresh()
+
+    def _copy_account_id(self) -> None:
+        entry = self._entry()
+        if entry is not None and entry.folder in ACCOUNT_FOLDERS:
+            self.clipboard_clear()
+            self.clipboard_append(entry.id)
 
     def _record_selected(self, _event: tk.Event) -> None:
         self._revealed = False
@@ -146,6 +154,7 @@ class VaultView(ttk.Frame):
         self.entry_title.configure(text=entry.title if entry else "Выберите запись")
         for button in (self.reveal_button, self.edit_button, self.delete_button):
             button.state(["!disabled"] if entry else ["disabled"])
+        self.copy_id_button.state(["!disabled"] if entry and entry.folder in ACCOUNT_FOLDERS else ["disabled"])
         self.reveal_button.configure(text="Скрыть" if self._revealed else "Показать")
         self.details.configure(state="normal")
         self.details.delete("1.0", "end")

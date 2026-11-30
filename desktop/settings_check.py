@@ -1,0 +1,76 @@
+"""Open Android Settings on an authorized USB phone and verify the focused window."""
+
+from collections.abc import Callable
+
+from desktop.readiness_scenario import PROBE_FAILED, ProbeError, STEP_TRANSPORT, USB_SESSION_CHANGED
+from desktop.readiness_usb_probe import USBReadinessProbe
+
+
+def run_settings_check(
+    probe: USBReadinessProbe, device_id: str, *,
+    cancelled: Callable[[], bool], on_step: Callable[[dict], None] | None = None,
+    must_reconcile: bool = False,
+) -> dict:
+    steps = []
+
+    def step(step_id: str, status: str, code: str | None = None) -> None:
+        entry = {"id": step_id, "status": status}
+        if code is not None:
+            entry["code"] = code
+        steps.append(entry)
+        if on_step is not None:
+            on_step(entry)
+
+    def report(step_id: str, status: str, code: str | None = None, *, safe_retry: bool = True) -> dict:
+        return {"device_id": device_id, "status": status, "step": step_id, "steps": steps,
+                "code": code, "route": "usb", "safe_retry": safe_retry}
+
+    if cancelled():
+        return report(STEP_TRANSPORT, "cancelled")
+    try:
+        transport = probe.check_transport(device_id, timeout=3.0).transport_id
+        if not transport:
+            raise ProbeError(PROBE_FAILED)
+    except ProbeError as exc:
+        step(STEP_TRANSPORT, "failed", exc.code)
+        return report(STEP_TRANSPORT, "failed", exc.code, safe_retry=exc.code != USB_SESSION_CHANGED)
+    step(STEP_TRANSPORT, "succeeded")
+
+    if must_reconcile:
+        if cancelled():
+            return report("settings_reconciled", "cancelled", safe_retry=False)
+        try:
+            visible = probe.android_settings_visible(device_id, timeout=4.0, expected_transport_id=transport)
+        except ProbeError:
+            visible = False
+        if not visible:
+            return report("settings_reconciled", "failed", "INPUT_OUTCOME_UNKNOWN", safe_retry=False)
+        step("settings_reconciled", "succeeded", "SETTINGS_VISIBLE")
+        return report("settings_reconciled", "succeeded")
+
+    if cancelled():
+        step("settings_open", "skipped", "INPUT_NOT_SENT")
+        return report("settings_open", "cancelled", "INPUT_NOT_SENT")
+    try:
+        display_awake = probe.android_display_awake(device_id, timeout=3.0, expected_transport_id=transport)
+    except ProbeError as exc:
+        step("settings_screen", "failed", exc.code)
+        return report("settings_screen", "failed", exc.code, safe_retry=exc.code != USB_SESSION_CHANGED)
+    if not display_awake:
+        step("settings_screen", "failed", "SCREEN_ASLEEP")
+        return report("settings_screen", "failed", "SCREEN_ASLEEP")
+    step("settings_screen", "succeeded")
+    if cancelled():
+        step("settings_open", "skipped", "INPUT_NOT_SENT")
+        return report("settings_open", "cancelled", "INPUT_NOT_SENT")
+    step("settings_intent", "succeeded")
+    try:
+        probe.open_android_settings(device_id, timeout=5.0, expected_transport_id=transport)
+        visible = probe.android_settings_visible(device_id, timeout=4.0, expected_transport_id=transport)
+    except ProbeError:
+        visible = False
+    if not visible:
+        step("settings_open", "failed", "INPUT_OUTCOME_UNKNOWN")
+        return report("settings_open", "failed", "INPUT_OUTCOME_UNKNOWN", safe_retry=False)
+    step("settings_open", "succeeded", "SETTINGS_VISIBLE")
+    return report("settings_open", "succeeded")

@@ -48,6 +48,7 @@ def start_run(
     definition = SCENARIOS.get(scenario)
     if definition is None:
         raise ValueError("Неизвестный USB-сценарий.")
+    definition.validate_targets(serials)
     params = definition.normalize(parameters)
     request_id = uuid4().hex if request_id is None else request_id
     if not request_id.strip() or len(request_id) > 128:
@@ -60,6 +61,7 @@ def start_run(
     if execution_plan is None:
         execution_plan = {"route": "usb", "excluded": []}
     plan = validate_execution_plan(serials, execution_plan)
+    definition.validate_execution_scope(scope, plan)
     path = Path(path).expanduser().resolve()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="droidhub-scenario-") as temp:
@@ -118,8 +120,11 @@ def worker_main(directory: Path) -> int:
         definition = SCENARIOS.get(request["scenario"])
         if definition is None or definition.version != request["scenario_version"]:
             raise ValueError("Версия запрошенного сценария недоступна.")
+        definition.validate_targets(request["targets"])
+        request["params"] = definition.normalize(request["params"])
         request["transport_ids"] = validate_transport_ids(request["targets"], request.get("transport_ids"))
         request["execution_plan"] = validate_execution_plan(request["targets"], request.get("execution_plan"))
+        definition.validate_execution_scope(request["transport_ids"], request["execution_plan"])
         _execute(directory, path, adb_path, request)
     except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
         # Preserve an acknowledged start even if execution later fails.

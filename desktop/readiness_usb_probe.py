@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from io import BytesIO
 import re
+from shlex import quote
 import subprocess
 import sys
 from time import monotonic
@@ -425,6 +426,29 @@ class USBReadinessProbe:
         )
         return output if isinstance(output, str) else output.decode("utf-8", errors="replace")
 
+    def android_display_awake(self, device_id: str, *, timeout: float, expected_transport_id: str) -> bool:
+        power = self.shell(
+            device_id, ["dumpsys", "power"], timeout=timeout, expected_transport_id=expected_transport_id,
+        )
+        return re.search(r"(?m)^\s*mWakefulness=Awake\s*$", power) is not None
+
+    def open_android_settings(self, device_id: str, *, timeout: float, expected_transport_id: str) -> None:
+        self.shell(
+            device_id, ["am", "start", "-W", "-a", "android.settings.SETTINGS", "-p", "com.android.settings"],
+            timeout=timeout, expected_transport_id=expected_transport_id,
+        )
+
+    def android_settings_visible(self, device_id: str, *, timeout: float, expected_transport_id: str) -> bool:
+        windows = self.shell(
+            device_id, ["dumpsys", "window", "displays"],
+            timeout=timeout, expected_transport_id=expected_transport_id,
+        )
+        return any(
+            re.search(r"\bcom\.android\.settings/", line) is not None
+            for line in windows.splitlines()
+            if "mCurrentFocus=" in line
+        )
+
     def input_tap(
         self,
         device_id: str,
@@ -487,14 +511,7 @@ class USBReadinessProbe:
         expected_transport_id: str | None = None,
     ) -> None:
         """Ввести строку текста с экранированием символов."""
-        escaped = (
-            text.replace(" ", "%s")
-            .replace("&", "\\&")
-            .replace("<", "\\<")
-            .replace(">", "\\>")
-            .replace("'", "\\'")
-            .replace('"', '\\"')
-        )
+        escaped = quote(text.replace(" ", "%s"))
         self.shell(
             device_id,
             ["input", "text", escaped],
@@ -528,7 +545,7 @@ class USBReadinessProbe:
         expected_transport_id: str | None = None,
     ) -> None:
         """Открыть URL в браузере или приложении."""
-        cmd = ["am", "start", "-a", "android.intent.action.VIEW", "-d", url]
+        cmd = ["am", "start", "-a", "android.intent.action.VIEW", "-d", quote(url)]
         if package:
             cmd.append(package)
         self.shell(device_id, cmd, timeout=timeout, expected_transport_id=expected_transport_id)

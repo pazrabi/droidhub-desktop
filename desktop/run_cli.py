@@ -138,6 +138,7 @@ def main(
         names = {name for scenario in SCENARIOS.values() for name in scenario.parameters}
         supplied = {name: getattr(args, name) for name in names if getattr(args, name) is not None}
         try:
+            definition.validate_targets(args.device)
             params = definition.normalize(supplied)
         except ValueError as exc:
             return _error(str(exc), 1)

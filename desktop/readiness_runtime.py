@@ -3,23 +3,19 @@
 from __future__ import annotations
 
 from contextlib import contextmanager, nullcontext
-import errno
 from collections.abc import Callable
 from functools import partial
-import os
 from pathlib import Path
 from uuid import uuid4
 
 from desktop.binaries import find_adb
+from desktop.device_input import DeviceInputBusyError, claim_device_input
+from desktop.file_lock import ReadinessBusyError, claim_file_lock
 from desktop.readiness_runner import ReadinessRunner
 from desktop.readiness_scenario import PHONE_DIAGNOSTICS, READINESS, USB_DIAGNOSTICS
 from desktop.readiness_usb_probe import USBReadinessProbe
 from desktop.run_store import RunStore
-from desktop.scenario_registry import SCENARIOS
-
-
-class ReadinessBusyError(RuntimeError):
-    """A readiness run already owns the journal's writer lock."""
+from desktop.scenario_registry import SCENARIOS, Scenario
 
 
 @contextmanager
@@ -30,27 +26,6 @@ def claim_journal_writer(path: str | Path, *, store: RunStore | None = None):
     with claim_file_lock(lock_path):
         if store is not None:
             store.recover_interrupted_runs()
-        yield
-
-
-@contextmanager
-def claim_file_lock(lock_path: Path, *, create: bool = True):
-    flags = os.O_RDWR | (os.O_CREAT if create else 0)
-    fd = os.open(lock_path, flags, 0o600)
-    with os.fdopen(fd, "r+b") as handle:
-        try:
-            if os.name == "nt":
-                import msvcrt
-
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as exc:
-            if exc.errno in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
-                raise ReadinessBusyError("Другой USB-сценарий уже выполняется.") from exc
-            raise
         yield
 
 
@@ -70,14 +45,24 @@ def create_usb_runner(
     path: str | Path, store: RunStore, probe_factory: Callable[[], USBReadinessProbe],
     *, writer_held: bool = False,
 ) -> ReadinessRunner:
-    def check(handler: Callable[..., dict], serial: str, **params) -> dict:
-        return handler(probe_factory(), serial, **params)
+    def check(scenario: Scenario, serial: str, **params) -> dict:
+        if "usb_input" not in scenario.required_capabilities:
+            return scenario.handler(probe_factory(), serial, **params)
+        try:
+            with claim_device_input(serial):
+                if store.has_unsettled_settings_input(serial):
+                    if scenario.id != "settings_check":
+                        return {"status": "failed", "code": "INPUT_OUTCOME_UNKNOWN", "safe_retry": False}
+                    params["must_reconcile"] = True
+                return scenario.handler(probe_factory(), serial, **params)
+        except DeviceInputBusyError:
+            return {"status": "failed", "code": "USB_INPUT_BUSY", "safe_retry": True}
 
     acquire_writer = nullcontext if writer_held else partial(claim_journal_writer, path, store=store)
     return ReadinessRunner(
         store,
         acquire_writer=acquire_writer,
-        handlers={scenario.id: partial(check, scenario.handler) for scenario in SCENARIOS.values()},
+        handlers={scenario.id: partial(check, scenario) for scenario in SCENARIOS.values()},
         cancellation_requested=store.cancellation_requested,
     )
 

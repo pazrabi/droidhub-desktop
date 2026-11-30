@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Callable
 from desktop.adb_client import AdbClient
 from desktop.readiness_scenario import PROBE_FAILED, ProbeError, STEP_TRANSPORT, USB_SESSION_CHANGED
 from desktop.readiness_usb_probe import USBReadinessProbe
+from desktop.vault_store import ACCOUNT_FOLDERS, VaultError, VaultStore
 
 if TYPE_CHECKING:
     from desktop.network_service import NetworkService
@@ -343,6 +344,27 @@ def _perform_auth(
     return True
 
 
+def run_vault_account_warmup(
+    probe: USBReadinessProbe, device_id: str, *, account_entry_id: str,
+    cancelled: Callable[[], bool], **parameters,
+) -> dict:
+    if cancelled():
+        return {"status": "cancelled", "safe_retry": True}
+    try:
+        entry = VaultStore().get(account_entry_id)
+    except VaultError:
+        entry = None
+    if entry is None or entry.folder not in ACCOUNT_FOLDERS or not entry.login:
+        return {"status": "failed", "step": STEP_ACCOUNT_LOOKUP, "code": ACCOUNT_NOT_ASSIGNED, "safe_retry": True}
+    result = run_account_warmup(
+        probe, device_id, account_credentials=AccountCredentials(entry.login, entry.password),
+        cancelled=cancelled, **parameters,
+    )
+    for field in ("account", "network", "network_error"):
+        result.pop(field, None)
+    return result
+
+
 def run_account_warmup(
     probe: USBReadinessProbe,
     device_id: str,
@@ -355,6 +377,7 @@ def run_account_warmup(
     duration_cycles: int = 5,
     required_country: str = "",
     network_service: NetworkService | None = None,
+    account_credentials: AccountCredentials | None = None,
     cancelled: Callable[[], bool],
     on_step: Callable[[dict], None] | None = None,
 ) -> dict:
@@ -433,7 +456,7 @@ def run_account_warmup(
     # 2. Шаг подбора аккаунта
     account: AccountCredentials | None = evaluate(
         STEP_ACCOUNT_LOOKUP,
-        lambda: resolve_account(
+        lambda: account_credentials if account_credentials is not None else resolve_account(
             device_id,
             mode=mode,
             accounts_pool=accounts_pool,

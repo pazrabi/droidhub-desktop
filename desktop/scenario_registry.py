@@ -7,7 +7,7 @@ import re
 from types import MappingProxyType
 from typing import Callable, Mapping
 
-from desktop.account_warmup import run_account_warmup
+from desktop.account_warmup import run_vault_account_warmup
 from desktop.package_check import run_package_check
 from desktop.phone_diagnostics import run_phone_diagnostics
 from desktop.readiness_scenario import (
@@ -15,6 +15,7 @@ from desktop.readiness_scenario import (
 )
 
 from desktop.readiness_usb_probe import ANDROID_PACKAGE_ID
+from desktop.settings_check import run_settings_check
 
 ScenarioValue = int | bool | str
 
@@ -55,6 +56,17 @@ class Scenario:
     parameters: Mapping[str, ScenarioParameter]
     required_capabilities: tuple[str, ...] = ("authorized_usb",)
     catalog_description: str | None = None
+    max_targets: int | None = None
+
+    def validate_targets(self, targets: list[str]) -> None:
+        if self.max_targets is not None and len(targets) > self.max_targets:
+            raise ValueError(f"Сценарий «{self.title}» принимает не более {self.max_targets} целей.")
+
+    def validate_execution_scope(self, transport_ids: dict | None, execution_plan: dict | None) -> None:
+        if "usb_input" in self.required_capabilities and (
+            not transport_ids or not (execution_plan or {}).get("adb_server_instance")
+        ):
+            raise ValueError("Для ввода подтвердите USB-сессию и экземпляр ADB.")
 
     def normalize(self, supplied: Mapping[str, object]) -> dict[str, ScenarioValue]:
         unsupported = supplied.keys() - self.parameters.keys()
@@ -105,17 +117,28 @@ SCENARIOS = MappingProxyType({
             catalog_description="Проверяет по имени пакета, установлено ли нужное приложение в основном профиле Android.",
         ),
         Scenario(
-            "account_warmup", "1.0.0", "Прогрев аккаунтов", run_account_warmup,
+            "settings_check", "1.0.0", "Проверка экрана настроек", run_settings_check,
+            MappingProxyType({}),
+            required_capabilities=("authorized_usb", "usb_input"),
+            catalog_description="Открывает системные настройки Android и проверяет, что их окно появилось.",
+        ),
+        Scenario(
+            "account_warmup", "1.1.0", "Прогрев аккаунтов", run_vault_account_warmup,
             MappingProxyType({
-                "mode": ScenarioParameter("pool", label="Режим (pool / single)"),
-                "accounts_pool": ScenarioParameter("accounts.txt", label="Файл пула аккаунтов"),
-                "login": ScenarioParameter("", label="Логин (для single)"),
-                "password": ScenarioParameter("", label="Пароль (для single)"),
-                "platform": ScenarioParameter("browser", label="Платформа (browser / youtube / telegram / vk / tiktok)"),
+                "account_entry_id": ScenarioParameter(
+                    "", pattern=re.compile(r"[0-9a-f]{32}"), label="ID записи в Хранилище",
+                ),
+                "platform": ScenarioParameter(
+                    "browser", pattern=re.compile(r"browser|youtube|telegram|vk|tiktok"), label="Платформа",
+                ),
                 "duration_cycles": ScenarioParameter(5, minimum=1, maximum=100, label="Циклов активности"),
-                "required_country": ScenarioParameter("", label="Страна прокси (NL, US, ANY_FOREIGN или пусто)"),
+                "required_country": ScenarioParameter(
+                    "", pattern=re.compile(r"(?:[A-Z]{2}|ANY_FOREIGN)?"), label="Страна прокси",
+                ),
             }),
-            catalog_description="Авторизация и поведенческий прогрев аккаунтов (браузер, соцсети) через пул или одиночный ввод.",
+            catalog_description="Выберите один телефон и скопируйте ID записи аккаунта из Хранилища.",
+            required_capabilities=("authorized_usb", "usb_input"),
+            max_targets=1,
         ),
     )
 })

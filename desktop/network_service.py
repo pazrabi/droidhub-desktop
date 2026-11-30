@@ -15,6 +15,7 @@ from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
 from desktop.adb_client import AdbClient, AdbClientError
 from desktop.android_network import inspect_android_network
+from desktop.device_input import DeviceInputBusyError, claim_device_input
 from desktop.link_storage import get_default_storage_dir
 from desktop.network_store import (
     CascadeProfile,
@@ -23,7 +24,9 @@ from desktop.network_store import (
     PhoneNetworkBinding,
 )
 from desktop.process_flags import NO_CONSOLE
-from desktop.usb_proxy import USBProxyError, _setting, _target, validate_proxy_endpoint
+from desktop.usb_proxy import (
+    USBProxyError, _capture_proxy_inventory, _check_proxy_server, _setting, _target, validate_proxy_endpoint,
+)
 
 V2BOX_PACKAGE = "dev.hexasoftware.v2box"
 _GEO_ENDPOINTS = (
@@ -331,26 +334,32 @@ class NetworkService:
             if not uri or not uri.startswith("vless://"):
                 return False, "Не задана VLESS-ссылка или шаблон каскада для этого телефона."
             try:
-                transport = _target(adb.list_devices(), serial)
-            except (USBProxyError, AdbClientError, OSError) as exc:
+                with claim_device_input(serial):
+                    devices, instance = _capture_proxy_inventory(adb)
+                    if instance is None:
+                        return False, "Не удалось подтвердить экземпляр ADB."
+                    transport = _target(devices, serial)
+                    _check_proxy_server(instance)
+                    rc, _ = _adb_shell(
+                        adb,
+                        transport,
+                        "am",
+                        "start",
+                        "-a",
+                        "android.intent.action.SEND",
+                        "-t",
+                        "text/plain",
+                        "--es",
+                        "android.intent.extra.TEXT",
+                        quote(uri),
+                        V2BOX_PACKAGE,
+                        timeout=8.0,
+                    )
+                    _check_proxy_server(instance)
+            except (USBProxyError, DeviceInputBusyError, AdbClientError, OSError) as exc:
                 return False, str(exc) or "Телефон не найден по USB."
-            rc, _ = _adb_shell(
-                adb,
-                transport,
-                "am",
-                "start",
-                "-a",
-                "android.intent.action.SEND",
-                "-t",
-                "text/plain",
-                "--es",
-                "android.intent.extra.TEXT",
-                quote(uri),
-                V2BOX_PACKAGE,
-                timeout=8.0,
-            )
             if rc != 0:
-                return False, "ADB не смог передать VLESS-профиль в V2Box (проверьте установку V2Box)."
+                return False, "Исход передачи VLESS-профиля неизвестен. Проверьте V2Box на телефоне."
             return True, "VLESS-профиль отправлен в V2Box на телефоне."
 
         return False, f"Режим {binding.mode} пока требует ручной настройки на телефоне."

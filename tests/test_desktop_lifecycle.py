@@ -11,6 +11,11 @@ import pytest
 from desktop.scrcpy_manager import ScrcpyManager, ScrcpySession
 
 
+@pytest.fixture(autouse=True)
+def isolate_input_locks(tmp_path, monkeypatch):
+    monkeypatch.setattr("desktop.device_input.get_default_storage_dir", lambda: tmp_path)
+
+
 def test_scrcpy_session_is_running():
     """Проверка метода is_running для сессии scrcpy."""
     mock_proc = MagicMock()

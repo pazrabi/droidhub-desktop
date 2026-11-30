@@ -234,7 +234,10 @@ class AppController:
                 f"Невозможно запустить scrcpy: устройство в состоянии '{dev.state_display}'."
             )
 
-        ok, err = self.scrcpy_manager.start(serial, title=dev.model_display)
+        scope = {}
+        if dev.transport_id and dev.adb_server_instance:
+            scope["expected_usb"] = (dev.transport_id, dev.adb_server_instance)
+        ok, err = self.scrcpy_manager.start(serial, title=dev.model_display, **scope)
         if ok:
             return True, f"Окно scrcpy успешно открыто для {dev.display_name}."
         return False, err or "Неизвестная ошибка при запуске scrcpy."

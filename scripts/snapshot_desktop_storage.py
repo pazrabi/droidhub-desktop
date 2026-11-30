@@ -27,6 +27,7 @@ GROUP_FILES = {"device-groups.json", "device-aliases.json"}
 HUB = "hub_connection.json"
 RUNS = "script-runs.sqlite3"
 NETWORK = "network-profiles.sqlite3"
+VAULT = "vault.dhv"
 LINKS = re.compile(r"links_[0-9a-f]{64}\.json")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 PROXY_STATE = {"serial", "original", "confirmed", "requested", "action", "operation_id",
@@ -55,6 +56,8 @@ class StorageSymlinkError(StorageSnapshotError):
 
 
 def _kind(name: str) -> str | None:
+    if name == VAULT:
+        return "vault"
     if name in {RUNS, NETWORK}:
         return "sqlite"
     if name in GROUP_FILES or name == HUB or LINKS.fullmatch(name):
@@ -163,6 +166,15 @@ def _seed_private_file(path: Path) -> None:
         path.chmod(0o600)
 
 
+def _validate_vault(path: Path) -> None:
+    size = path.stat().st_size
+    with path.open("rb") as source:
+        header = source.read(5)
+    valid = (header == b"DHV1M" and size >= 33) or (header == b"DHV1W" and size > 5)
+    if not valid or size > 4 * 1024 * 1024:
+        raise StorageValidationError("Invalid encrypted vault")
+
+
 def _copy_bytes(source: Path, target: Path) -> None:
     _seed_private_file(target)
     with source.open("rb") as data, target.open("wb") as output:
@@ -230,6 +242,10 @@ def snapshot(source: Path | str, destination: Path | str) -> dict:
             if kind == "json":
                 _copy_bytes(path, output)
                 _validate_json(output)
+            elif kind == "vault":
+                _validate_vault(path)
+                _copy_bytes(path, output)
+                _validate_vault(output)
             else:
                 try:
                     version = _copy_sqlite(path, output)
@@ -291,6 +307,8 @@ def restore(source: Path | str, destination: Path | str) -> dict:
                 raise StorageValidationError(f"Checksum mismatch for {name}")
             if entry["kind"] == "json":
                 _validate_json(output)
+            elif entry["kind"] == "vault":
+                _validate_vault(output)
             else:
                 try:
                     with closing(sqlite3.connect(journal.make_sqlite_ro_uri(output), uri=True)) as db:

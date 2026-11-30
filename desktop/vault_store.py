@@ -18,7 +18,7 @@ from uuid import uuid4
 
 from desktop.hub_connection_settings import HubSettingsError, MacOSKeychain
 from desktop.link_storage import get_default_storage_dir
-from desktop.readiness_runtime import ReadinessBusyError, claim_file_lock
+from desktop.file_lock import ReadinessBusyError, claim_file_lock
 from desktop.usb_proxy import validate_proxy_endpoint
 
 

@@ -433,3 +433,15 @@ class TestSnapshotDesktopStorage(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_snapshot_roundtrips_encrypted_vault_bytes(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    contents = b"DHV1M" + bytes(range(40))
+    (source / "vault.dhv").write_bytes(contents)
+    backup, restored = tmp_path / "backup", tmp_path / "restored"
+    assert snapshot(source, backup)["file_count"] == 1
+    assert restore(backup, restored)["file_count"] == 1
+    assert (restored / "vault.dhv").read_bytes() == contents
+    assert stat.S_IMODE((restored / "vault.dhv").stat().st_mode) == 0o600

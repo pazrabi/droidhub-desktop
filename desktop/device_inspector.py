@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from dataclasses import dataclass
 import logging
 from pathlib import Path
@@ -40,6 +41,7 @@ except ImportError:
 from desktop import theme
 from desktop.adb_client import AdbClient
 from desktop.adb_server_instance import local_adb_server_instance
+from desktop.device_input import DeviceInputBusyError, claim_device_input, retain_device_input
 from desktop.edit_shortcuts import bind_edit_shortcuts
 from desktop.process_flags import NO_CONSOLE
 from desktop.scrcpy_manager import ScrcpyManager, ScrcpySession
@@ -127,7 +129,7 @@ class InteractiveStreamWorker:
 
     def start(self) -> None:
         self._thread = threading.Thread(
-            target=self._run_stream,
+            target=self._run_owned_stream,
             name=f"InteractiveStreamWorker-{self.serial}",
             daemon=True,
         )
@@ -139,6 +141,25 @@ class InteractiveStreamWorker:
 
     def _adb_command(self, *args: str) -> list[str]:
         return _session_adb_command(self.adb_path, self.serial, self._transport, self._adb_server_instance, *args)
+
+    def _run_owned_stream(self) -> None:
+        with ExitStack() as owner:
+            deadline = time.monotonic() + 2.0
+            while not self._stop_event.is_set():
+                try:
+                    owner.enter_context(claim_device_input(self.serial))
+                except DeviceInputBusyError as exc:
+                    if time.monotonic() >= deadline:
+                        self.on_status(str(exc))
+                        return
+                    self._stop_event.wait(0.1)
+                except OSError:
+                    self.on_status("Не удалось открыть блокировку ввода для телефона.")
+                    return
+                else:
+                    if not self._stop_event.is_set():
+                        self._run_stream()
+                    return
 
     def _run_stream(self) -> None:
         if av is None:
@@ -1193,7 +1214,11 @@ class DeviceInspectorPanel(ttk.Frame):
     def _open_external_screen(self, serial: str, name: str | None) -> None:
         if self.scrcpy_manager is None:
             return
-        started, error = self.scrcpy_manager.start(serial, title=name, extra_args=["--stay-awake"])
+        scope = {}
+        _, transport, instance = self._usb_connections.get(serial, ("ready", None, None))
+        if transport and instance:
+            scope["expected_usb"] = (transport, instance)
+        started, error = self.scrcpy_manager.start(serial, title=name, extra_args=["--stay-awake"], **scope)
         if started:
             session = self.scrcpy_manager.get_session(serial)
             if session is not None:
@@ -1345,8 +1370,11 @@ class DeviceInspectorPanel(ttk.Frame):
         _, transport, instance = self._usb_connections.get(serial, ("ready", None, None))
         adb_path = getattr(self.adb_client, "adb_path", "adb") or "adb"
         try:
-            command = _session_adb_command(adb_path, serial, transport, instance, "shell", *args)
-            subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **NO_CONSOLE)
+            with ExitStack() as owner:
+                owner.enter_context(claim_device_input(serial))
+                command = _session_adb_command(adb_path, serial, transport, instance, "shell", *args)
+                process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **NO_CONSOLE)
+                retain_device_input(process, owner.pop_all())
         except (OSError, RuntimeError) as exc:
             self.lbl_status.config(text=str(exc))
             return False

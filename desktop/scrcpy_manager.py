@@ -9,9 +9,14 @@ import subprocess
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 
+from desktop.adb_client import AdbClient, AdbClientError
+from desktop.device_input import DeviceInputBusyError, claim_device_input, retain_device_input
 from desktop.process_flags import NO_CONSOLE
+from desktop.usb_proxy import USBProxyError, _capture_proxy_inventory, _target
 
 
 logger = logging.getLogger(__name__)
@@ -27,6 +32,7 @@ class ScrcpySession:
     last_error: str | None = None
     stderr_lines: deque[str] = field(default_factory=lambda: deque(maxlen=50))
     reader_thread: threading.Thread | None = None
+    release_input: Callable[[], None] | None = field(default=None, repr=False)
 
     def is_running(self) -> bool:
         """Проверяет, работает ли процесс в данный момент."""
@@ -94,6 +100,40 @@ class ScrcpyManager:
         return active
 
     def start(
+        self,
+        serial: str,
+        title: str | None = None,
+        extra_args: list[str] | None = None,
+        *, expected_usb: tuple[str, str] | None = None,
+    ) -> tuple[bool, str | None]:
+        if not serial:
+            return False, "Серийный номер устройства не указан."
+        previous = self.get_session(serial)
+        if previous is not None and not previous.is_running() and previous.release_input is not None:
+            previous.release_input()
+        try:
+            with ExitStack() as owner:
+                owner.enter_context(claim_device_input(serial))
+                if expected_usb is not None:
+                    adb = AdbClient(self.adb_path or "adb")
+                    devices, instance = _capture_proxy_inventory(adb)
+                    if (_target(devices, serial), instance) != expected_usb:
+                        return False, "USB-подключение изменилось. Обновите список устройств."
+                ok, error = self._start_window(serial, title, extra_args)
+                if ok:
+                    session = self.get_session(serial)
+                    session.release_input = retain_device_input(session.process, owner.pop_all())
+                return ok, error
+        except DeviceInputBusyError as exc:
+            with self._lock:
+                session = self._sessions.get(serial)
+                if serial in self._in_flight or (session and session.is_running()):
+                    return False, f"Окно scrcpy для устройства '{serial}' уже запущено."
+            return False, str(exc)
+        except (AdbClientError, USBProxyError, OSError) as exc:
+            return False, str(exc)
+
+    def _start_window(
         self,
         serial: str,
         title: str | None = None,
@@ -299,6 +339,9 @@ class ScrcpyManager:
 
     def _cleanup_session(self, session: ScrcpySession) -> None:
         """Закрывает дескриптор stderr и фиксирует last_error для завершенной сессии."""
+        if not session.is_running() and session.release_input is not None:
+            session.release_input()
+
         if session.reader_thread and session.reader_thread.is_alive():
             session.reader_thread.join(timeout=0.2)
 

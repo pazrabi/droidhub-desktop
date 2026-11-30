@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from contextlib import closing
+from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -13,6 +13,7 @@ from typing import Literal
 from uuid import uuid4
 
 from desktop.adb_client import AdbClient, AdbClientError, DeviceInfo
+from desktop.device_input import DeviceInputBusyError, claim_device_input
 from desktop.readiness_runtime import ReadinessBusyError, claim_journal_writer
 from desktop.usb_proxy import (
     UNSET_PROXY, USBProxyError, _capture_proxy_inventory, _check_proxy_server,
@@ -77,8 +78,11 @@ class NetworkProfiles:
                 results.append(self._cancelled(serial))
                 continue
             try:
-                results.append(self._run_one(serial, devices, instance, inventory_error, action, endpoint, cancelled))
-            except USBProxyError as exc:
+                with ExitStack() as owner:
+                    if action != "read":
+                        owner.enter_context(claim_device_input(serial))
+                    results.append(self._run_one(serial, devices, instance, inventory_error, action, endpoint, cancelled))
+            except (USBProxyError, DeviceInputBusyError) as exc:
                 results.append(NetworkResult(serial, False, str(exc), "failed"))
             except ReadinessBusyError:
                 results.append(NetworkResult(serial, False, "Для телефона уже выполняется сетевое действие.", "failed"))

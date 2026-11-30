@@ -26,9 +26,10 @@ class TestScriptCatalogRegistry(unittest.TestCase):
     """Тесты реестра карточек сценариев, порядка и валидации ID."""
 
     def test_default_cards_order_and_ids(self) -> None:
-        card, app_card, warmup_card = DEFAULT_CARDS
+        card, app_card, settings_card, warmup_card = DEFAULT_CARDS
         self.assertEqual(card.id, PHONE_DIAGNOSTICS_ID)
         self.assertEqual(app_card.id, "package_check")
+        self.assertEqual(settings_card.id, "settings_check")
         self.assertEqual(warmup_card.id, "account_warmup")
         self.assertEqual(card.title, "Диагностика телефона")
         self.assertIn("Android", card.description)

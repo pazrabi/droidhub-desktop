@@ -27,6 +27,14 @@ _ALLOWED_PARAMS = frozenset({"parallel", "route"}).union(
     *(definition.parameters for definition in SCENARIOS.values())
 )
 
+def read_report_params(scenario: str, payload: str | None) -> dict | None:
+    params = json.loads(payload) if payload is not None else None
+    if scenario == "account_warmup" and isinstance(params, dict):
+        for key in ("login", "password", "accounts_pool"):
+            params.pop(key, None)
+    return params
+
+
 # Allowed keys for target result
 _ALLOWED_RESULT_FIELDS = frozenset({
     "status", "step", "code", "last_ok_step",
@@ -402,6 +410,18 @@ class RunStore:
                 "SELECT 1 FROM run_cancel_requests WHERE run_id=?", (run_id,),
             ).fetchone() is not None
 
+    def has_unsettled_settings_input(self, device_id: str) -> bool:
+        with self._lock:
+            event = self._conn.execute(
+                """SELECT step_id, code FROM run_events
+                   WHERE device_id=? AND step_id IN ('settings_intent','settings_open','settings_reconciled')
+                   ORDER BY cursor DESC LIMIT 1""",
+                (device_id,),
+            ).fetchone()
+        return event is not None and (
+            event["step_id"] == "settings_intent" or event["code"] == "INPUT_OUTCOME_UNKNOWN"
+        )
+
     def record_step(self, run_id: str, device_id: str, step: dict[str, Any]) -> None:
         """Persist the outcome of a completed read-only step as progress."""
         step_id, status, code = step.get("id"), step.get("status"), step.get("code")
@@ -607,7 +627,7 @@ class RunStore:
             **({"transport_ids": json.loads(run_row["transport_ids"])} if run_row["transport_ids"] else {}),
             **({"execution_plan": json.loads(run_row["execution_plan"])} if run_row["execution_plan"] else {}),
             "request_id": run_row["request_id"],
-            "params": json.loads(run_row["params"]),
+            "params": read_report_params(run_row["scenario"], run_row["params"]),
             "parent_run_id": run_row["parent_run_id"],
             "status": run_row["status"],
             "created_at": run_row["created_at"],

@@ -41,6 +41,10 @@ STEP_LABELS: dict[str, str] = {
     "app_launch": "Запуск приложения",
     "auth": "Авторизация",
     "warmup": "Прогрев аккаунта",
+    "settings_screen": "Состояние экрана",
+    "settings_intent": "Запись намерения",
+    "settings_open": "Окно настроек Android",
+    "settings_reconciled": "Сверка окна настроек",
 }
 
 # Расшифровка стабильных кодов ошибок
@@ -57,7 +61,12 @@ ERROR_DESCRIPTIONS: dict[str, str] = {
     "BATTERY_UNHEALTHY": "Android сообщает о проблеме с батареей",
     "NO_DEFAULT_NETWORK": "На телефоне нет активной сети",
     "RUN_INTERRUPTED": "Предыдущий процесс завершился до окончания проверки",
-    "ACCOUNT_NOT_ASSIGNED": "Аккаунт для данного устройства не найден в пуле",
+    "ACCOUNT_NOT_ASSIGNED": "Запись аккаунта недоступна в Хранилище",
+    "USB_INPUT_BUSY": "Телефон уже управляется другим действием",
+    "INPUT_NOT_SENT": "Команда не отправлена",
+    "INPUT_OUTCOME_UNKNOWN": "Исход неизвестен. Откройте настройки Android на телефоне и запустите проверку окна.",
+    "SCREEN_ASLEEP": "Разблокируйте телефон и оставьте экран включённым",
+    "SETTINGS_VISIBLE": "Окно настроек Android видно",
     "SINGLE_MODE_MULTIPLE_TARGETS": "Одиночный режим недопустим для нескольких устройств",
     "AUTH_FAILED": "Не удалось ввести учетные данные аккаунта",
     "APP_NOT_FOUND": "Приложение для прогрева не найдено на устройстве",

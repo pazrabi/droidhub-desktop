@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import sqlite3
 
-from desktop.run_store import SCHEMA_VERSION
+from desktop.run_store import SCHEMA_VERSION, read_report_params
 
 
 class RunHistoryError(Exception):
@@ -74,7 +74,7 @@ def get_run(path: str | Path, run_id: str) -> dict | None:
             return None
         report = dict(row)
         report["schema_version"] = SCHEMA_VERSION
-        report["params"] = json.loads(row["params"]) if row["params"] is not None else None
+        report["params"] = read_report_params(row["scenario"], row["params"])
         if conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='run_scenario_versions'"
         ).fetchone():
