@@ -349,7 +349,7 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
     def test_registered_app_check_uses_the_existing_form_and_confirmation(self) -> None:
         device = make_device("USB_ONE")
         device.transport_id = "7"
-        self.app._link_usb_devices = [device]
+        self.app._render_devices([device])
         self.app._open_script_by_id("package_check")
         view = self.app.scripts_view
         view.set_targets([{"device_id": "USB_ONE", "name": "Телефон"}])
@@ -385,9 +385,10 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
     def test_diagnostics_select_all_keeps_exact_usb_targets(self) -> None:
         first = make_device("USB_ONE")
         second = make_device("USB_TWO", usb_info="usb:1-2")
+        first.transport_id = "1"
+        second.transport_id = "2"
         unavailable = make_device("USB_AUTH", is_ready=False, state="unauthorized", usb_info="usb:1-3")
-        self.app._link_usb_devices = [first, second, unavailable]
-        self.app._update_park_inventory()
+        self.app._render_devices([first, second, unavailable])
         self.app._open_script_by_id("phone_diagnostics")
         self.app._choose_diagnostic_phones()
         dialog = self.app._open_dialogs[-1]
@@ -402,9 +403,10 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
     def test_hub_inventory_remains_visible_without_connection_controls(self) -> None:
         """Инвентарь ParkDevice, бейджи USB/Hub, устаревание и компактный диалог авторизации."""
         usb_dev = make_device(serial="USB_ALPHA", model="Pixel 7")
+        usb_dev.transport_id = "1"
         bound = HubDevice(id="hub_01", name="Alpha Hub", online=True, battery=90)
         remote = HubDevice(id="hub_02", name="Remote Phone", online=True, battery=0)
-        self.app._link_usb_devices = [usb_dev]
+        self.app._render_devices([usb_dev])
         self.app._requested_devices_url = DEFAULT_HUB_URL + "/api/devices"
         self.app._links_url = self.app._requested_devices_url
         self.app._link_service = MagicMock()
@@ -435,14 +437,13 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
         self.assertEqual([device.serial for device in grid.preview_targets()], ["USB_ALPHA"])
 
         grid.select_device("USB_ALPHA")
-        self.app._link_usb_devices = []
-        self.app._update_park_inventory()
+        self.app._render_devices([])
         self.assertEqual(set(grid._cards), {"USB_ALPHA", "hub:hub_02"})
         self.assertIs(grid._cards["USB_ALPHA"], usb_card)
         self.assertEqual(usb_card.status, "Hub · Данные устарели")
         self.assertFalse(usb_card._has_usb)
         self.assertEqual(grid.get_launch_targets_and_excluded(), ([], [
-            {"device_id": "USB_ALPHA", "reason": "Для сценария требуется USB-подключение"},
+            {"device_id": "USB_ALPHA", "name": "Alpha Hub", "reason": "Подключите телефон по USB."},
         ]))
 
         self.app._reset_link_server()

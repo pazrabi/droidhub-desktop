@@ -46,7 +46,7 @@ from desktop.run_history import RunHistoryError, get_run as read_saved_run, list
 from desktop.run_history_view import RunHistoryView
 from desktop.route_check import verify_android_route
 from desktop.scenario_registry import SCENARIOS
-from desktop.scenario_scope import validate_transport_ids
+from desktop.scenario_scope import is_transport_id, validate_transport_ids
 from desktop.scenario_worker import cancel_run, read_run, start_run
 from desktop.script_catalog_view import ScriptCatalogView
 from desktop.scripts_view import ScriptsView
@@ -92,6 +92,13 @@ _CARD_REASONS = {
     "USB_DISCONNECTED": "Подключите телефон по USB.",
     "DEVICE_BUSY": "Дождитесь завершения проверки телефона.",
     "SCRCPY_MISSING": "Для открытия экрана требуется scrcpy.",
+}
+_SCENARIO_USB_REASONS = {
+    "unauthorized": _CARD_REASONS["USB_AUTH_REQUIRED"],
+    "offline": _CARD_REASONS["USB_OFFLINE"],
+    "unverified": _CARD_REASONS["USB_UNVERIFIED"],
+    "ambiguous": _CARD_REASONS["USB_AMBIGUOUS"],
+    "disconnected": _CARD_REASONS["USB_DISCONNECTED"],
 }
 
 
@@ -339,6 +346,7 @@ class DesktopApp:
             configure_proxy=self._open_selected_usb_proxy_dialog,
             group_store=self._device_groups,
             on_run_script=self._open_scripts,
+            scenario_blocker=self._scenario_usb_blocker,
         )
         self.preview_grid.retain_disconnected = True
         self.park_view = self.preview_grid
@@ -853,9 +861,8 @@ class DesktopApp:
                     self.scripts_view.confirm_scope(False, warning="USB-подключение изменилось. Подтвердите область заново.")
             for target in self.scripts_view.get_targets():
                 serial = target["device_id"]
-                status = self._phone_usb_state(serial)
-                if status != "ready":
-                    reason = "Ошибка чтения списка ADB" if error else _CARD_USB_LABELS[status]
+                reason = self._scenario_usb_blocker(serial)
+                if reason is not None:
                     self.scripts_view.handle_target_lost_readiness(serial, reason)
         self._update_link_panel()
         self._sync_preview_devices()
@@ -1256,6 +1263,23 @@ class DesktopApp:
         )["status"]
         return {"empty": "disconnected", "unavailable": "unverified"}.get(status, status)
 
+    def _scenario_usb_blocker(self, serial: str) -> str | None:
+        if not self.controller.adb_info.found:
+            return _CARD_REASONS["ADB_MISSING"]
+        if self._usb_inventory_state == "pending":
+            return "Дождитесь обновления списка USB-устройств."
+        if self._usb_inventory_state == "error":
+            return "Не удалось получить список устройств ADB. Обновите список."
+        status = self._phone_usb_state(serial)
+        if status != "ready":
+            return _SCENARIO_USB_REASONS[status]
+        transport = next(device.transport_id for device in self._link_usb_devices if device.serial == serial)
+        if not is_transport_id(transport):
+            return "ADB не выдал идентификатор USB-сессии. Переподключите телефон."
+        if sum(device.transport_id == transport for device in self._link_usb_devices) > 1:
+            return "ADB выдал один идентификатор сессии нескольким устройствам. Обновите список."
+        return None
+
     def _phone_hub_state(self, serial: str) -> str:
         item = self.preview_grid.inventory_device(serial)
         if item is not None and item.hub_id is not None:
@@ -1297,10 +1321,12 @@ class DesktopApp:
         state["usb_state"] = _CARD_USB_LABELS[state["usb_state"]]
         state["hub_state"] = _CARD_HUB_LABELS[state["hub_state"]]
         state["reason"] = _CARD_REASONS.get(state["reason"])
+        blocker = self._scenario_usb_blocker(serial)
+        if blocker is not None:
+            state.update(can_check=False, reason=blocker)
         item = self.preview_grid.inventory_device(serial)
         if item is not None and item.usb_serial is None:
             state.update(battery=item.battery, battery_stale=item.hub_stale)
-            state["reason"] = "Экран и проверки телефона требуют USB-подключения."
         try:
             groups = self._device_groups.list_groups()
         except DeviceGroupError:
@@ -1398,21 +1424,14 @@ class DesktopApp:
         phones = []
         for device in self._link_usb_devices:
             serial = device.serial
-            if self._phone_usb_state(serial) != "ready":
+            if self._scenario_usb_blocker(serial) is not None:
                 continue
             row = self.preview_grid.get_device(serial)
             label = (row.name or row.model or serial) if row else serial
             phones.append((serial, f"{label} · {serial}" if label != serial else serial))
 
         def apply(targets: list[str]) -> None:
-            ready = []
-            excluded = []
-            for serial in targets:
-                if self._phone_usb_state(serial) == "ready":
-                    ready.append(serial)
-                else:
-                    excluded.append({"device_id": serial, "reason": "USB недоступен"})
-            self._sync_script_targets(ready, excluded)
+            self._sync_script_targets(targets)
             dialog.destroy()
 
         picker = DiagnosticPhonePicker(
@@ -1490,15 +1509,28 @@ class DesktopApp:
     def _sync_script_targets(
         self, serials: list[str], excluded: list[dict[str, Any]] | None = None,
     ) -> None:
-        if self._readiness_poll_timer is None:
-            selected = set(serials)
-            rows = [
-                row for row in self.park_view.all_devices() if row.device_id in selected
-            ]
-            self.scripts_view.set_targets(rows, excluded=excluded or [])
+        if self._readiness_poll_timer is not None:
+            return
+        rows = {row.device_id: row for row in self.park_view.all_devices()}
+        ready_ids = set()
+        excluded_rows = list(excluded or ())
+        for serial in serials:
+            row = rows.get(serial)
+            reason = self._scenario_usb_blocker(serial)
+            if reason is None and row is not None:
+                ready_ids.add(serial)
+            else:
+                excluded_rows.append({
+                    "device_id": serial,
+                    "name": (row.name or row.model or serial) if row is not None else serial,
+                    "reason": reason or "Телефон отсутствует в списке устройств.",
+                })
+        self.scripts_view.set_targets(
+            [row for serial, row in rows.items() if serial in ready_ids], excluded=excluded_rows,
+        )
 
     def _current_script_scope(self, serials: list[str]) -> tuple[dict[str, str], str | None] | None:
-        if not serials:
+        if not serials or any(self._scenario_usb_blocker(serial) is not None for serial in serials):
             return None
         connections = self._inspector_usb_connections(serials)
         ready = {
@@ -1517,7 +1549,11 @@ class DesktopApp:
     def _confirm_script_scope(self, serials: list[str]) -> str | None:
         self._confirmed_script_scope = self._current_script_scope(serials)
         if self._confirmed_script_scope is None:
-            return "Проверьте USB и обновите список телефонов перед подтверждением."
+            for serial in serials:
+                reason = self._scenario_usb_blocker(serial)
+                if reason is not None:
+                    return f"{serial} — {reason}"
+            return "Сессии целей относятся к разным экземплярам ADB. Обновите список телефонов."
         self._confirmed_script_exclusions = [
             {"device_id": row["device_id"], "reason": row["reason"]}
             for row in self.scripts_view.get_excluded_targets()

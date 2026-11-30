@@ -471,6 +471,7 @@ class PreviewGrid(tk.Frame):
         group_store: DeviceGroupStore | None = None,
         on_back: Callable[[], None] | None = None,
         on_run_script: Callable[..., None] | None = None,
+        scenario_blocker: Callable[[str], str | None] | None = None,
         on_open_screen: Callable[[str], None] | None = None,
         on_open_selection: Callable[[list[str], str], None] | None = None,
         **kwargs,
@@ -488,6 +489,7 @@ class PreviewGrid(tk.Frame):
         self._close_devices = close_devices
         self._configure_proxy = configure_proxy
         self.on_run_script = on_run_script
+        self._scenario_blocker = scenario_blocker
         self.on_open_screen = on_open_screen or (lambda s: open_devices([s]))
         self._group_store = group_store
         self._groups: dict[str, tuple[str, ...]] = {}
@@ -1469,6 +1471,13 @@ class PreviewGrid(tk.Frame):
         excluded_targets: list[dict[str, str]] = []
 
         for s in self._selected_serials:
+            if self._scenario_blocker is not None:
+                reason = self._scenario_blocker(s)
+                if reason is None:
+                    ready_targets.append(s)
+                else:
+                    excluded_targets.append({"device_id": s, "name": self._card_name(s) or s, "reason": reason})
+                continue
             dev = self._devices_by_serial.get(s)
             if dev is not None and getattr(dev, "is_ready", False):
                 ready_targets.append(s)

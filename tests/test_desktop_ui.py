@@ -665,9 +665,9 @@ def test_park_card_keeps_actions_on_the_selected_phone(tk_root, tmp_path, monkey
         DeviceInfo(
             serial=serial, state="device", state_display="Готов", is_network=False,
             connection_type="USB", is_ready=True, usb_info="usb:1", model=serial,
-            transport_id="7", adb_server_instance="a" * 64,
+            transport_id=str(index), adb_server_instance="a" * 64,
         )
-        for serial in ("PHONE_A", "PHONE_B")
+        for index, serial in enumerate(("PHONE_A", "PHONE_B"), 1)
     ]
     app = DesktopApp(tk_root, controller=controller)
     app._render_devices(devices)
@@ -693,6 +693,24 @@ def test_park_card_keeps_actions_on_the_selected_phone(tk_root, tmp_path, monkey
     assert [target["device_id"] for target in app.scripts_view.get_targets()] == ["PHONE_B"]
     assert not app.scripts_view.is_scope_confirmed()
     assert set(app.park_view.visible_selected_device_ids()) == {"PHONE_A", "PHONE_B"}
+
+    app.scripts_view.confirm_scope()
+    assert app.scripts_view.is_scope_confirmed()
+    app._render_devices([devices[0], replace(devices[1], transport_id=None)])
+    assert not app.phone_card.is_check_enabled()
+    assert "ADB не выдал идентификатор USB-сессии" in app.phone_card.get_reason_text()
+    assert not app.scripts_view.is_scope_confirmed()
+    assert not app.scripts_view.get_targets()
+    assert "ADB не выдал идентификатор USB-сессии" in app.scripts_view.get_excluded_targets()[0]["reason"]
+
+    app._render_devices([devices[0], replace(devices[1], transport_id=devices[0].transport_id)])
+    ready, excluded = app.park_view.get_launch_targets_and_excluded()
+    assert not ready
+    assert {row["device_id"] for row in excluded} == {"PHONE_A", "PHONE_B"}
+    assert all("один идентификатор сессии" in row["reason"] for row in excluded)
+    app._render_devices(devices)
+    assert app.phone_card.is_check_enabled()
+    assert not app.scripts_view.get_targets()
 
     app.notebook.select(app.park_view)
     app._phone_batteries["PHONE_B"] = (72, time.monotonic())
