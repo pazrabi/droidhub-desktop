@@ -643,7 +643,7 @@ def test_park_opens_usb_screen_and_retains_disconnected_device(tk_root):
         with patch.object(app.inspector_panel, "set_devices") as set_devices:
             app.park_view.on_open_screen(device.serial)
             set_devices.assert_called_once_with(
-                [(device.serial, None)], usb_connections={device.serial: ("ready", None)},
+                [(device.serial, None)], usb_connections={device.serial: ("ready", None, None)},
             )
         assert app.notebook.select() == str(app.inspector_panel)
         app._close_inspector()

@@ -312,6 +312,20 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
             self.app._render_devices([dev1, dev2])
             start.assert_called_once_with(slot2)
 
+            start.reset_mock()
+            dev2.adb_server_instance = "a" * 64
+            self.app._render_devices([dev1, dev2])
+            self.assertEqual(slot2.usb_connection, ("ready", "23", "a" * 64))
+            start.assert_called_once_with(slot2)
+
+            start.reset_mock()
+            remote = make_device(serial="other:5555")
+            remote.transport_id = dev2.transport_id
+            self.app._render_devices([dev1, dev2, remote])
+            self.assertEqual(slot2.usb_connection[0], "ambiguous")
+            self.assertEqual(slot2.lbl_status.cget("text"), "Ожидание USB")
+            start.assert_not_called()
+
             # Закрытый оператором слот не возвращается при следующем подключении.
             start.reset_mock()
             inspector._close_slot("USB_PHONE_2")

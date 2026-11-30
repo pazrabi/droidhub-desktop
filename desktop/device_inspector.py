@@ -39,6 +39,7 @@ except ImportError:
 
 from desktop import theme
 from desktop.adb_client import AdbClient
+from desktop.adb_server_instance import local_adb_server_instance
 from desktop.edit_shortcuts import bind_edit_shortcuts
 from desktop.process_flags import NO_CONSOLE
 from desktop.scrcpy_manager import ScrcpyManager, ScrcpySession
@@ -74,6 +75,16 @@ _ANDROID_EDIT_KEYS = {
     "Tab": 61, "Escape": 4, "Left": 21, "Right": 22, "Up": 19,
     "Down": 20, "Home": 122, "End": 123, "Prior": 92, "Next": 93,
 }
+InspectorUSBConnection = tuple[str, str | None, str | None]
+
+
+def _session_adb_command(
+    adb_path: str, serial: str, transport: str | None, instance: str | None, *args: str,
+) -> list[str]:
+    if instance is not None and local_adb_server_instance() != instance:
+        raise RuntimeError("Экземпляр ADB изменился. Дождитесь обновления USB-подключения.")
+    selector = ["-t", transport] if transport is not None else ["-s", serial]
+    return [adb_path, *selector, *args]
 
 
 class InteractiveStreamWorker:
@@ -89,6 +100,9 @@ class InteractiveStreamWorker:
         max_fps: int = 60,
         max_size: int = 1080,
         bit_rate: int = 6_000_000,
+        *,
+        transport: str | None = None,
+        adb_server_instance: str | None = None,
     ) -> None:
         self.adb_path = adb_path
         self.serial = serial
@@ -98,6 +112,8 @@ class InteractiveStreamWorker:
         self.max_fps = max_fps
         self.max_size = max_size
         self.bit_rate = bit_rate
+        self._transport = transport
+        self._adb_server_instance = adb_server_instance
 
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -121,6 +137,9 @@ class InteractiveStreamWorker:
     def running(self) -> bool:
         return not self._stop_event.is_set() and self._thread is not None and self._thread.is_alive()
 
+    def _adb_command(self, *args: str) -> list[str]:
+        return _session_adb_command(self.adb_path, self.serial, self._transport, self._adb_server_instance, *args)
+
     def _run_stream(self) -> None:
         if av is None:
             self.on_status("Ошибка: модуль av не установлен")
@@ -133,14 +152,14 @@ class InteractiveStreamWorker:
 
         try:
             self.on_status("Загрузка scrcpy-server...")
-            push_cmd = [self.adb_path, "-s", self.serial, "push", str(self.server_path), self._remote_jar]
+            push_cmd = self._adb_command("push", str(self.server_path), self._remote_jar)
             subprocess.run(push_cmd, capture_output=True, timeout=10.0, check=True, **NO_CONSOLE)
 
             if self._stop_event.is_set():
                 return
 
             self.on_status("Настройка порта связи...")
-            fwd_cmd = [self.adb_path, "-s", self.serial, "forward", "tcp:0", f"localabstract:{abstract_socket}"]
+            fwd_cmd = self._adb_command("forward", "tcp:0", f"localabstract:{abstract_socket}")
             fwd_res = subprocess.run(fwd_cmd, capture_output=True, text=True, timeout=5.0, check=True, **NO_CONSOLE)
             self._local_port = int(fwd_res.stdout.strip())
 
@@ -148,10 +167,7 @@ class InteractiveStreamWorker:
                 return
 
             self.on_status("Запуск видеопотока...")
-            server_cmd = [
-                self.adb_path,
-                "-s",
-                self.serial,
+            server_cmd = self._adb_command(
                 "shell",
                 f"CLASSPATH={self._remote_jar}",
                 "app_process",
@@ -172,7 +188,7 @@ class InteractiveStreamWorker:
                 "send_frame_meta=true",
                 "send_dummy_byte=true",
                 "send_stream_meta=false",
-            ]
+            )
             self._proc = subprocess.Popen(
                 server_cmd,
                 stdin=subprocess.DEVNULL,
@@ -262,7 +278,7 @@ class InteractiveStreamWorker:
     def send_touch(self, action: int, x: int, y: int, screen_w: int, screen_h: int) -> None:
         """Отправляет событие касания Android через control socket (0 мс задержки)."""
         with self._ctrl_lock:
-            if not self._s_ctrl:
+            if self._stop_event.is_set() or not self._s_ctrl:
                 return
             pressure = 0xFFFF if action != 1 else 0
             button = 1 if action != 1 else 0
@@ -287,7 +303,7 @@ class InteractiveStreamWorker:
     def send_scroll(self, x: int, y: int, screen_w: int, screen_h: int, hscroll: float, vscroll: float) -> None:
         """Отправляет пролистывание/свайп тачпада (TYPE_INJECT_SCROLL_EVENT) в Android."""
         with self._ctrl_lock:
-            if not self._s_ctrl:
+            if self._stop_event.is_set() or not self._s_ctrl:
                 return
             h_clamped = max(-1.0, min(1.0, hscroll))
             v_clamped = max(-1.0, min(1.0, vscroll))
@@ -315,7 +331,7 @@ class InteractiveStreamWorker:
     def send_key(self, keycode: int, metastate: int = 0) -> None:
         """Отправляет нажатие аппаратной клавиши через control socket."""
         with self._ctrl_lock:
-            if self._s_ctrl:
+            if self._s_ctrl and not self._stop_event.is_set():
                 down_pkt = struct.pack(">BBIII", 0, 0, keycode, 0, metastate)
                 up_pkt = struct.pack(">BBIII", 0, 1, keycode, 0, metastate)
                 try:
@@ -326,21 +342,12 @@ class InteractiveStreamWorker:
                 except Exception as exc:
                     logger.debug("send_key socket error: %s", exc)
 
-        if metastate:
-            return
-        subprocess.Popen(
-            [self.adb_path, "-s", self.serial, "shell", "input", "keyevent", str(keycode)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            **NO_CONSOLE,
-        )
-
     def send_text(self, text: str) -> None:
         """Отправляет ввод текста в Android."""
         if not text:
             return
         with self._ctrl_lock:
-            if self._s_ctrl:
+            if self._s_ctrl and not self._stop_event.is_set():
                 raw = text.encode("utf-8")
                 pkt = struct.pack(">BI", 1, len(raw)) + raw
                 try:
@@ -348,14 +355,6 @@ class InteractiveStreamWorker:
                     return
                 except Exception as exc:
                     logger.debug("send_text socket error: %s", exc)
-
-        escaped = shlex.quote(text.replace(" ", "%s"))
-        subprocess.Popen(
-            [self.adb_path, "-s", self.serial, "shell", "input", "text", escaped],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            **NO_CONSOLE,
-        )
 
     def paste_text(self, text: str) -> bool:
         raw = text.encode("utf-8")
@@ -370,7 +369,7 @@ class InteractiveStreamWorker:
 
     def _send_clipboard_packet(self, packet: bytes) -> bool:
         with self._ctrl_lock:
-            if self._s_ctrl is not None:
+            if self._s_ctrl is not None and not self._stop_event.is_set():
                 try:
                     self._s_ctrl.sendall(packet)
                     return True
@@ -394,14 +393,13 @@ class InteractiveStreamWorker:
                 self.clipboard_updates.put(payload.decode("utf-8", errors="replace"))
 
     def open_url(self, url: str) -> None:
-        if not url:
+        if not url or self._stop_event.is_set():
             return
-        subprocess.Popen(
-            [self.adb_path, "-s", self.serial, "shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", url],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            **NO_CONSOLE,
-        )
+        try:
+            command = self._adb_command("shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", shlex.quote(url))
+            subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **NO_CONSOLE)
+        except (OSError, RuntimeError) as exc:
+            self.on_status(str(exc))
 
     def request_stop(self) -> None:
         """Остановить ввод и дать потоку самостоятельно освободить ресурсы."""
@@ -438,7 +436,7 @@ class InteractiveStreamWorker:
         if self._local_port:
             try:
                 subprocess.run(
-                    [self.adb_path, "-s", self.serial, "forward", "--remove", f"tcp:{self._local_port}"],
+                    self._adb_command("forward", "--remove", f"tcp:{self._local_port}"),
                     capture_output=True,
                     timeout=2.0,
                     check=False,
@@ -451,7 +449,7 @@ class InteractiveStreamWorker:
         if self._remote_jar:
             try:
                 subprocess.run(
-                    [self.adb_path, "-s", self.serial, "shell", "rm", "-f", self._remote_jar],
+                    self._adb_command("shell", "rm", "-f", self._remote_jar),
                     capture_output=True,
                     timeout=2.0,
                     check=False,
@@ -504,6 +502,7 @@ class DeviceScreenSlot(tk.Frame):
         self.on_escape = on_escape
 
         self._worker: InteractiveStreamWorker | None = None
+        self.usb_connection: InspectorUSBConnection = ("ready", None, None)
         self._stream_display = _StreamDisplay()
         self._stream_poll: str | None = None
         self._displayed_status = ""
@@ -638,12 +637,15 @@ class DeviceScreenSlot(tk.Frame):
             return
 
         display = self._stream_display
+        _, transport, instance = self.usb_connection
         self._worker = InteractiveStreamWorker(
             adb_path=self.adb_path,
             serial=self.serial,
             server_path=server_path,
             on_frame=lambda frame: setattr(display, "frame", frame),
             on_status=lambda status: setattr(display, "status", status),
+            transport=transport,
+            adb_server_instance=instance,
         )
         self._worker.start()
         self._poll_stream()
@@ -921,7 +923,7 @@ class DeviceInspectorPanel(ttk.Frame):
         self.active_serial: str | None = None
         self.slots: dict[str, DeviceScreenSlot] = {}
         self._device_targets: list[tuple[str, str | None]] = []
-        self._usb_connections: dict[str, tuple[str, str | None]] = {}
+        self._usb_connections: dict[str, InspectorUSBConnection] = {}
         self._external_sessions: dict[str, ScrcpySession] = {}
         try:
             self.var_broadcast_all = tk.BooleanVar(master=self, value=False)
@@ -1110,7 +1112,7 @@ class DeviceInspectorPanel(ttk.Frame):
 
     def set_devices(
         self, devices: list[str | tuple[str, str | None]], *,
-        usb_connections: dict[str, tuple[str, str | None]] | None = None,
+        usb_connections: dict[str, InspectorUSBConnection] | None = None,
     ) -> None:
         """Открывает до 3 устройств одновременно бок о бок (или больше в отдельных окнах)."""
         parsed_devices: list[tuple[str, str | None]] = []
@@ -1174,6 +1176,8 @@ class DeviceInspectorPanel(ttk.Frame):
             )
             slot.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=4)
             self.slots[serial] = slot
+            if serial in self._usb_connections:
+                slot.usb_connection = self._usb_connections[serial]
             if self._usb_ready(serial):
                 slot.start_stream()
             else:
@@ -1211,14 +1215,16 @@ class DeviceInspectorPanel(ttk.Frame):
         elif self._external_sessions:
             self.lbl_status.config(text="● Открыто в отдельных окнах")
 
-    def sync_usb_connections(self, connections: dict[str, tuple[str, str | None]]) -> None:
-        """Обновляет только слоты с изменившимся состоянием или USB-транспортом."""
+    def sync_usb_connections(self, connections: dict[str, InspectorUSBConnection]) -> None:
+        """Обновляет только слоты с изменившейся USB-сессией."""
         for serial, name in self._device_targets:
             connection = connections[serial]
             previous = self._usb_connections.get(serial)
             if connection == previous:
                 continue
             self._usb_connections[serial] = connection
+            if self.embedded_mode:
+                self.slots[serial].usb_connection = connection
             if connection[0] != "ready":
                 if previous is not None and connection[0] == previous[0]:
                     continue
@@ -1332,6 +1338,20 @@ class DeviceInspectorPanel(ttk.Frame):
             return [self.slots[self.active_serial]]
         return list(self.slots.values())[:1]
 
+    def _send_external_command(self, *args: str) -> bool:
+        serial = self.current_serial
+        if not serial or not self._usb_ready(serial):
+            return False
+        _, transport, instance = self._usb_connections.get(serial, ("ready", None, None))
+        adb_path = getattr(self.adb_client, "adb_path", "adb") or "adb"
+        try:
+            command = _session_adb_command(adb_path, serial, transport, instance, "shell", *args)
+            subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **NO_CONSOLE)
+        except (OSError, RuntimeError) as exc:
+            self.lbl_status.config(text=str(exc))
+            return False
+        return True
+
     def _send_key(self, keycode: int | str) -> None:
         kc = int(keycode)
         targets = self._get_target_slots()
@@ -1339,16 +1359,7 @@ class DeviceInspectorPanel(ttk.Frame):
             for slot in targets:
                 slot.send_key(kc)
         else:
-            serial = self.current_serial
-            if not serial or not self._usb_ready(serial):
-                return
-            adb_path = getattr(self.adb_client, "adb_path", "adb") or "adb"
-            subprocess.Popen(
-                [adb_path, "-s", serial, "shell", "input", "keyevent", str(kc)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                **NO_CONSOLE,
-            )
+            self._send_external_command("input", "keyevent", str(kc))
 
     def _on_send_text(self) -> None:
         text = self.entry_text.get()
@@ -1363,17 +1374,9 @@ class DeviceInspectorPanel(ttk.Frame):
                 self.bell()
                 return
         else:
-            serial = self.current_serial
-            if not serial or not self._usb_ready(serial):
-                return
-            adb_path = getattr(self.adb_client, "adb_path", "adb") or "adb"
             escaped = shlex.quote(text.replace(" ", "%s"))
-            subprocess.Popen(
-                [adb_path, "-s", serial, "shell", "input", "text", escaped],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                **NO_CONSOLE,
-            )
+            if not self._send_external_command("input", "text", escaped):
+                return
         self.entry_text.delete(0, tk.END)
 
     def _on_open_url(self) -> None:
@@ -1385,13 +1388,4 @@ class DeviceInspectorPanel(ttk.Frame):
             for slot in targets:
                 slot.open_url(url)
         else:
-            serial = self.current_serial
-            if not serial or not self._usb_ready(serial):
-                return
-            adb_path = getattr(self.adb_client, "adb_path", "adb") or "adb"
-            subprocess.Popen(
-                [adb_path, "-s", serial, "shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", url],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                **NO_CONSOLE,
-            )
+            self._send_external_command("am", "start", "-a", "android.intent.action.VIEW", "-d", shlex.quote(url))

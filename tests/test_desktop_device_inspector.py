@@ -119,6 +119,44 @@ def test_inspector_scroll_packet():
     assert packet[0] == 3  # TYPE_INJECT_SCROLL_EVENT
 
 
+def test_inspector_does_not_repeat_input_after_control_socket_error(tmp_path):
+    worker = InteractiveStreamWorker("adb", "phone", tmp_path, MagicMock(), MagicMock())
+    socket = MagicMock()
+    socket.sendall.side_effect = OSError("closed")
+    worker._s_ctrl = socket
+
+    with patch("desktop.device_inspector.subprocess.Popen") as adb:
+        worker.send_key(4)
+        worker.send_text("test")
+        adb.assert_not_called()
+        assert socket.sendall.call_count == 2
+        worker.request_stop()
+        worker.send_key(4)
+        worker.send_text("test")
+        assert socket.sendall.call_count == 2
+
+
+def test_inspector_adb_commands_use_confirmed_transport_and_server(tmp_path):
+    worker = InteractiveStreamWorker(
+        "adb", "phone", tmp_path, MagicMock(), MagicMock(), transport="7", adb_server_instance="original",
+    )
+    with patch("desktop.device_inspector.local_adb_server_instance", return_value="original"):
+        assert worker._adb_command("forward", "tcp:0", "localabstract:scrcpy") == [
+            "adb", "-t", "7", "forward", "tcp:0", "localabstract:scrcpy",
+        ]
+    worker._local_port = 10123
+    worker._remote_jar = "/data/local/tmp/test-scrcpy.jar"
+    with (
+        patch("desktop.device_inspector.local_adb_server_instance", return_value="replacement"),
+        patch("desktop.device_inspector.subprocess.run") as run,
+        patch("desktop.device_inspector.subprocess.Popen") as start,
+    ):
+        worker.open_url("https://example.test")
+        worker.stop()
+        start.assert_not_called()
+        run.assert_not_called()
+
+
 def test_inspector_broadcast_to_all_slots():
     mock_root = MagicMock()
     mock_adb = MagicMock()
@@ -336,10 +374,10 @@ def test_usb_reconnect_restores_only_owned_external_window(inspector):
     first_session = sessions["phone-b"]
     manager.start.reset_mock()
 
-    panel.sync_usb_connections({"phone-a": ("ready", "1"), "phone-b": ("disconnected", None)})
+    panel.sync_usb_connections({"phone-a": ("ready", "1", None), "phone-b": ("disconnected", None, None)})
     manager.stop.assert_called_once_with("phone-b")
     assert "Ожидание USB" in panel.lbl_status.cget("text")
-    panel.sync_usb_connections({"phone-a": ("ready", "1"), "phone-b": ("ready", "3")})
+    panel.sync_usb_connections({"phone-a": ("ready", "1", None), "phone-b": ("ready", "3", None)})
     manager.start.assert_called_once_with("phone-b", title="phone-b", extra_args=["--stay-awake"])
     assert sessions["phone-a"] is neighbor
     assert sessions["phone-b"] is not first_session
@@ -357,14 +395,14 @@ def test_usb_wait_clears_old_frame_and_restores_same_slot(inspector):
     poll_slot(a)
     assert panel.btn_save_frame.instate(["!disabled"])
 
-    panel.sync_usb_connections({"phone-a": ("unauthorized", "1"), "phone-b": ("ready", "2")})
+    panel.sync_usb_connections({"phone-a": ("unauthorized", "1", None), "phone-b": ("ready", "2", None)})
     assert not old_worker.running
     assert a.current_frame() is None
     assert panel.btn_save_frame.instate(["disabled"])
     assert "Подтвердите USB-отладку" in a.placeholder_label.cget("text")
     old_worker.on_frame(frame("blue"))
 
-    panel.sync_usb_connections({"phone-a": ("ready", "3"), "phone-b": ("ready", "2")})
+    panel.sync_usb_connections({"phone-a": ("ready", "3", None), "phone-b": ("ready", "2", None)})
     assert panel.slots["phone-a"] is a
     assert panel.active_serial == "phone-a"
     assert b._worker is neighbor

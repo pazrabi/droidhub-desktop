@@ -25,7 +25,7 @@ from desktop.android_network import inspect_android_network
 from desktop.controller import AppController
 from desktop.device_aliases import DeviceAliasError, DeviceAliasStore
 from desktop.device_groups import DeviceGroupError, DeviceGroupStore
-from desktop.device_inspector import DeviceInspectorPanel
+from desktop.device_inspector import DeviceInspectorPanel, InspectorUSBConnection
 from desktop.device_links import DeviceLinkError, LinkRegistry
 from desktop.diagnostic_phone_picker import DiagnosticPhonePicker
 from desktop.gateway_lab_dialog import GatewayLabDialog
@@ -1534,14 +1534,14 @@ class DesktopApp:
             return None
         connections = self._inspector_usb_connections(serials)
         ready = {
-            serial: transport for serial, (status, transport) in connections.items()
+            serial: transport for serial, (status, transport, _) in connections.items()
             if status == "ready" and transport is not None
         }
         try:
             bindings = validate_transport_ids(serials, ready)
         except ValueError:
             return None
-        instances = {device.adb_server_instance for device in self._link_usb_devices if device.serial in ready}
+        instances = {instance for _, _, instance in connections.values()}
         if bindings is None or len(instances) != 1:
             return None
         return bindings, instances.pop()
@@ -1719,7 +1719,7 @@ class DesktopApp:
                 current = (
                     self._inspector_usb_connections(handoff)
                     if self._usb_inventory_state == "ok"
-                    else dict.fromkeys(handoff, ("unverified", None))
+                    else dict.fromkeys(handoff, ("unverified", None, None))
                 )
                 self.inspector_panel.set_devices(allowed, usb_connections=current)
             finally:
@@ -1729,14 +1729,22 @@ class DesktopApp:
 
     def _inspector_usb_connections(
         self, serials: Iterable[str],
-    ) -> dict[str, tuple[str, str | None]]:
-        transport_by_serial = {
-            device.serial: getattr(device, "transport_id", None) for device in self._link_usb_devices
-        }
-        return {
-            serial: (self._phone_usb_state(serial), transport_by_serial.get(serial))
-            for serial in serials
-        }
+    ) -> dict[str, InspectorUSBConnection]:
+        devices = {device.serial: device for device in self._link_usb_devices}
+        connections = {}
+        for serial in serials:
+            status = self._phone_usb_state(serial)
+            device = devices.get(serial)
+            transport = device.transport_id if device is not None else None
+            instance = device.adb_server_instance if device is not None else None
+            if not is_transport_id(transport):
+                transport = None
+                if status == "ready" and instance is not None:
+                    status = "unverified"
+            elif status == "ready" and has_transport_conflict(self._link_usb_devices, transport):
+                status = "ambiguous"
+            connections[serial] = (status, transport, instance)
+        return connections
 
     def _close_inspector(self) -> None:
         self._inspector_handoff = frozenset()
