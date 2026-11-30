@@ -5,6 +5,8 @@ from unittest.mock import patch
 
 import pytest
 
+from desktop.device_input import claim_device_input
+from desktop.input_journal import InputJournalError
 from desktop.network_profiles import NetworkProfiles
 from desktop.usb_proxy import USBProxyError
 from tests.test_desktop_usb_proxy import phone
@@ -35,6 +37,11 @@ class FakeAndroid:
         self.values[transport, key] = value
         if self.after_write is not None:
             self.after_write()
+
+
+@pytest.fixture(autouse=True)
+def isolate_input_journal(tmp_path, monkeypatch):
+    monkeypatch.setattr("desktop.device_input.get_default_storage_dir", lambda: tmp_path)
 
 
 @pytest.fixture
@@ -68,6 +75,11 @@ def test_read_after_restart_resolves_unknown_and_restores(android):
     adb.fail_readback = True
     result, = NetworkProfiles(adb, path).run(["USB_A"], "apply", "new.example:80")
     assert result.status == "unknown" and result.observed is None
+    with pytest.raises(InputJournalError):
+        with claim_device_input("USB_A"):
+            pytest.fail("Unknown proxy result did not block other input")
+    with claim_device_input("USB_B"):
+        pass
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT original, requested FROM proxy_state").fetchone() == (":0", "new.example:80")
     recovered = NetworkProfiles(adb, path)
@@ -79,6 +91,8 @@ def test_read_after_restart_resolves_unknown_and_restores(android):
     adb.devices = disconnected
     adb.fail_readback = False
     assert recovered.run(["USB_A"], "read")[0].status == "read"
+    with claim_device_input("USB_A"):
+        pass
     assert recovered.run(["USB_A"], "restore")[0].status == "restored"
     assert adb.values["11", "http_proxy"] == ":0"
 

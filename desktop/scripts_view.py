@@ -64,7 +64,7 @@ ERROR_DESCRIPTIONS: dict[str, str] = {
     "ACCOUNT_NOT_ASSIGNED": "Запись аккаунта недоступна в Хранилище",
     "USB_INPUT_BUSY": "Телефон уже управляется другим действием",
     "INPUT_NOT_SENT": "Команда не отправлена",
-    "INPUT_OUTCOME_UNKNOWN": "Исход неизвестен. Откройте настройки Android на телефоне и запустите проверку окна.",
+    "INPUT_OUTCOME_UNKNOWN": "Исход USB-команды неизвестен. Сверьте состояние телефона.",
     "SCREEN_ASLEEP": "Разблокируйте телефон и оставьте экран включённым",
     "SETTINGS_VISIBLE": "Окно настроек Android видно",
     "SINGLE_MODE_MULTIPLE_TARGETS": "Одиночный режим недопустим для нескольких устройств",

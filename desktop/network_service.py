@@ -16,6 +16,7 @@ from urllib.request import ProxyHandler, Request, build_opener, urlopen
 from desktop.adb_client import AdbClient, AdbClientError
 from desktop.android_network import inspect_android_network
 from desktop.device_input import DeviceInputBusyError, claim_device_input
+from desktop.input_journal import InputJournalError
 from desktop.link_storage import get_default_storage_dir
 from desktop.network_store import (
     CascadeProfile,
@@ -334,17 +335,23 @@ class NetworkService:
             if not uri or not uri.startswith("vless://"):
                 return False, "Не задана VLESS-ссылка или шаблон каскада для этого телефона."
             try:
-                with claim_device_input(serial):
+                with claim_device_input(serial) as journal:
                     devices, instance = _capture_proxy_inventory(adb)
                     if instance is None:
                         return False, "Не удалось подтвердить экземпляр ADB."
                     transport = _target(devices, serial)
-                    _check_proxy_server(instance)
-                    rc, _ = _adb_shell(
+                    intent = journal.begin(serial, "send_vless")
+                    try:
+                        _check_proxy_server(instance)
+                    except USBProxyError:
+                        journal.finish(serial, intent, "not_sent")
+                        raise
+                    rc, output = _adb_shell(
                         adb,
                         transport,
                         "am",
                         "start",
+                        "-W",
                         "-a",
                         "android.intent.action.SEND",
                         "-t",
@@ -356,10 +363,11 @@ class NetworkService:
                         timeout=8.0,
                     )
                     _check_proxy_server(instance)
-            except (USBProxyError, DeviceInputBusyError, AdbClientError, OSError) as exc:
+                    if rc != 0 or "Status: ok" not in output.splitlines():
+                        return False, "Исход передачи VLESS-профиля неизвестен. Проверьте V2Box на телефоне."
+                    journal.finish(serial, intent, "confirmed")
+            except (USBProxyError, DeviceInputBusyError, InputJournalError, AdbClientError, OSError) as exc:
                 return False, str(exc) or "Телефон не найден по USB."
-            if rc != 0:
-                return False, "Исход передачи VLESS-профиля неизвестен. Проверьте V2Box на телефоне."
             return True, "VLESS-профиль отправлен в V2Box на телефоне."
 
         return False, f"Режим {binding.mode} пока требует ручной настройки на телефоне."

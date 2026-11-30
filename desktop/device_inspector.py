@@ -43,7 +43,10 @@ from desktop.adb_client import AdbClient
 from desktop.adb_server_instance import local_adb_server_instance
 from desktop.device_input import DeviceInputBusyError, claim_device_input, retain_device_input
 from desktop.edit_shortcuts import bind_edit_shortcuts
+from desktop.input_journal import InputJournalError
 from desktop.process_flags import NO_CONSOLE
+from desktop.readiness_scenario import ProbeError
+from desktop.readiness_usb_probe import USBReadinessProbe
 from desktop.scrcpy_manager import ScrcpyManager, ScrcpySession
 from desktop.scrcpy_video import (
     PACKET_FLAG_CONFIG,
@@ -153,10 +156,24 @@ class InteractiveStreamWorker:
                         self.on_status(str(exc))
                         return
                     self._stop_event.wait(0.1)
+                except InputJournalError as exc:
+                    self.on_status(str(exc))
+                    return
                 except OSError:
                     self.on_status("Не удалось открыть блокировку ввода для телефона.")
                     return
                 else:
+                    if self._stop_event.is_set():
+                        return
+                    if self._transport is not None and self._adb_server_instance is not None:
+                        try:
+                            USBReadinessProbe(
+                                self.adb_path, transport_ids={self.serial: self._transport},
+                                adb_server_instance=self._adb_server_instance,
+                            ).check_usb_identity(self.serial, timeout=3.0)
+                        except ProbeError:
+                            self.on_status("USB-подключение изменилось. Обновите список устройств.")
+                            return
                     if not self._stop_event.is_set():
                         self._run_stream()
                     return

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from io import BytesIO
 import re
 from shlex import quote
@@ -18,6 +19,7 @@ from desktop.adb_client import (
 )
 from desktop.adb_server_instance import local_adb_server_instance
 from desktop.android_network_parse import parse_connectivity
+from desktop.input_journal import InputJournal, InputJournalError
 from desktop.readiness_scenario import (
     ADB_UNAUTHORIZED, INVALID_FRAME, MAX_FRAME_PIXELS,
     PROBE_FAILED, TIMEOUT, USB_DISCONNECTED, USB_SESSION_CHANGED, ProbeError,
@@ -33,12 +35,13 @@ ANDROID_PACKAGE_ID = re.compile(r"(?=.{3,225}$)(?:[A-Za-z_][A-Za-z0-9_]*\.)+[A-Z
 class USBReadinessProbe:
     def __init__(
         self, adb_path: str, runner=None, *, transport_ids: dict[str, str] | None = None,
-        adb_server_instance: str | None = None,
+        adb_server_instance: str | None = None, input_journal: InputJournal | None = None,
     ) -> None:
         self._adb_path = adb_path
         self._run = runner if runner is not None else subprocess.run
         self._transport_ids = None if transport_ids is None else dict(transport_ids)
         self._adb_server_instance = adb_server_instance
+        self._input_journal = input_journal
 
     def _check_adb_server(self, deadline: float) -> None:
         if self._adb_server_instance is not None:
@@ -48,13 +51,18 @@ class USBReadinessProbe:
             if local_adb_server_instance(timeout=min(0.5, remaining)) != self._adb_server_instance:
                 raise ProbeError(USB_SESSION_CHANGED)
 
-    def _adb(self, args: list[str], deadline: float, *, binary: bool = False) -> str | bytes:
+    def _adb(
+        self, args: list[str], deadline: float, *, binary: bool = False,
+        before_dispatch: Callable[[], None] | None = None,
+    ) -> str | bytes:
         self._check_adb_server(deadline)
         remaining = deadline - monotonic()
         if remaining <= 0:
             raise ProbeError(TIMEOUT)
         try:
             output_options = {} if binary else {"text": True, "encoding": "utf-8", "errors": "replace"}
+            if before_dispatch is not None:
+                before_dispatch()
             result = self._run(
                 [self._adb_path, *args], capture_output=True,
                 timeout=remaining, **output_options, **NO_CONSOLE,
@@ -426,6 +434,58 @@ class USBReadinessProbe:
         )
         return output if isinstance(output, str) else output.decode("utf-8", errors="replace")
 
+    def check_usb_identity(self, device_id: str, *, timeout: float) -> None:
+        deadline = monotonic() + timeout
+        transport = self._transport(device_id, deadline).transport_id
+        self._check_addressed_serial(device_id, ["-t", str(transport)], deadline)
+
+    def _check_addressed_serial(self, device_id: str, target: list[str], deadline: float) -> None:
+        reported = self._adb([*target, "get-serialno"], deadline)
+        if str(reported).strip() != device_id:
+            raise ProbeError(USB_SESSION_CHANGED)
+
+    def _write_shell(
+        self, device_id: str, action: str, args: list[str], *,
+        timeout: float, expected_transport_id: str | None, track: bool = True,
+    ) -> None:
+        deadline = monotonic() + timeout
+        transport = self._transport(device_id, deadline).transport_id
+        if expected_transport_id is not None and transport != expected_transport_id:
+            raise ProbeError(USB_SESSION_CHANGED)
+        target = ["-t", str(transport)]
+        self._check_addressed_serial(device_id, target, deadline)
+
+        journal = self._input_journal
+        if journal is None or not track:
+            self._adb([*target, "shell", *args], deadline)
+            return
+        try:
+            journal.require_clear(device_id)
+            intent = journal.begin(device_id, action)
+        except InputJournalError:
+            raise ProbeError("INPUT_OUTCOME_UNKNOWN") from None
+
+        dispatched = False
+
+        def mark_dispatched() -> None:
+            nonlocal dispatched
+            dispatched = True
+
+        try:
+            self._adb([*target, "shell", *args], deadline, before_dispatch=mark_dispatched)
+        except ProbeError:
+            if dispatched:
+                raise ProbeError("INPUT_OUTCOME_UNKNOWN") from None
+            try:
+                journal.finish(device_id, intent, "not_sent")
+            except InputJournalError:
+                raise ProbeError("INPUT_OUTCOME_UNKNOWN") from None
+            raise
+        try:
+            journal.finish(device_id, intent, "confirmed")
+        except InputJournalError:
+            raise ProbeError("INPUT_OUTCOME_UNKNOWN") from None
+
     def android_display_awake(self, device_id: str, *, timeout: float, expected_transport_id: str) -> bool:
         power = self.shell(
             device_id, ["dumpsys", "power"], timeout=timeout, expected_transport_id=expected_transport_id,
@@ -433,9 +493,10 @@ class USBReadinessProbe:
         return re.search(r"(?m)^\s*mWakefulness=Awake\s*$", power) is not None
 
     def open_android_settings(self, device_id: str, *, timeout: float, expected_transport_id: str) -> None:
-        self.shell(
-            device_id, ["am", "start", "-W", "-a", "android.settings.SETTINGS", "-p", "com.android.settings"],
-            timeout=timeout, expected_transport_id=expected_transport_id,
+        self._write_shell(
+            device_id, "open_settings",
+            ["am", "start", "-W", "-a", "android.settings.SETTINGS", "-p", "com.android.settings"],
+            timeout=timeout, expected_transport_id=expected_transport_id, track=False,
         )
 
     def android_settings_visible(self, device_id: str, *, timeout: float, expected_transport_id: str) -> bool:
@@ -459,8 +520,8 @@ class USBReadinessProbe:
         expected_transport_id: str | None = None,
     ) -> None:
         """Выполнить нажатие по координатам (x, y)."""
-        self.shell(
-            device_id,
+        self._write_shell(
+            device_id, "input_tap",
             ["input", "tap", str(x), str(y)],
             timeout=timeout,
             expected_transport_id=expected_transport_id,
@@ -479,8 +540,8 @@ class USBReadinessProbe:
         expected_transport_id: str | None = None,
     ) -> None:
         """Выполнить свайп от (x1, y1) к (x2, y2)."""
-        self.shell(
-            device_id,
+        self._write_shell(
+            device_id, "input_swipe",
             ["input", "swipe", str(x1), str(y1), str(x2), str(y2), str(duration_ms)],
             timeout=timeout,
             expected_transport_id=expected_transport_id,
@@ -495,8 +556,8 @@ class USBReadinessProbe:
         expected_transport_id: str | None = None,
     ) -> None:
         """Нажать аппаратную клавишу Android."""
-        self.shell(
-            device_id,
+        self._write_shell(
+            device_id, "input_key",
             ["input", "keyevent", str(key)],
             timeout=timeout,
             expected_transport_id=expected_transport_id,
@@ -512,8 +573,8 @@ class USBReadinessProbe:
     ) -> None:
         """Ввести строку текста с экранированием символов."""
         escaped = quote(text.replace(" ", "%s"))
-        self.shell(
-            device_id,
+        self._write_shell(
+            device_id, "input_text",
             ["input", "text", escaped],
             timeout=timeout,
             expected_transport_id=expected_transport_id,
@@ -528,8 +589,10 @@ class USBReadinessProbe:
         expected_transport_id: str | None = None,
     ) -> None:
         """Запустить приложение по имени пакета."""
-        self.shell(
-            device_id,
+        if not ANDROID_PACKAGE_ID.fullmatch(package):
+            raise ProbeError(PROBE_FAILED)
+        self._write_shell(
+            device_id, "launch_app",
             ["monkey", "-p", package.strip(), "-c", "android.intent.category.LAUNCHER", "1"],
             timeout=timeout,
             expected_transport_id=expected_transport_id,
@@ -547,6 +610,8 @@ class USBReadinessProbe:
         """Открыть URL в браузере или приложении."""
         cmd = ["am", "start", "-a", "android.intent.action.VIEW", "-d", quote(url)]
         if package:
+            if not ANDROID_PACKAGE_ID.fullmatch(package):
+                raise ProbeError(PROBE_FAILED)
             cmd.append(package)
-        self.shell(device_id, cmd, timeout=timeout, expected_transport_id=expected_transport_id)
+        self._write_shell(device_id, "open_url", cmd, timeout=timeout, expected_transport_id=expected_transport_id)
 

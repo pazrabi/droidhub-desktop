@@ -15,7 +15,10 @@ from dataclasses import dataclass, field
 
 from desktop.adb_client import AdbClient, AdbClientError
 from desktop.device_input import DeviceInputBusyError, claim_device_input, retain_device_input
+from desktop.input_journal import InputJournalError
 from desktop.process_flags import NO_CONSOLE
+from desktop.readiness_scenario import ProbeError
+from desktop.readiness_usb_probe import USBReadinessProbe
 from desktop.usb_proxy import USBProxyError, _capture_proxy_inventory, _target
 
 
@@ -119,6 +122,13 @@ class ScrcpyManager:
                     devices, instance = _capture_proxy_inventory(adb)
                     if (_target(devices, serial), instance) != expected_usb:
                         return False, "USB-подключение изменилось. Обновите список устройств."
+                    try:
+                        USBReadinessProbe(
+                            adb.adb_path, transport_ids={serial: expected_usb[0]},
+                            adb_server_instance=expected_usb[1],
+                        ).check_usb_identity(serial, timeout=3.0)
+                    except ProbeError:
+                        return False, "USB-подключение изменилось. Обновите список устройств."
                 ok, error = self._start_window(serial, title, extra_args)
                 if ok:
                     session = self.get_session(serial)
@@ -130,7 +140,7 @@ class ScrcpyManager:
                 if serial in self._in_flight or (session and session.is_running()):
                     return False, f"Окно scrcpy для устройства '{serial}' уже запущено."
             return False, str(exc)
-        except (AdbClientError, USBProxyError, OSError) as exc:
+        except (AdbClientError, USBProxyError, InputJournalError, OSError) as exc:
             return False, str(exc)
 
     def _start_window(

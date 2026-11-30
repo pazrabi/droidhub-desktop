@@ -7,6 +7,7 @@ from subprocess import Popen
 from threading import Lock, Thread
 
 from desktop.file_lock import ReadinessBusyError, claim_file_lock
+from desktop.input_journal import InputJournal
 from desktop.link_storage import get_default_storage_dir
 
 
@@ -17,9 +18,14 @@ class DeviceInputBusyError(RuntimeError):
     """The device already has an input owner or the input budget is exhausted."""
 
 
+def device_input_journal() -> InputJournal:
+    return InputJournal(get_default_storage_dir() / "device-input")
+
+
 @contextmanager
-def claim_device_input(serial: str):
-    directory = get_default_storage_dir() / "device-input"
+def claim_device_input(serial: str, *, reconcile_action: str | None = None):
+    journal = device_input_journal()
+    directory = journal.directory
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     identity = sha256(serial.encode("utf-8")).hexdigest()
     with ExitStack() as stack:
@@ -36,7 +42,8 @@ def claim_device_input(serial: str):
             break
         else:
             raise DeviceInputBusyError("Достигнут предел одновременного управления телефонами.")
-        yield
+        journal.require_clear(serial, reconcile_action=reconcile_action)
+        yield journal
 
 def retain_device_input(process: Popen, owner: ExitStack) -> Callable[[], None]:
     release_lock = Lock()

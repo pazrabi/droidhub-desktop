@@ -16,6 +16,7 @@ from time import monotonic, sleep
 from uuid import UUID, uuid4
 
 from desktop.binaries import find_adb
+from desktop.device_input import device_input_journal
 from desktop.readiness_runtime import ReadinessBusyError, claim_file_lock, claim_journal_writer, create_usb_runner
 from desktop.readiness_usb_probe import USBReadinessProbe
 from desktop.run_history import get_run
@@ -209,6 +210,7 @@ def _run_dispatched(store: RunStore, path: str, adb_path: str, request: dict) ->
     probe = USBReadinessProbe(
         adb_path, transport_ids=request["transport_ids"],
         adb_server_instance=(request["execution_plan"] or {}).get("adb_server_instance"),
+        input_journal=device_input_journal(),
     )
     runner = create_usb_runner(path, store, lambda: probe, writer_held=True)
     try:

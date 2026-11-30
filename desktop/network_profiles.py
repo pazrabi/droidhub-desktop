@@ -13,7 +13,8 @@ from typing import Literal
 from uuid import uuid4
 
 from desktop.adb_client import AdbClient, AdbClientError, DeviceInfo
-from desktop.device_input import DeviceInputBusyError, claim_device_input
+from desktop.device_input import DeviceInputBusyError, claim_device_input, device_input_journal
+from desktop.input_journal import InputJournal, InputJournalError
 from desktop.readiness_runtime import ReadinessBusyError, claim_journal_writer
 from desktop.usb_proxy import (
     UNSET_PROXY, USBProxyError, _capture_proxy_inventory, _check_proxy_server,
@@ -79,9 +80,15 @@ class NetworkProfiles:
                 continue
             try:
                 with ExitStack() as owner:
-                    if action != "read":
-                        owner.enter_context(claim_device_input(serial))
-                    results.append(self._run_one(serial, devices, instance, inventory_error, action, endpoint, cancelled))
+                    journal = (
+                        device_input_journal() if action == "read"
+                        else owner.enter_context(claim_device_input(serial))
+                    )
+                    results.append(
+                        self._run_one(serial, devices, instance, inventory_error, action, endpoint, cancelled, journal)
+                    )
+            except InputJournalError:
+                results.append(NetworkResult(serial, False, "Проверьте исход предыдущей команды.", "unknown"))
             except (USBProxyError, DeviceInputBusyError) as exc:
                 results.append(NetworkResult(serial, False, str(exc), "failed"))
             except ReadinessBusyError:
@@ -160,6 +167,7 @@ class NetworkProfiles:
     def _run_one(
         self, serial: str, devices: Sequence[DeviceInfo], instance: str | None,
         inventory_error: USBProxyError | None, action: str, endpoint: str | None, cancelled: Callable[[], bool] | None,
+        journal: InputJournal,
     ) -> NetworkResult:
         self._path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         lock_id = sha256(serial.encode()).hexdigest()
@@ -172,7 +180,7 @@ class NetworkProfiles:
                 if inventory_error is not None:
                     raise inventory_error
                 transport = _target(devices, serial)
-                return self._operate(db, state, serial, transport, instance, action, endpoint, cancelled)
+                return self._operate(db, state, serial, transport, instance, action, endpoint, cancelled, journal)
             except (USBProxyError, AdbClientError, OSError, sqlite3.Error):
                 if state is not None and state["requested"] is not None:
                     return NetworkResult(
@@ -183,7 +191,7 @@ class NetworkProfiles:
 
     def _operate(
         self, db: sqlite3.Connection, state: sqlite3.Row | None, serial: str, transport: str, instance: str | None,
-        action: str, endpoint: str | None, cancelled: Callable[[], bool] | None,
+        action: str, endpoint: str | None, cancelled: Callable[[], bool] | None, journal: InputJournal,
     ) -> NetworkResult:
         pending = state["requested"] if state is not None else None
         assigned = (pending or state["confirmed"]) if state is not None else None
@@ -211,6 +219,9 @@ class NetworkProfiles:
                         "conflict", current, assigned, checked,
                     )
                 restored = current == pending and state["action"] == "restore"
+                intent = journal.pending(serial)
+                if intent is not None and intent.action == "http_proxy":
+                    journal.finish(serial, intent, "reconciled")
                 self._finish(db, serial, current, checked, restored=restored)
                 assigned = None if restored else current
             if assigned is not None and assigned != current:
@@ -246,9 +257,13 @@ class NetworkProfiles:
                     action = excluded.action, operation_id = excluded.operation_id,
                     transport_id = excluded.transport_id, updated_at = excluded.updated_at
             """, (serial, original, current, desired, action, uuid4().hex, transport, checked))
+        intent = None
         try:
+            intent = journal.begin(serial, "http_proxy")
             _check_proxy_server(instance)
-        except USBProxyError:
+        except (USBProxyError, InputJournalError):
+            if intent is not None:
+                journal.finish(serial, intent, "not_sent")
             # The intent is durable, but nothing was sent. Restore the prior record.
             with db:
                 if state is None:
@@ -271,8 +286,9 @@ class NetworkProfiles:
                 raise USBProxyError("Запись не подтверждена.")
             _check_proxy_server(instance)
             checked = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            journal.finish(serial, intent, "confirmed")
             self._finish(db, serial, observed, checked, restored=action == "restore")
-        except (USBProxyError, AdbClientError, OSError, sqlite3.Error):
+        except (USBProxyError, InputJournalError, AdbClientError, OSError, sqlite3.Error):
             return NetworkResult(
                 serial, False, "Исход неизвестен. Перечитайте настройки.", "unknown", assigned=desired,
             )

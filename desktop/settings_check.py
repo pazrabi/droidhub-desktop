@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 
+from desktop.input_journal import InputJournal
 from desktop.readiness_scenario import PROBE_FAILED, ProbeError, STEP_TRANSPORT, USB_SESSION_CHANGED
 from desktop.readiness_usb_probe import USBReadinessProbe
 
@@ -9,7 +10,7 @@ from desktop.readiness_usb_probe import USBReadinessProbe
 def run_settings_check(
     probe: USBReadinessProbe, device_id: str, *,
     cancelled: Callable[[], bool], on_step: Callable[[dict], None] | None = None,
-    must_reconcile: bool = False,
+    must_reconcile: bool = False, journal: InputJournal | None = None,
 ) -> dict:
     steps = []
 
@@ -36,7 +37,8 @@ def run_settings_check(
         return report(STEP_TRANSPORT, "failed", exc.code, safe_retry=exc.code != USB_SESSION_CHANGED)
     step(STEP_TRANSPORT, "succeeded")
 
-    if must_reconcile:
+    pending = journal.pending(device_id) if journal is not None else None
+    if must_reconcile or pending is not None:
         if cancelled():
             return report("settings_reconciled", "cancelled", safe_retry=False)
         try:
@@ -45,6 +47,8 @@ def run_settings_check(
             visible = False
         if not visible:
             return report("settings_reconciled", "failed", "INPUT_OUTCOME_UNKNOWN", safe_retry=False)
+        if pending is not None:
+            journal.finish(device_id, pending, "reconciled")
         step("settings_reconciled", "succeeded", "SETTINGS_VISIBLE")
         return report("settings_reconciled", "succeeded")
 
@@ -63,6 +67,7 @@ def run_settings_check(
     if cancelled():
         step("settings_open", "skipped", "INPUT_NOT_SENT")
         return report("settings_open", "cancelled", "INPUT_NOT_SENT")
+    intent = journal.begin(device_id, "open_settings") if journal is not None else None
     step("settings_intent", "succeeded")
     try:
         probe.open_android_settings(device_id, timeout=5.0, expected_transport_id=transport)
@@ -72,5 +77,7 @@ def run_settings_check(
     if not visible:
         step("settings_open", "failed", "INPUT_OUTCOME_UNKNOWN")
         return report("settings_open", "failed", "INPUT_OUTCOME_UNKNOWN", safe_retry=False)
+    if intent is not None:
+        journal.finish(device_id, intent, "confirmed")
     step("settings_open", "succeeded", "SETTINGS_VISIBLE")
     return report("settings_open", "succeeded")

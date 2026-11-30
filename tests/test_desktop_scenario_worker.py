@@ -10,6 +10,8 @@ from time import monotonic, sleep
 
 import pytest
 
+from desktop.run_history import get_run
+
 
 @pytest.fixture
 def launcher(tmp_path, monkeypatch):
@@ -147,7 +149,7 @@ def test_queue_survives_the_active_worker_crash_and_dispatches_in_order(launcher
     dead = launcher("start", *_SCOPE, "--request-id", "dead", submission="dead")["run_id"]
     second = launcher("start", *_SCOPE, "--request-id", "second", submission="second")["run_id"]
     for run_id in (first, dead, second):
-        assert launcher("status", run_id)["status"] == "queued"
+        assert get_run(tmp_path / "runs.sqlite3", run_id)["status"] == "queued"
     os.kill(int((tmp_path / "dead.pid").read_text()), signal.SIGKILL)
     os.kill(int((tmp_path / "active.pid").read_text()), signal.SIGKILL)
     (tmp_path / "release").touch()

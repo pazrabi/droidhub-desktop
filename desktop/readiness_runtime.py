@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from desktop.binaries import find_adb
 from desktop.device_input import DeviceInputBusyError, claim_device_input
+from desktop.input_journal import InputJournalError
 from desktop.file_lock import ReadinessBusyError, claim_file_lock
 from desktop.readiness_runner import ReadinessRunner
 from desktop.readiness_scenario import PHONE_DIAGNOSTICS, READINESS, USB_DIAGNOSTICS
@@ -49,12 +50,16 @@ def create_usb_runner(
         if "usb_input" not in scenario.required_capabilities:
             return scenario.handler(probe_factory(), serial, **params)
         try:
-            with claim_device_input(serial):
-                if store.has_unsettled_settings_input(serial):
-                    if scenario.id != "settings_check":
-                        return {"status": "failed", "code": "INPUT_OUTCOME_UNKNOWN", "safe_retry": False}
-                    params["must_reconcile"] = True
+            is_settings = scenario.id == "settings_check"
+            with claim_device_input(serial, reconcile_action="open_settings" if is_settings else None) as journal:
+                legacy_pending = store.has_unsettled_settings_input(serial)
+                if legacy_pending and not is_settings:
+                    return {"status": "failed", "code": "INPUT_OUTCOME_UNKNOWN", "safe_retry": False}
+                if is_settings:
+                    params.update(journal=journal, must_reconcile=legacy_pending)
                 return scenario.handler(probe_factory(), serial, **params)
+        except InputJournalError:
+            return {"status": "failed", "code": "INPUT_OUTCOME_UNKNOWN", "safe_retry": False}
         except DeviceInputBusyError:
             return {"status": "failed", "code": "USB_INPUT_BUSY", "safe_retry": True}
 

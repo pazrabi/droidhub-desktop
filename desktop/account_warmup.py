@@ -408,7 +408,7 @@ def run_account_warmup(
         steps.append(entry)
         if on_step is not None:
             on_step(entry)
-        result.update(step=step, status=status, code=code, safe_retry=code != USB_SESSION_CHANGED)
+        result.update(step=step, status=status, code=code, safe_retry=code not in {USB_SESSION_CHANGED, "INPUT_OUTCOME_UNKNOWN"})
         if status == "succeeded":
             result["last_ok_step"] = step
         return value

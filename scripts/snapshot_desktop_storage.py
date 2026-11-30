@@ -28,6 +28,7 @@ HUB = "hub_connection.json"
 RUNS = "script-runs.sqlite3"
 NETWORK = "network-profiles.sqlite3"
 VAULT = "vault.dhv"
+USB_INPUT = "usb-input.sqlite3"
 LINKS = re.compile(r"links_[0-9a-f]{64}\.json")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 PROXY_STATE = {"serial", "original", "confirmed", "requested", "action", "operation_id",
@@ -58,7 +59,7 @@ class StorageSymlinkError(StorageSnapshotError):
 def _kind(name: str) -> str | None:
     if name == VAULT:
         return "vault"
-    if name in {RUNS, NETWORK}:
+    if name in {RUNS, NETWORK, USB_INPUT}:
         return "sqlite"
     if name in GROUP_FILES or name == HUB or LINKS.fullmatch(name):
         return "json"
@@ -150,6 +151,9 @@ def _check_sqlite(db: sqlite3.Connection, name: str) -> int | None:
         required = {"proxy_state": PROXY_STATE}
         if version == 2:
             required["http_proxy_profiles"] = {"name", "endpoint"}
+    elif name == USB_INPUT:
+        version = None
+        required = {"input_commands": {"id", "target", "action", "status", "created"}}
     else:
         version = None
         required = {"runs": journal.REQUIRED_RUNS_COLUMNS,
@@ -198,14 +202,14 @@ def _copy_sqlite(source: Path, target: Path) -> int | None:
 
     def progress(_status, _remaining, _total):
         if time.monotonic() >= deadline:
-            raise StorageValidationError(f"Backup timed out for {NETWORK}")
+            raise StorageValidationError(f"Backup timed out for {source.name}")
 
     with (closing(sqlite3.connect(journal.make_sqlite_ro_uri(source), uri=True, timeout=2)) as original,
           closing(sqlite3.connect(target, timeout=2)) as copied):
         original.backup(copied, pages=256, progress=progress, sleep=0.05)
-        version = _check_sqlite(copied, NETWORK)
+        version = _check_sqlite(copied, source.name)
         if copied.execute("PRAGMA journal_mode = DELETE").fetchone() != ("delete",):
-            raise StorageValidationError(f"Could not create standalone {NETWORK}")
+            raise StorageValidationError(f"Could not create standalone {source.name}")
     return version
 
 

@@ -36,6 +36,13 @@ def _parser() -> argparse.ArgumentParser:
     events.add_argument("run_id", metavar="RUN_ID")
     events.add_argument("--after", type=int, default=0, metavar="CURSOR")
     events.add_argument("--limit", type=int, default=100)
+    input_status = commands.add_parser("input-status", parents=[common], help="Show the pending input operation")
+    input_status.add_argument("--device", required=True, metavar="SERIAL")
+    input_reconcile = commands.add_parser("input-reconcile", help="Record a manually verified USB input outcome")
+    input_reconcile.add_argument("--device", required=True, metavar="SERIAL")
+    input_reconcile.add_argument("--confirm", required=True, metavar="SERIAL",
+                                 help="Repeat the serial after checking the actual state on the phone")
+    input_reconcile.add_argument("--intent", required=True, metavar="ID")
     plan = commands.add_parser("plan", parents=[common], help="Show exact targets and parameters without running")
     cancel = commands.add_parser("cancel", parents=[common], help="Request cancellation of a running USB scenario")
     cancel.add_argument("run_id", metavar="RUN_ID")
@@ -110,11 +117,54 @@ def _display_report(report: dict) -> None:
         print(f"  {target.get('device_id', '?')}  {target['status']}{detail}")
 
 
+def _handle_input_journal(args) -> int:
+    from desktop.binaries import find_adb
+    from desktop.device_input import claim_device_input, device_input_journal
+    from desktop.input_journal import InputJournalError
+    from desktop.readiness_scenario import ProbeError
+    from desktop.readiness_usb_probe import USBReadinessProbe
+
+    if not args.device or args.device != args.device.strip():
+        return _error("invalid device serial", 1)
+    if args.command == "input-reconcile" and args.confirm != args.device:
+        return _error("--confirm must match --device", 1)
+    try:
+        journal = device_input_journal()
+        pending = journal.pending(args.device)
+        if args.command == "input-status":
+            info = None if pending is None else {"id": pending.id, "action": pending.action, "status": "unknown"}
+            if getattr(args, "json", False):
+                print(json.dumps({"pending": info}))
+            else:
+                print("Нет команд для сверки." if info is None else f"{pending.id}  {pending.action}  unknown")
+            return 0
+        if pending is None or pending.id != args.intent:
+            return _error("Укажите ID текущей команды из input-status.", 2)
+        if pending.action in {"open_settings", "http_proxy"}:
+            return _error("Для этой команды используйте штатную сверку в приложении.", 1)
+        with claim_device_input(args.device, reconcile_action=pending.action) as owner:
+            if owner.pending(args.device) != pending:
+                return _error("Запись о команде USB уже изменилась.", 2)
+            bindings, generation = _capture_usb_scope([args.device])
+            adb = find_adb()
+            if generation is None or not adb.found or not adb.path:
+                return _error("Не удалось подтвердить экземпляр ADB.", 3)
+            probe = USBReadinessProbe(adb.path, transport_ids=bindings, adb_server_instance=generation)
+            probe.check_usb_identity(args.device, timeout=3.0)
+            owner.finish(args.device, pending, "reconciled")
+        print("Сверка записана. Команда не повторялась.")
+        return 0
+    except (InputJournalError, OSError, ProbeError, ValueError, RuntimeError) as exc:
+        return _error(str(exc), 3)
+
+
 def main(
     argv: list[str] | None = None, *, db_path_fn=None, list_runs_fn=None,
     get_run_fn=None, run_check_fn=None, run_diagnostics_fn=None, run_full_diagnostics_fn=None,
 ) -> int:
     args = _parser().parse_args(argv)
+    if args.command in {"input-status", "input-reconcile"}:
+        return _handle_input_journal(args)
     if args.command == "scenarios":
         definitions = [definition.describe() for definition in SCENARIOS.values()]
         if getattr(args, "json", False):
