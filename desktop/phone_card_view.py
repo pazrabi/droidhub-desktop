@@ -167,6 +167,9 @@ class PhoneCardView(ttk.Frame):
         )
         self._lbl_hub_state.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
+        self._lbl_tools = ttk.Label(routes_box, style="Status.TLabel")
+        self._lbl_tools.pack(anchor=tk.W, pady=1)
+
         # Заряд батареи
         battery_line = ttk.Frame(routes_box)
         battery_line.pack(fill=tk.X, pady=1)
@@ -356,6 +359,11 @@ class PhoneCardView(ttk.Frame):
             text=str(hub_state),
             style=self._get_route_style(str(hub_state)),
         )
+        tools = []
+        for key, name in (("adb_available", "ADB"), ("scrcpy_available", "scrcpy")):
+            if key in snap:
+                tools.append(f"{name} {'найден' if snap[key] else 'не найден'}")
+        self._lbl_tools.configure(text=" · ".join(tools))
 
         # 4. Заряд батареи
         if battery is None:

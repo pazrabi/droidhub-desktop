@@ -7,6 +7,7 @@ import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
 
 from desktop import theme
+from desktop.edit_shortcuts import bind_edit_shortcuts
 from desktop.vault_store import ACCOUNT_FOLDERS, FOLDERS, PROXY, VaultEntry, VaultError, VaultStore
 
 
@@ -75,6 +76,7 @@ class VaultView(ttk.Frame):
             padx=12, pady=12, highlightthickness=1, highlightbackground=theme.BORDER_SUBTLE, state="disabled",
         )
         self.details.tag_configure("label", foreground=theme.MUTED)
+        bind_edit_shortcuts(self.details)
         self.details.pack(fill=tk.BOTH, expand=True)
         actions = ttk.Frame(detail)
         actions.pack(fill=tk.X, pady=(10, 0))
@@ -211,11 +213,14 @@ class _EntryDialog(tk.Toplevel):
             ttk.Label(body, text=label).grid(row=row, column=0, sticky=tk.W, padx=(0, 14), pady=4)
             secret = key in _PRIVATE_FIELDS
             widget = ttk.Entry(body, show="•" if secret else "")
+            bind_edit_shortcuts(widget)
             widget.insert(0, getattr(previous, key, ""))
             widget.grid(row=row, column=1, sticky="ew", pady=4)
             self._inputs[key] = widget
             if secret:
                 self._secrets.append(widget)
+                widget.bind("<<Copy>>", self._guard_masked_selection)
+                widget.bind("<<Cut>>", self._guard_masked_selection)
 
         row = len(fields)
         self._shown = tk.BooleanVar(master=self)
@@ -228,6 +233,7 @@ class _EntryDialog(tk.Toplevel):
             relief=tk.FLAT, padx=6, pady=6, insertbackground=theme.TEXT,
         )
         self._notes.insert("1.0", getattr(previous, "notes", ""))
+        bind_edit_shortcuts(self._notes)
         self._notes.grid(row=row + 1, column=1, sticky="nsew", pady=4)
         body.rowconfigure(row + 1, weight=1)
         buttons = ttk.Frame(body)
@@ -240,6 +246,10 @@ class _EntryDialog(tk.Toplevel):
     def _reveal(self) -> None:
         for widget in self._secrets:
             widget.configure(show="" if self._shown.get() else "•")
+
+    @staticmethod
+    def _guard_masked_selection(event: tk.Event) -> str | None:
+        return "break" if event.widget.cget("show") else None
 
     def _save(self) -> None:
         values = {name: widget.get() for name, widget in self._inputs.items()}

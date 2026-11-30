@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import gc
 import json
 import os
@@ -664,6 +665,7 @@ def test_park_card_keeps_actions_on_the_selected_phone(tk_root, tmp_path, monkey
         DeviceInfo(
             serial=serial, state="device", state_display="Готов", is_network=False,
             connection_type="USB", is_ready=True, usb_info="usb:1", model=serial,
+            transport_id="7", adb_server_instance="a" * 64,
         )
         for serial in ("PHONE_A", "PHONE_B")
     ]
@@ -675,6 +677,7 @@ def test_park_card_keeps_actions_on_the_selected_phone(tk_root, tmp_path, monkey
     app._refresh_phone_card()
     assert app.phone_card.is_check_enabled()
     assert app.phone_card.get_battery_text() == "—"
+    assert app.phone_card._lbl_tools.cget("text") == "ADB найден · scrcpy найден"
 
     with patch("desktop.ui.simpledialog.askstring", return_value="Стенд Б"):
         assert app.phone_card.trigger_rename()
@@ -695,6 +698,11 @@ def test_park_card_keeps_actions_on_the_selected_phone(tk_root, tmp_path, monkey
     app._phone_batteries["PHONE_B"] = (72, time.monotonic())
     app._render_devices(devices)
     assert app.phone_card.get_battery_text() == "72%"
+    devices = [replace(device, adb_server_instance="b" * 64) for device in devices]
+    app._render_devices(devices)
+    assert app.phone_card.is_check_enabled()
+    assert app.phone_card.get_battery_text() == "72% · старые данные"
+    app._phone_batteries["PHONE_B"] = (72, time.monotonic())
     app._render_devices(devices[:1])
     assert app.phone_card.get_device_id() == "PHONE_B"
     assert not app.phone_card.is_open_screen_enabled()

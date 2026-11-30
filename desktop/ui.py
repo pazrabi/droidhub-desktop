@@ -806,6 +806,11 @@ class DesktopApp:
                 f"Неоднозначные записи {diagnostics.ambiguous_count}"
             )
         self.usb_diagnostics_label.configure(text=summary, style="Status.TLabel")
+        previous_battery_scopes = {
+            serial: self._current_script_scope([serial])
+            for serial, (_, measured_at) in self._phone_batteries.items()
+            if measured_at
+        }
         self._link_usb_devices = list(devices)
         self._usb_inventory_error = error
         self._usb_inventory_state = "error" if error is not None else "ok"
@@ -814,9 +819,13 @@ class DesktopApp:
                 self._inspector_usb_connections(self.inspector_panel.target_serials())
             )
         self._sync_usb_setup()
-        for serial, (level, measured_at) in self._phone_batteries.items():
-            if measured_at and self._phone_usb_state(serial) != "ready":
-                self._phone_batteries[serial] = (level, 0.0)
+        for serial, previous_scope in previous_battery_scopes.items():
+            if (
+                error is not None
+                or self._phone_usb_state(serial) != "ready"
+                or self._current_script_scope([serial]) != previous_scope
+            ):
+                self._phone_batteries[serial] = (self._phone_batteries[serial][0], 0.0)
         seen_at = datetime.now().strftime("%H:%M:%S")
         self.park_view.set_devices([
             DeviceRow(
@@ -1298,6 +1307,7 @@ class DesktopApp:
             groups = {}
         snapshot = dict(
             state, device_id=serial, name=row.name or row.model, model=row.model,
+            adb_available=self.controller.adb_info.found, scrcpy_available=self.controller.scrcpy_info.found,
             last_seen=row.last_seen, groups=[name for name, members in groups.items() if serial in members],
         )
         if snapshot != self.phone_card.get_phone():
@@ -1581,11 +1591,18 @@ class DesktopApp:
             previous_targets = {
                 target["device_id"]: target for target in (self._readiness_run or {}).get("targets", [])
             }
+            bindings = (snapshot or {}).get("transport_ids") or {}
+            instance = ((snapshot or {}).get("execution_plan") or {}).get("adb_server_instance")
             for target in (snapshot or {}).get("targets", []):
                 serial = target["device_id"]
                 level = (target.get("result") or {}).get("battery")
                 if target != previous_targets.get(serial) and type(level) is int and 0 <= level <= 100:
-                    measured_at = time.monotonic() if self._phone_usb_state(serial) == "ready" else 0.0
+                    transport = bindings.get(serial)
+                    matches = (
+                        self._usb_inventory_state == "ok" and transport is not None
+                        and self._current_script_scope([serial]) == ({serial: transport}, instance)
+                    )
+                    measured_at = time.monotonic() if matches else 0.0
                     self._phone_batteries[serial] = (level, measured_at)
             self._readiness_run = snapshot
             self.scripts_view.set_run(snapshot)

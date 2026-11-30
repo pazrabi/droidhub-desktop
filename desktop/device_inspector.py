@@ -39,6 +39,7 @@ except ImportError:
 
 from desktop import theme
 from desktop.adb_client import AdbClient
+from desktop.edit_shortcuts import bind_edit_shortcuts
 from desktop.process_flags import NO_CONSOLE
 from desktop.scrcpy_manager import ScrcpyManager, ScrcpySession
 from desktop.scrcpy_video import (
@@ -73,27 +74,6 @@ _ANDROID_EDIT_KEYS = {
     "Tab": 61, "Escape": 4, "Left": 21, "Right": 22, "Up": 19,
     "Down": 20, "Home": 122, "End": 123, "Prior": 92, "Next": 93,
 }
-_EDIT_ACTIONS = {"a": "SelectAll", "c": "Copy", "v": "Paste", "x": "Cut"}
-_AQUA_EDIT_KEYS = {0: "a", 8: "c", 9: "v", 7: "x"}
-
-
-def _bind_edit_shortcuts(widget: tk.Widget) -> None:
-    if widget.tk.call("tk", "windowingsystem") != "aqua":
-        return
-
-    def dispatch(event: tk.Event) -> str | None:
-        key = event.keysym.lower()
-        if not (key.isascii() and len(key) == 1):
-            # Aqua stores the macOS virtual key in the high byte of %k.
-            key = _AQUA_EDIT_KEYS.get((event.keycode >> 24) & 0xFF, "")
-        action = _EDIT_ACTIONS.get(key)
-        if action:
-            widget.event_generate(f"<<{action}>>")
-            return "break"
-        return None
-
-    widget.bind("<Command-KeyPress>", dispatch)
-    widget.bind("<Control-KeyPress>", dispatch)
 
 
 class InteractiveStreamWorker:
@@ -622,7 +602,7 @@ class DeviceScreenSlot(tk.Frame):
         for action in ("Copy", "Cut", "Paste"):
             self.canvas.bind(f"<<{action}>>", getattr(self, f"_on_{action.lower()}"))
         self.canvas.bind("<<SelectAll>>", self._on_select_all)
-        _bind_edit_shortcuts(self.canvas)
+        bind_edit_shortcuts(self.canvas)
         self.canvas.bind("<Key>", self._on_key_press)
 
     def set_active(self, active: bool) -> None:
@@ -1056,7 +1036,7 @@ class DeviceInspectorPanel(ttk.Frame):
 
         self.entry_text = ttk.Entry(ctrl_frame)
         self.entry_text.pack(fill=tk.X, pady=2)
-        _bind_edit_shortcuts(self.entry_text)
+        bind_edit_shortcuts(self.entry_text)
         self.entry_text.bind("<Return>", lambda e: self._on_send_text())
 
         ttk.Button(ctrl_frame, text="Отправить текст", style="Compact.TButton", command=self._on_send_text).pack(fill=tk.X, pady=(2, 3))
@@ -1069,7 +1049,7 @@ class DeviceInspectorPanel(ttk.Frame):
 
         self.entry_url = ttk.Entry(ctrl_frame)
         self.entry_url.pack(fill=tk.X, pady=2)
-        _bind_edit_shortcuts(self.entry_url)
+        bind_edit_shortcuts(self.entry_url)
         self.entry_url.insert(0, "https://")
         self.entry_url.bind("<Return>", lambda e: self._on_open_url())
 

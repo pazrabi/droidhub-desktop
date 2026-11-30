@@ -7,7 +7,7 @@ import pytest
 
 from desktop.network_view import _BindingDialog
 from desktop.vault_store import PROXY, VaultEntry, VaultError, VaultStore, _MacProtector
-from desktop.vault_view import VaultView, choose_http_proxy
+from desktop.vault_view import VaultView, _EntryDialog, choose_http_proxy
 
 
 @pytest.fixture
@@ -127,3 +127,48 @@ def test_vault_view_hides_secret_until_revealed_and_passes_only_the_endpoint(sto
     dialog._save()
     assert saved[0].mode == "http_proxy"
     assert saved[0].endpoint == "proxy.example.test:3128"
+
+
+def test_vault_aqua_clipboard_respects_selection_and_mask(store, tk_root):
+    root = tk_root
+    if root.tk.call("tk", "windowingsystem") != "aqua":
+        pytest.skip("macOS shortcut")
+    # Keep the system clipboard untouched while testing actual Tk key events.
+    root.tk.call("rename", "clipboard", "::VaultTestClipboard")
+    root.tk.call("proc", "clipboard", "action args", "if {$action eq {append}} {set ::vault_test_copied [lindex $args end]}")
+    root.tk.call("rename", "::tk::GetSelection", "::tk::VaultTestGetSelection")
+    root.tk.call("proc", "::tk::GetSelection", "args", "return {Тестовое значение}")
+    root.deiconify()
+    record = store.save("google", title="Fixture", login="who@example.test", password="old")
+    view = VaultView(root, store=store)
+    view.pack()
+    dialog = _EntryDialog(view, store, "google", previous=record, on_saved=lambda _: None)
+    root.update()
+
+    password = dialog._inputs["password"]
+    password.focus_force()
+    password.selection_range(0, tk.END)
+    password.event_generate("<Command-v>")
+    assert password.get() == "Тестовое значение"
+    password.selection_range(0, tk.END)
+    password.event_generate("<Command-c>")
+    assert not int(root.tk.call("info", "exists", "vault_test_copied"))
+    dialog._shown.set(True)
+    dialog._reveal()
+    password.event_generate("<Command-c>")
+    assert root.getvar("vault_test_copied") == "Тестовое значение"
+
+    dialog._notes.focus_force()
+    dialog._notes.event_generate("<Command-v>")
+    assert dialog._notes.get("1.0", "end-1c") == "Тестовое значение"
+    dialog.destroy()
+
+    view.folders.selection_set("google")
+    view.activate()
+    root.update()
+    view.refresh(record.id)
+    root.update()
+    view.details.focus_force()
+    view.details.tag_add("sel", "2.0", "2.end")
+    view.details.event_generate("<Command-c>")
+    assert root.getvar("vault_test_copied") == record.login

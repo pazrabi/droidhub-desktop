@@ -18,8 +18,8 @@ from desktop.device_inspector import (
     DeviceScreenSlot,
     InteractiveStreamWorker,
     MAX_INSPECTOR_DEVICES,
-    _bind_edit_shortcuts,
 )
+from desktop.edit_shortcuts import bind_edit_shortcuts
 
 
 def test_inspector_init_and_state():
@@ -271,14 +271,18 @@ def test_aqua_command_v_pastes_into_entry(inspector):
         panel.tk.call("rename", "::tk::DroidHubTestGetSelection", "::tk::GetSelection")
 
 
-def test_aqua_command_v_uses_physical_key_with_russian_layout():
+@pytest.mark.parametrize(("keysym", "keycode", "action"), [
+    ("Cyrillic_em", (9 << 24) | ord("м"), "Paste"),
+    ("Cyrillic_es", (8 << 24) | ord("с"), "Copy"),
+])
+def test_aqua_command_uses_physical_key_with_russian_layout(keysym, keycode, action):
     widget = MagicMock()
     widget.tk.call.return_value = "aqua"
-    _bind_edit_shortcuts(widget)
+    bind_edit_shortcuts(widget)
     handlers = dict(call.args for call in widget.bind.call_args_list)
-    event = SimpleNamespace(keysym="Cyrillic_em", keycode=(9 << 24) | ord("м"))
+    event = SimpleNamespace(keysym=keysym, keycode=keycode)
     assert handlers["<Command-KeyPress>"](event) == "break"
-    widget.event_generate.assert_called_once_with("<<Paste>>")
+    widget.event_generate.assert_called_once_with(f"<<{action}>>")
 
 
 def test_precise_trackpad_scroll_combines_axes_and_respects_letterboxing(inspector):
