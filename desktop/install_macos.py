@@ -17,6 +17,8 @@ import subprocess
 import sys
 import tempfile
 
+from desktop.build_metadata import MANIFEST_NAME
+
 _BUNDLE_ID = "site.molokohub.droidhub"
 _LSREGISTER = (
     "/System/Library/Frameworks/CoreServices.framework/Frameworks/"
@@ -34,15 +36,25 @@ def _exchange(first: Path, second: Path) -> None:
         raise OSError(error, os.strerror(error))
 
 
-def _verify(bundle: Path, identity: str) -> dict:
+def _verify_signature(bundle: Path, identity: str) -> None:
     requirement = f'=identifier "{_BUNDLE_ID}" and certificate leaf = H"{identity}"'
     subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", "-R", requirement, bundle], check=True)
+
+
+def _read_manifest(payload: str) -> dict:
+    info = json.loads(payload)
+    if not isinstance(info, dict) or info.get("tracked_source_modified") is not False:
+        raise ValueError("Установка требует сборку из чистого коммита.")
+    if not all(isinstance(info.get(field), str) and info[field] for field in ("version", "commit")):
+        raise ValueError("В паспорте сборки отсутствует версия или коммит.")
+    return info
+
+
+def _verify(bundle: Path, identity: str) -> dict:
+    _verify_signature(bundle, identity)
     exe = bundle / "Contents/MacOS/DroidHub"
     result = subprocess.run([exe, "--build-info"], check=True, capture_output=True, text=True, timeout=20)
-    info = json.loads(result.stdout)
-    if info.get("tracked_source_modified") is not False:
-        raise ValueError("Установка требует сборку из чистого коммита.")
-    return info
+    return _read_manifest(result.stdout)
 
 
 def _hub_available(bundle: Path) -> bool:
@@ -149,7 +161,10 @@ def _find_backup(storage: Path, version: str, identity: str) -> tuple[Path, dict
         except (OSError, ValueError, plistlib.InvalidFileException):
             continue
         if isinstance(properties, dict) and properties.get("CFBundleShortVersionString") == version:
-            info = _verify(backup, identity)
+            _verify_signature(backup, identity)
+            # PyInstaller runs the executable after activation at the .app path.
+            manifest = backup / "Contents/Resources" / MANIFEST_NAME
+            info = _read_manifest(manifest.read_text(encoding="utf-8"))
             if info.get("version") != version:
                 raise ValueError("Версия резервной сборки не совпадает с её паспортом.")
             matches.append((backup, info))
