@@ -36,9 +36,22 @@ PLATFORM_PACKAGES: dict[str, str] = {
     "tiktok": "com.zhiliaoapp.musically",
 }
 
-PLATFORM_DEFAULT_URLS: dict[str, str] = {
+# Страницы авторизации
+PLATFORM_AUTH_URLS: dict[str, str] = {
+    "browser": "https://accounts.google.com/AddSession",
+    "youtube": "https://m.youtube.com/signin",
+    "telegram": "https://web.telegram.org",
+    "vk": "https://m.vk.com/login",
+    "tiktok": "https://www.tiktok.com/login",
+}
+
+# Домашние страницы / ленты для прогрева
+PLATFORM_FEED_URLS: dict[str, str] = {
     "browser": "https://www.google.com",
     "youtube": "https://www.youtube.com",
+    "telegram": "https://web.telegram.org",
+    "vk": "https://m.vk.com/feed",
+    "tiktok": "https://www.tiktok.com",
 }
 
 SEARCH_TOPICS: list[str] = [
@@ -75,7 +88,6 @@ def _parse_account_line(line: str) -> tuple[str | None, str, str, str]:
     parts = [p for p in parts if p]
 
     if len(parts) >= 3:
-        # Возможно device_id:login:password
         return parts[0], parts[1], parts[2], ":".join(parts[3:])
     elif len(parts) == 2:
         return None, parts[0], parts[1], ""
@@ -97,17 +109,14 @@ def resolve_account(
 
     if clean_mode == "single":
         with _ACTIVE_SINGLE_LOCK:
-            # Защита: если одиночный аккаунт уже взят другим телефоном в этой сессии
             if login:
                 if _ACTIVE_SINGLE_TARGETS and device_id not in _ACTIVE_SINGLE_TARGETS:
                     raise ProbeError(SINGLE_MODE_MULTIPLE_TARGETS)
                 _ACTIVE_SINGLE_TARGETS.add(device_id)
         return AccountCredentials(login=login.strip(), password=password.strip())
 
-    # Режим пула
     pool_path = Path(accounts_pool).expanduser()
     if not pool_path.is_file():
-        # Проверяем в текущей рабочей папке
         alt_path = Path.cwd() / accounts_pool
         if alt_path.is_file():
             pool_path = alt_path
@@ -124,7 +133,6 @@ def resolve_account(
             except (json.JSONDecodeError, OSError):
                 assigned_map = {}
 
-        # 1. Проверяем, закреплен ли уже аккаунт за этим устройством
         if device_id in assigned_map:
             cached = assigned_map[device_id]
             return AccountCredentials(
@@ -133,7 +141,6 @@ def resolve_account(
                 extra=cached.get("extra", ""),
             )
 
-        # 2. Читаем файл пула
         lines = pool_path.read_text(encoding="utf-8", errors="replace").splitlines()
         pool_accounts: list[tuple[str | None, AccountCredentials]] = []
         for line in lines:
@@ -144,7 +151,6 @@ def resolve_account(
         if not pool_accounts:
             raise ProbeError(POOL_EMPTY)
 
-        # 3. Ищем явное сопоставление по device_id / серийнику
         for target_match, creds in pool_accounts:
             if target_match and (target_match == device_id or target_match in device_id):
                 assigned_map[device_id] = {"login": creds.login, "password": creds.password, "extra": creds.extra}
@@ -154,7 +160,6 @@ def resolve_account(
                     pass
                 return creds
 
-        # 4. Берем первый свободный аккаунт без явной привязки
         already_taken_logins = {entry.get("login") for entry in assigned_map.values()}
         for target_match, creds in pool_accounts:
             if not target_match and creds.login not in already_taken_logins:
@@ -165,7 +170,6 @@ def resolve_account(
                     pass
                 return creds
 
-        # Если не осталось свободных аккаунтов в пуле
         raise ProbeError(ACCOUNT_NOT_ASSIGNED)
 
 
@@ -179,15 +183,158 @@ def _safe_sleep(seconds: float, cancelled: Callable[[], bool]) -> bool:
     return True
 
 
-def _extract_edit_text_coords(xml_text: str) -> list[tuple[int, int]]:
-    """Извлекает координаты центров EditText полей из XML-дампа uiautomator."""
-    coords: list[tuple[int, int]] = []
-    # Ищем элементы с class="android.widget.EditText"
-    pattern = re.compile(r'<node[^>]*class="[^"]*EditText[^"]*"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', re.DOTALL)
+def _get_screen_dimensions(probe: USBReadinessProbe, device_id: str, transport: str) -> tuple[int, int]:
+    try:
+        out = probe.shell(device_id, ["wm", "size"], timeout=4.0, expected_transport_id=transport)
+        if isinstance(out, str):
+            match = re.search(r"(\d+)x(\d+)", out)
+            if match:
+                return int(match.group(1)), int(match.group(2))
+    except Exception:
+        pass
+    return 720, 1600
+
+
+def _find_action_button(xml_text: str, keywords: tuple[str, ...]) -> tuple[int, int] | None:
+    """Ищет координаты кнопки или кликабельного элемента по ключевым словам."""
+    if not isinstance(xml_text, str) or not xml_text:
+        return None
+    pattern = re.compile(
+        r'<node[^>]*(?:text="([^"]*)"|content-desc="([^"]*)")[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"',
+        re.DOTALL,
+    )
+    lower_kws = tuple(k.lower() for k in keywords)
     for match in pattern.finditer(xml_text):
-        x1, y1, x2, y2 = map(int, match.groups())
+        text = (match.group(1) or "").strip().lower()
+        desc = (match.group(2) or "").strip().lower()
+        x1, y1, x2, y2 = map(int, match.groups()[2:])
+        for kw in lower_kws:
+            if kw == text or kw == desc or kw in text.split() or kw in desc.split():
+                return ((x1 + x2) // 2, (y1 + y2) // 2)
+    return None
+
+
+def _extract_content_edit_texts(xml_text: str) -> list[tuple[int, int]]:
+    """Извлекает координаты полей ввода, исключая системную панель и адресную строку браузера."""
+    coords: list[tuple[int, int]] = []
+    if not isinstance(xml_text, str) or not xml_text:
+        return coords
+    pattern = re.compile(
+        r'<node[^>]*class="[^"]*EditText[^"]*"[^>]*(?:resource-id="([^"]*)")?[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"',
+        re.DOTALL,
+    )
+    for match in pattern.finditer(xml_text):
+        res_id = (match.group(1) or "").lower()
+        x1, y1, x2, y2 = map(int, match.groups()[1:])
+        # Исключаем верхнюю панель браузера / адресную строку
+        if y2 <= 220:
+            continue
+        # Исключаем элементы браузерного UI
+        if any(ignored in res_id for ignored in ("url_bar", "location_bar", "search_box", "toolbar")):
+            continue
+        # Исключаем панель навигации внизу
+        if y1 >= 1400:
+            continue
         coords.append(((x1 + x2) // 2, (y1 + y2) // 2))
     return coords
+
+
+def _perform_auth(
+    probe: USBReadinessProbe,
+    device_id: str,
+    transport: str,
+    target_platform: str,
+    account: AccountCredentials,
+    cancelled: Callable[[], bool],
+) -> bool:
+    """Выполняет вход в аккаунт с поддержкой двухэтапного ввода (логин -> далее -> пароль)."""
+    if not account.login:
+        # Аккаунт уже авторизован, пропускаем ввод
+        return True
+
+    screen_w, screen_h = _get_screen_dimensions(probe, device_id, transport)
+
+    try:
+        probe.shell(device_id, ["uiautomator", "dump", "/data/local/tmp/window_dump.xml"], timeout=6.0, expected_transport_id=transport)
+        raw_xml = probe.shell(device_id, ["cat", "/data/local/tmp/window_dump.xml"], timeout=4.0, expected_transport_id=transport)
+        xml_text = raw_xml if isinstance(raw_xml, str) else ""
+    except Exception:
+        xml_text = ""
+
+    # Если уже авторизован на странице аккаунта Google или в приложении
+    if "myaccount.google.com" in xml_text or "Вы вошли" in xml_text:
+        return True
+
+    content_fields = _extract_content_edit_texts(xml_text)
+    is_google_flow = (
+        "com.google.android.gms" in xml_text
+        or "accounts.google.com" in xml_text
+        or "android.webkit.WebView" in xml_text
+    )
+
+    # --- ЭТАП 1: Ввод логина ---
+    if content_fields:
+        lx, ly = content_fields[0]
+        probe.input_tap(device_id, lx, ly, timeout=4.0, expected_transport_id=transport)
+    elif is_google_flow:
+        probe.input_tap(device_id, screen_w // 2, int(screen_h * 0.32), timeout=4.0, expected_transport_id=transport)
+    else:
+        probe.input_key(device_id, 61, timeout=4.0, expected_transport_id=transport)
+
+    if not _safe_sleep(0.5, cancelled):
+        return False
+    probe.input_text(device_id, account.login, timeout=4.0, expected_transport_id=transport)
+    if not _safe_sleep(0.5, cancelled):
+        return False
+
+    next_btn = _find_action_button(xml_text, ("Далее", "Next", "Продолжить", "Continue", "Вход", "Войти"))
+    if next_btn:
+        probe.input_tap(device_id, next_btn[0], next_btn[1], timeout=4.0, expected_transport_id=transport)
+    elif is_google_flow:
+        probe.input_tap(device_id, int(screen_w * 0.82), int(screen_h * 0.98), timeout=4.0, expected_transport_id=transport)
+    else:
+        probe.input_key(device_id, 66, timeout=4.0, expected_transport_id=transport)
+
+    if not account.password:
+        return True
+
+    # Ожидание загрузки экрана пароля
+    if not _safe_sleep(3.0, cancelled):
+        return False
+
+    # --- ЭТАП 2: Ввод пароля ---
+    try:
+        probe.shell(device_id, ["uiautomator", "dump", "/data/local/tmp/window_dump.xml"], timeout=6.0, expected_transport_id=transport)
+        raw_pass = probe.shell(device_id, ["cat", "/data/local/tmp/window_dump.xml"], timeout=4.0, expected_transport_id=transport)
+        xml_pass = raw_pass if isinstance(raw_pass, str) else ""
+    except Exception:
+        xml_pass = ""
+
+    pass_fields = _extract_content_edit_texts(xml_pass)
+    if pass_fields:
+        px, py = pass_fields[0]
+        probe.input_tap(device_id, px, py, timeout=4.0, expected_transport_id=transport)
+    elif is_google_flow or "com.google.android.gms" in xml_pass:
+        probe.input_tap(device_id, screen_w // 2, int(screen_h * 0.35), timeout=4.0, expected_transport_id=transport)
+    else:
+        probe.input_key(device_id, 61, timeout=4.0, expected_transport_id=transport)
+
+    if not _safe_sleep(0.5, cancelled):
+        return False
+    probe.input_text(device_id, account.password, timeout=4.0, expected_transport_id=transport)
+    if not _safe_sleep(0.5, cancelled):
+        return False
+
+    pass_next_btn = _find_action_button(xml_pass, ("Далее", "Next", "Войти", "Sign in", "Log in", "Продолжить"))
+    if pass_next_btn:
+        probe.input_tap(device_id, pass_next_btn[0], pass_next_btn[1], timeout=4.0, expected_transport_id=transport)
+    elif is_google_flow or "com.google.android.gms" in xml_pass:
+        probe.input_tap(device_id, int(screen_w * 0.82), int(screen_h * 0.98), timeout=4.0, expected_transport_id=transport)
+    else:
+        probe.input_key(device_id, 66, timeout=4.0, expected_transport_id=transport)
+
+    _safe_sleep(3.5, cancelled)
+    return True
 
 
 def run_account_warmup(
@@ -208,6 +355,9 @@ def run_account_warmup(
     result = {"device_id": device_id, "route": "usb", "steps": steps, "safe_retry": True}
 
     def evaluate(step: str, action: Callable[[], object]) -> object:
+        if cancelled():
+            result.update(step=step, status="cancelled")
+            return None
         try:
             value = action()
             code = None
@@ -216,14 +366,19 @@ def run_account_warmup(
         except Exception:
             value, code = None, PROBE_FAILED
 
-        entry = {"id": step, "status": "failed" if code else "succeeded"}
+        if cancelled():
+            result.update(step=step, status="cancelled")
+            return None
+
+        status = "failed" if (code or value is False) else "succeeded"
+        entry = {"id": step, "status": status}
         if code:
             entry["code"] = code
         steps.append(entry)
         if on_step is not None:
             on_step(entry)
-        result.update(step=step, status=entry["status"], code=code, safe_retry=code != USB_SESSION_CHANGED)
-        if code is None:
+        result.update(step=step, status=status, code=code, safe_retry=code != USB_SESSION_CHANGED)
+        if status == "succeeded":
             result["last_ok_step"] = step
         return value
 
@@ -244,7 +399,7 @@ def run_account_warmup(
     if cancelled():
         return {**result, "status": "cancelled", "step": STEP_ACCOUNT_LOOKUP}
 
-    # 2. Шаг подбора аккаунта (из пула или формы)
+    # 2. Шаг подбора аккаунта
     account: AccountCredentials | None = evaluate(
         STEP_ACCOUNT_LOOKUP,
         lambda: resolve_account(
@@ -263,16 +418,17 @@ def run_account_warmup(
     if cancelled():
         return {**result, "status": "cancelled", "step": STEP_APP_LAUNCH}
 
-    # 3. Шаг запуска приложения или браузера
+    # 3. Шаг запуска приложения или страницы входа
     target_platform = (platform or "browser").strip().lower()
     pkg_name = PLATFORM_PACKAGES.get(target_platform, target_platform)
 
     def launch() -> bool:
         if target_platform == "browser":
-            url = PLATFORM_DEFAULT_URLS.get(target_platform, "https://www.google.com")
-            probe.open_url(device_id, url, package=None, timeout=6.0, expected_transport_id=transport)
+            auth_url = PLATFORM_AUTH_URLS.get(target_platform, "https://accounts.google.com/AddSession")
+            has_chrome = probe.package_installed(device_id, package="com.android.chrome", timeout=5.0, expected_transport_id=transport)
+            pkg = "com.android.chrome" if has_chrome else None
+            probe.open_url(device_id, auth_url, package=pkg, timeout=6.0, expected_transport_id=transport)
         else:
-            # Проверяем, установлено ли приложение
             installed = probe.package_installed(device_id, package=pkg_name, timeout=5.0, expected_transport_id=transport)
             if not installed:
                 raise ProbeError(APP_NOT_FOUND)
@@ -286,71 +442,15 @@ def run_account_warmup(
     if cancelled():
         return {**result, "status": "cancelled", "step": STEP_AUTH}
 
-    # Пауза на отрисовку приложения
+    # Пауза на отрисовку экрана
     if not _safe_sleep(3.0, cancelled):
         return {**result, "status": "cancelled", "step": STEP_AUTH}
 
-    # 4. Шаг авторизации (если предоставлен логин)
-    def perform_auth() -> bool:
-        if not account.login:
-            # Аккаунт уже авторизован, пропускаем ввод
-            return True
-
-        # Пробуем получить дамп экрана для точного поиска полей ввода
-        try:
-            dump_output = probe.shell(
-                device_id,
-                ["uiautomator", "dump", "/data/local/tmp/window_dump.xml"],
-                timeout=8.0,
-                expected_transport_id=transport,
-            )
-            xml_text = probe.shell(
-                device_id,
-                ["cat", "/data/local/tmp/window_dump.xml"],
-                timeout=5.0,
-                expected_transport_id=transport,
-            )
-            coords = _extract_edit_text_coords(xml_text)
-        except Exception:
-            coords = []
-
-        if len(coords) >= 2:
-            # Тапаем в первое поле и вводим логин
-            x1, y1 = coords[0]
-            probe.input_tap(device_id, x1, y1, timeout=4.0, expected_transport_id=transport)
-            _safe_sleep(0.5, cancelled)
-            probe.input_text(device_id, account.login, timeout=4.0, expected_transport_id=transport)
-
-            # Тапаем во второе поле и вводим пароль
-            x2, y2 = coords[1]
-            probe.input_tap(device_id, x2, y2, timeout=4.0, expected_transport_id=transport)
-            _safe_sleep(0.5, cancelled)
-            probe.input_text(device_id, account.password, timeout=4.0, expected_transport_id=transport)
-
-            # Нажимаем Enter для отправки формы
-            _safe_sleep(0.5, cancelled)
-            probe.input_key(device_id, 66, timeout=4.0, expected_transport_id=transport)
-        elif len(coords) == 1:
-            # Одно поле ввода (например, сначала только логин/телефон)
-            x, y = coords[0]
-            probe.input_tap(device_id, x, y, timeout=4.0, expected_transport_id=transport)
-            _safe_sleep(0.5, cancelled)
-            probe.input_text(device_id, account.login, timeout=4.0, expected_transport_id=transport)
-            _safe_sleep(0.5, cancelled)
-            probe.input_key(device_id, 66, timeout=4.0, expected_transport_id=transport)
-        else:
-            # Фоллбэк через клавишу TAB и ввод текста
-            probe.input_key(device_id, 61, timeout=4.0, expected_transport_id=transport)  # TAB
-            _safe_sleep(0.3, cancelled)
-            probe.input_text(device_id, account.login, timeout=4.0, expected_transport_id=transport)
-            if account.password:
-                probe.input_key(device_id, 61, timeout=4.0, expected_transport_id=transport)  # TAB
-                _safe_sleep(0.3, cancelled)
-                probe.input_text(device_id, account.password, timeout=4.0, expected_transport_id=transport)
-                probe.input_key(device_id, 66, timeout=4.0, expected_transport_id=transport)  # ENTER
-        return True
-
-    auth_ok = evaluate(STEP_AUTH, perform_auth)
+    # 4. Шаг авторизации
+    auth_ok = evaluate(
+        STEP_AUTH,
+        lambda: _perform_auth(probe, device_id, transport, target_platform, account, cancelled),
+    )
     if not auth_ok:
         return result
 
@@ -361,20 +461,29 @@ def run_account_warmup(
     def perform_warmup() -> bool:
         cycles = max(1, min(100, int(duration_cycles)))
 
+        # Если браузер — переходим на стартовую страницу/поисковик для прогрева
+        if target_platform == "browser":
+            feed_url = PLATFORM_FEED_URLS.get(target_platform, "https://www.google.com")
+            probe.open_url(device_id, feed_url, package=None, timeout=6.0, expected_transport_id=transport)
+            if not _safe_sleep(2.5, cancelled):
+                return False
+
+        screen_w, screen_h = _get_screen_dimensions(probe, device_id, transport)
+
         for i in range(1, cycles + 1):
             if cancelled():
-                raise ProbeError("CANCELLED")
+                return False
 
-            # 1. Естественный свайп ленты (80% скролл вниз ленты, 20% наверх)
+            # 1. Естественный свайп ленты (80% скролл вниз, 20% наверх)
             scroll_down = random.random() < 0.8
-            start_x = random.randint(400, 680)
+            start_x = random.randint(int(screen_w * 0.4), int(screen_w * 0.65))
             end_x = start_x + random.randint(-40, 40)
             if scroll_down:
-                start_y = random.randint(1200, 1450)
-                end_y = random.randint(350, 550)
+                start_y = random.randint(int(screen_h * 0.75), int(screen_h * 0.88))
+                end_y = random.randint(int(screen_h * 0.25), int(screen_h * 0.38))
             else:
-                start_y = random.randint(400, 600)
-                end_y = random.randint(1200, 1400)
+                start_y = random.randint(int(screen_h * 0.28), int(screen_h * 0.42))
+                end_y = random.randint(int(screen_h * 0.75), int(screen_h * 0.88))
 
             duration = random.randint(250, 500)
             probe.input_swipe(
@@ -388,20 +497,18 @@ def run_account_warmup(
                 expected_transport_id=transport,
             )
 
-            # 2. Человеческая пауза (чтение/просмотр контента от 2 до 5 секунд)
+            # 2. Человеческая пауза (чтение контента от 2 до 5 секунд)
             pause = random.uniform(2.0, 4.5)
             if not _safe_sleep(pause, cancelled):
-                raise ProbeError("CANCELLED")
+                return False
 
             # 3. Периодический клик на элемент/видео/пост (каждые 3 цикла)
             if i % 3 == 0:
-                tap_x = random.randint(300, 750)
-                tap_y = random.randint(600, 1000)
+                tap_x = random.randint(int(screen_w * 0.3), int(screen_w * 0.7))
+                tap_y = random.randint(int(screen_h * 0.4), int(screen_h * 0.65))
                 probe.input_tap(device_id, tap_x, tap_y, timeout=4.0, expected_transport_id=transport)
-                # Просмотр контента
                 if not _safe_sleep(random.uniform(3.0, 6.0), cancelled):
-                    raise ProbeError("CANCELLED")
-                # Нажатие Back (клавиша 4) для возврата в ленту
+                    return False
                 probe.input_key(device_id, 4, timeout=4.0, expected_transport_id=transport)
                 _safe_sleep(1.0, cancelled)
 
@@ -411,19 +518,13 @@ def run_account_warmup(
                 search_url = f"https://www.google.com/search?q={query.replace(' ', '+')}"
                 probe.open_url(device_id, search_url, package=None, timeout=6.0, expected_transport_id=transport)
                 if not _safe_sleep(random.uniform(2.5, 5.0), cancelled):
-                    raise ProbeError("CANCELLED")
+                    return False
 
         return True
 
-    try:
-        warmup_ok = evaluate(STEP_WARMUP, perform_warmup)
-    except ProbeError as exc:
-        if exc.code == "CANCELLED":
-            return {**result, "status": "cancelled", "step": STEP_WARMUP}
-        warmup_ok = False
-
-    if warmup_ok:
-        result["status"] = "succeeded"
-    elif cancelled():
+    warmup_ok = evaluate(STEP_WARMUP, perform_warmup)
+    if cancelled():
         result["status"] = "cancelled"
+    elif warmup_ok:
+        result["status"] = "succeeded"
     return result

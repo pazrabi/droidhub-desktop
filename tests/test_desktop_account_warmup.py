@@ -19,7 +19,8 @@ from desktop.account_warmup import (
     STEP_AUTH,
     STEP_WARMUP,
     _ACTIVE_SINGLE_TARGETS,
-    _extract_edit_text_coords,
+    _extract_content_edit_texts,
+    _find_action_button,
     _parse_account_line,
     _safe_sleep,
     resolve_account,
@@ -109,18 +110,31 @@ class TestAccountParsingAndResolution(unittest.TestCase):
 
 
 class TestEditTextXmlParser(unittest.TestCase):
-    def test_extract_edit_text_coords(self) -> None:
+    def test_extract_content_edit_texts_filters_browser_url_bar(self) -> None:
         sample_xml = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
         <hierarchy rotation="0">
-            <node index="0" text="" class="android.widget.FrameLayout" bounds="[0,0][1080,2400]">
-                <node index="1" text="Логин" class="android.widget.EditText" bounds="[100,500][980,620]" />
-                <node index="2" text="Пароль" class="android.widget.EditText" bounds="[100,700][980,820]" />
+            <node index="0" text="" class="android.widget.FrameLayout" bounds="[0,0][720,1448]">
+                <!-- Адресная строка браузера (должна быть проигнорирована) -->
+                <node index="0" text="google.com" resource-id="com.android.chrome:id/url_bar" class="android.widget.EditText" bounds="[112,64][424,176]" />
+                <!-- Настоящие поля ввода формы авторизации -->
+                <node index="1" text="Логин" class="android.widget.EditText" bounds="[100,500][620,620]" />
+                <node index="2" text="Пароль" class="android.widget.EditText" bounds="[100,700][620,820]" />
             </node>
         </hierarchy>"""
-        coords = _extract_edit_text_coords(sample_xml)
+        coords = _extract_content_edit_texts(sample_xml)
         self.assertEqual(len(coords), 2)
-        self.assertEqual(coords[0], ((100 + 980) // 2, (500 + 620) // 2))
-        self.assertEqual(coords[1], ((100 + 980) // 2, (700 + 820) // 2))
+        self.assertEqual(coords[0], ((100 + 620) // 2, (500 + 620) // 2))
+        self.assertEqual(coords[1], ((100 + 620) // 2, (700 + 820) // 2))
+
+    def test_find_action_button(self) -> None:
+        sample_xml = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+        <hierarchy rotation="0">
+            <node index="0" text="" class="android.widget.FrameLayout" bounds="[0,0][720,1448]">
+                <node index="1" text="Далее" class="android.widget.Button" bounds="[504,1392][680,1448]" />
+            </node>
+        </hierarchy>"""
+        btn_coords = _find_action_button(sample_xml, ("Далее", "Next"))
+        self.assertEqual(btn_coords, ((504 + 680) // 2, (1392 + 1448) // 2))
 
 
 class TestRunAccountWarmup(unittest.TestCase):
