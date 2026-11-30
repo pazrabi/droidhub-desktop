@@ -113,6 +113,7 @@ SCENARIOS = MappingProxyType({
                 "password": ScenarioParameter("", label="Пароль (для single)"),
                 "platform": ScenarioParameter("browser", label="Платформа (browser / youtube / telegram / vk / tiktok)"),
                 "duration_cycles": ScenarioParameter(5, minimum=1, maximum=100, label="Циклов активности"),
+                "required_country": ScenarioParameter("", label="Страна прокси (NL, US, ANY_FOREIGN или пусто)"),
             }),
             catalog_description="Авторизация и поведенческий прогрев аккаунтов (браузер, соцсети) через пул или одиночный ввод.",
         ),

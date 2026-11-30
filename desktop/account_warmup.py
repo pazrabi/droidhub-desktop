@@ -10,11 +10,16 @@ import random
 import re
 from threading import Lock
 import time
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
+from desktop.adb_client import AdbClient
 from desktop.readiness_scenario import PROBE_FAILED, ProbeError, STEP_TRANSPORT, USB_SESSION_CHANGED
 from desktop.readiness_usb_probe import USBReadinessProbe
 
+if TYPE_CHECKING:
+    from desktop.network_service import NetworkService
+
+STEP_NETWORK_PREFLIGHT = "network_preflight"
 STEP_ACCOUNT_LOOKUP = "account_lookup"
 STEP_APP_LAUNCH = "app_launch"
 STEP_AUTH = "auth"
@@ -26,6 +31,7 @@ AUTH_FAILED = "AUTH_FAILED"
 APP_NOT_FOUND = "APP_NOT_FOUND"
 POOL_FILE_NOT_FOUND = "POOL_FILE_NOT_FOUND"
 POOL_EMPTY = "POOL_EMPTY"
+NETWORK_COUNTRY_MISMATCH = "NETWORK_COUNTRY_MISMATCH"
 
 # Платформы и соответствующие пакеты Android
 PLATFORM_PACKAGES: dict[str, str] = {
@@ -347,6 +353,8 @@ def run_account_warmup(
     password: str = "",
     platform: str = "browser",
     duration_cycles: int = 5,
+    required_country: str = "",
+    network_service: NetworkService | None = None,
     cancelled: Callable[[], bool],
     on_step: Callable[[dict], None] | None = None,
 ) -> dict:
@@ -395,6 +403,29 @@ def run_account_warmup(
     transport = evaluate(STEP_TRANSPORT, check_transport)
     if transport is None:
         return result
+
+    # 1.5. Pre-flight проверка страны и выходного IP через модуль «Сеть»
+    if required_country.strip():
+        def check_network() -> dict:
+            from desktop.network_service import NetworkService
+
+            svc = network_service or NetworkService()
+            adb_path = getattr(probe, "adb_path", None)
+            adb = AdbClient(adb_path) if isinstance(adb_path, str) and adb_path else None
+            verdict = svc.check_scenario_network_preflight(device_id, required_country, adb=adb)
+            if not verdict.ok:
+                result["network_error"] = verdict.reason
+                raise ProbeError(NETWORK_COUNTRY_MISMATCH)
+            return {
+                "exit_ip": verdict.exit_ip,
+                "country_code": verdict.country_code,
+                "expected_country": verdict.expected_country,
+            }
+
+        net_info = evaluate(STEP_NETWORK_PREFLIGHT, check_network)
+        if net_info is None:
+            return result
+        result["network"] = net_info
 
     if cancelled():
         return {**result, "status": "cancelled", "step": STEP_ACCOUNT_LOOKUP}

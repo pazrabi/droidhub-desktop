@@ -57,6 +57,8 @@ from desktop.usb_diagnostics import summarize_usb_devices
 from desktop.usb_presence_client import USBPresenceClient, USBPresenceClientError
 from desktop.usb_preview import _device_connection_key
 from desktop.network_profiles import NetworkProfiles
+from desktop.network_service import NetworkService
+from desktop.network_view import NetworkView
 from desktop.usb_setup_status import assess_usb_setup
 from desktop.usb_setup_view import UsbSetupView
 
@@ -379,6 +381,20 @@ class DesktopApp:
         self.tab_scripts.add(self.history_view, text="История запусков")
         self.tab_scripts.bind("<<NotebookTabChanged>>", self._on_script_tab_changed)
 
+        self.network_service = NetworkService()
+        self.network_view = NetworkView(
+            self.notebook,
+            service=self.network_service,
+            get_adb=lambda: AdbClient(self.controller.adb_info.path) if self.controller.adb_info.found and self.controller.adb_info.path else None,
+            get_devices=lambda: list(self._link_usb_devices),
+            get_device_label=lambda serial: (
+                self._local_device_names.get(serial)
+                or self._accepted_device_names.get(serial)
+                or serial
+            ),
+        )
+        self.notebook.add(self.network_view, text="Сеть")
+
         self.inspector_panel = DeviceInspectorPanel(
             self.notebook,
             adb_client=getattr(self.controller, "adb_client", None),
@@ -390,6 +406,7 @@ class DesktopApp:
         self._navigation_buttons = {}
         for page, label in (
             (self.park_view, "Парк"),
+            (self.network_view, "Сеть"),
             (self.tab_scripts, "Скрипты"),
             (self.inspector_panel, "Экран телефона"),
         ):
@@ -975,6 +992,8 @@ class DesktopApp:
             self._refresh_phone_card()
             self._update_park_inventory()
             self.park_view.tree.focus_set()
+        elif selected_tab == str(self.network_view):
+            self.network_view.refresh()
         elif selected_tab == str(self.tab_scripts):
             script_tab = self.tab_scripts.select()
             if script_tab == str(self.history_view):
@@ -1283,11 +1302,10 @@ class DesktopApp:
             self._open_park_screen(serial)
 
     def _open_network_from_card(self, serial: str) -> None:
-        devices = [d for d in self._link_usb_devices if d.serial == serial]
-        if self._phone_usb_state(serial) == "ready" and len(devices) == 1:
-            self._open_usb_proxy_dialog(devices)
-        else:
-            self._set_feedback("Для сетевой настройки подтвердите USB-подключение.", style="Warning.TLabel")
+        self.network_view.refresh()
+        self.network_view.select_phone(serial)
+        self.notebook.select(self.network_view)
+        self._on_preview_tab_changed(None)
 
     def _show_phone_diagnostics(self, serial: str) -> None:
         self._preview_support_report(parent=self.root, serial=serial)
