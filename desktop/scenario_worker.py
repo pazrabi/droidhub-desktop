@@ -62,7 +62,7 @@ def start_run(
     if execution_plan is None:
         execution_plan = {"route": "usb", "excluded": []}
     plan = validate_execution_plan(serials, execution_plan)
-    definition.validate_execution_scope(scope, plan)
+    definition.validate_execution_scope(scope, plan, params)
     path = Path(path).expanduser().resolve()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="droidhub-scenario-") as temp:
@@ -125,7 +125,7 @@ def worker_main(directory: Path) -> int:
         request["params"] = definition.normalize(request["params"])
         request["transport_ids"] = validate_transport_ids(request["targets"], request.get("transport_ids"))
         request["execution_plan"] = validate_execution_plan(request["targets"], request.get("execution_plan"))
-        definition.validate_execution_scope(request["transport_ids"], request["execution_plan"])
+        definition.validate_execution_scope(request["transport_ids"], request["execution_plan"], request["params"])
         _execute(directory, path, adb_path, request)
     except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
         # Preserve an acknowledged start even if execution later fails.

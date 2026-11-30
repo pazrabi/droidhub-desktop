@@ -62,8 +62,11 @@ class Scenario:
         if self.max_targets is not None and len(targets) > self.max_targets:
             raise ValueError(f"Сценарий «{self.title}» принимает не более {self.max_targets} целей.")
 
-    def validate_execution_scope(self, transport_ids: dict | None, execution_plan: dict | None) -> None:
-        if "usb_input" in self.required_capabilities and (
+    def validate_execution_scope(
+        self, transport_ids: dict | None, execution_plan: dict | None, parameters: Mapping[str, ScenarioValue],
+    ) -> None:
+        uses_input = "usb_input" in self.required_capabilities or parameters.get("check_control") is True
+        if uses_input and (
             not transport_ids or not (execution_plan or {}).get("adb_server_instance")
         ):
             raise ValueError("Для ввода подтвердите USB-сессию и экземпляр ADB.")
@@ -103,9 +106,12 @@ SCENARIOS = MappingProxyType({
             MappingProxyType({}),
         ),
         Scenario(
-            FULL_DIAGNOSTICS, "1.0.0", "Диагностика телефона", run_phone_diagnostics,
-            MappingProxyType({"min_battery": ScenarioParameter(20, 0, 100, label="Порог заряда (%)")}),
-            catalog_description="USB, Android, экран, заряд и состояние батареи, память, хранилище и сеть.",
+            FULL_DIAGNOSTICS, "1.1.0", "Диагностика телефона", run_phone_diagnostics,
+            MappingProxyType({
+                "min_battery": ScenarioParameter(20, 0, 100, label="Порог заряда (%)"),
+                "check_control": ScenarioParameter(False, label="Проверить управление (откроет настройки Android)"),
+            }),
+            catalog_description="USB, Android, экран, батарея, память, хранилище, сеть и проба управления.",
         ),
         Scenario(
             "package_check", "1.0.0", "Проверка приложения", run_package_check,
@@ -120,7 +126,6 @@ SCENARIOS = MappingProxyType({
             "settings_check", "1.0.0", "Проверка экрана настроек", run_settings_check,
             MappingProxyType({}),
             required_capabilities=("authorized_usb", "usb_input"),
-            catalog_description="Открывает системные настройки Android и проверяет, что их окно появилось.",
         ),
         Scenario(
             "account_warmup", "1.1.0", "Прогрев аккаунтов", run_vault_account_warmup,

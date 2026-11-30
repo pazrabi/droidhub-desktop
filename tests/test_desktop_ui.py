@@ -903,6 +903,12 @@ def test_full_diagnostics_from_group_keeps_threshold_and_retries_frame(tk_root, 
     view._custom_params["min_battery"].set("35")
     assert not view.is_scope_confirmed()
     view.confirm_scope()
+    control_option = view._custom_params["check_control"]
+    assert not control_option.get()
+    control_option.set(True)
+    assert not view.is_scope_confirmed()
+    control_option.set(False)
+    view.confirm_scope()
     assert view.start_run()
 
     def await_run():
@@ -920,7 +926,7 @@ def test_full_diagnostics_from_group_keeps_threshold_and_retries_frame(tk_root, 
     first = await_run()
     assert first["scenario"] == FULL_DIAGNOSTICS
     assert first["status"] == "partial"
-    assert first["params"] == {"min_battery": 35}
+    assert first["params"] == {"min_battery": 35, "check_control": False}
     steps = {step["id"]: step for step in first["targets"][0]["result"]["steps"]}
     assert steps["frame"]["width"] == 32
     assert steps["check_threshold"]["status"] == "succeeded"

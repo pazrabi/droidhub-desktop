@@ -58,7 +58,7 @@ class ReadinessRunner:
             raise ValueError(f"Исполнитель сценария «{definition.title}» не настроен.")
         definition.validate_targets(target_ids)
         params = definition.normalize(parameters)
-        definition.validate_execution_scope(transport_ids, execution_plan)
+        definition.validate_execution_scope(transport_ids, execution_plan, params)
         check = partial(handler, **params)
         request = {
             "scenario": scenario, "request_id": request_id, "targets": target_ids,

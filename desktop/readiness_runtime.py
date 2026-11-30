@@ -17,6 +17,7 @@ from desktop.readiness_scenario import PHONE_DIAGNOSTICS, READINESS, USB_DIAGNOS
 from desktop.readiness_usb_probe import USBReadinessProbe
 from desktop.run_store import RunStore
 from desktop.scenario_registry import SCENARIOS, Scenario
+from desktop.settings_check import run_settings_check
 
 
 @contextmanager
@@ -46,22 +47,28 @@ def create_usb_runner(
     path: str | Path, store: RunStore, probe_factory: Callable[[], USBReadinessProbe],
     *, writer_held: bool = False,
 ) -> ReadinessRunner:
-    def check(scenario: Scenario, serial: str, **params) -> dict:
-        if "usb_input" not in scenario.required_capabilities:
-            return scenario.handler(probe_factory(), serial, **params)
+    def check_with_input(handler, probe, serial: str, **params) -> dict:
+        is_settings = handler is run_settings_check
         try:
-            is_settings = scenario.id == "settings_check"
             with claim_device_input(serial, reconcile_action="open_settings" if is_settings else None) as journal:
                 legacy_pending = store.has_unsettled_settings_input(serial)
                 if legacy_pending and not is_settings:
                     return {"status": "failed", "code": "INPUT_OUTCOME_UNKNOWN", "safe_retry": False}
                 if is_settings:
                     params.update(journal=journal, must_reconcile=legacy_pending)
-                return scenario.handler(probe_factory(), serial, **params)
+                return handler(probe, serial, **params)
         except InputJournalError:
             return {"status": "failed", "code": "INPUT_OUTCOME_UNKNOWN", "safe_retry": False}
         except DeviceInputBusyError:
             return {"status": "failed", "code": "USB_INPUT_BUSY", "safe_retry": True}
+
+    def check(scenario: Scenario, serial: str, **params) -> dict:
+        probe = probe_factory()
+        if "usb_input" in scenario.required_capabilities:
+            return check_with_input(scenario.handler, probe, serial, **params)
+        if params.pop("check_control", False):
+            params["control_check"] = partial(check_with_input, run_settings_check, probe, serial)
+        return scenario.handler(probe, serial, **params)
 
     acquire_writer = nullcontext if writer_held else partial(claim_journal_writer, path, store=store)
     return ReadinessRunner(

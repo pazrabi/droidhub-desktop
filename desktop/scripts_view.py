@@ -41,9 +41,10 @@ STEP_LABELS: dict[str, str] = {
     "app_launch": "Запуск приложения",
     "auth": "Авторизация",
     "warmup": "Прогрев аккаунта",
+    "control": "Проверка управления",
     "settings_screen": "Состояние экрана",
     "settings_intent": "Запись намерения",
-    "settings_open": "Окно настроек Android",
+    "settings_open": "Управление через USB · окно настроек Android",
     "settings_reconciled": "Сверка окна настроек",
 }
 

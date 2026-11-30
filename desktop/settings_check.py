@@ -11,6 +11,7 @@ def run_settings_check(
     probe: USBReadinessProbe, device_id: str, *,
     cancelled: Callable[[], bool], on_step: Callable[[dict], None] | None = None,
     must_reconcile: bool = False, journal: InputJournal | None = None,
+    expected_transport_id: str | None = None,
 ) -> dict:
     steps = []
 
@@ -26,16 +27,20 @@ def run_settings_check(
         return {"device_id": device_id, "status": status, "step": step_id, "steps": steps,
                 "code": code, "route": "usb", "safe_retry": safe_retry}
 
+    transport_step = STEP_TRANSPORT if expected_transport_id is None else "control"
     if cancelled():
-        return report(STEP_TRANSPORT, "cancelled")
+        return report(transport_step, "cancelled")
     try:
         transport = probe.check_transport(device_id, timeout=3.0).transport_id
         if not transport:
             raise ProbeError(PROBE_FAILED)
+        if expected_transport_id is not None and transport != expected_transport_id:
+            raise ProbeError(USB_SESSION_CHANGED)
     except ProbeError as exc:
-        step(STEP_TRANSPORT, "failed", exc.code)
-        return report(STEP_TRANSPORT, "failed", exc.code, safe_retry=exc.code != USB_SESSION_CHANGED)
-    step(STEP_TRANSPORT, "succeeded")
+        step(transport_step, "failed", exc.code)
+        return report(transport_step, "failed", exc.code, safe_retry=exc.code != USB_SESSION_CHANGED)
+    if expected_transport_id is None:
+        step(STEP_TRANSPORT, "succeeded")
 
     pending = journal.pending(device_id) if journal is not None else None
     if must_reconcile or pending is not None:
@@ -46,6 +51,7 @@ def run_settings_check(
         except ProbeError:
             visible = False
         if not visible:
+            step("settings_reconciled", "failed", "INPUT_OUTCOME_UNKNOWN")
             return report("settings_reconciled", "failed", "INPUT_OUTCOME_UNKNOWN", safe_retry=False)
         if pending is not None:
             journal.finish(device_id, pending, "reconciled")

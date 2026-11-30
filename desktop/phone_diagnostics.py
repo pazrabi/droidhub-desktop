@@ -107,6 +107,7 @@ def run_phone_diagnostics(
     min_battery: int | None = None,
     cancelled: Callable[[], bool] | None = None,
     on_step: Callable[[dict], None] | None = None,
+    control_check: Callable[..., dict] | None = None,
 ) -> dict:
     if probe is None:
         raise TypeError("probe must be provided")
@@ -126,10 +127,10 @@ def run_phone_diagnostics(
         if on_step is not None:
             on_step(step)
 
-    def result(status: str, step: str, code: str | None = None) -> dict:
+    def result(status: str, step: str, code: str | None = None, *, safe_retry: bool = True) -> dict:
         return {
             "device_id": device_id, "status": status, "step": step, "code": code,
-            "last_ok_step": last_ok_step, "safe_retry": code != USB_SESSION_CHANGED, "route": "usb",
+            "last_ok_step": last_ok_step, "safe_retry": safe_retry and code != USB_SESSION_CHANGED, "route": "usb",
             "steps": steps, "battery": battery,
         }
 
@@ -181,6 +182,8 @@ def run_phone_diagnostics(
             if first_failure is None or code == USB_SESSION_CHANGED:
                 first_failure = (step, code)
             if code in _TRANSPORT_ERRORS:
+                if control_check is not None:
+                    record_step({"id": "control", "status": STATUS_SKIPPED, "code": code})
                 break
         else:
             record_step({"id": step, "status": STATUS_SUCCEEDED, **fields})
@@ -202,6 +205,22 @@ def run_phone_diagnostics(
             else:
                 last_ok_step = STEP_CHECK_THRESHOLD
             record_step(threshold)
+
+    else:
+        if control_check is not None:
+            if cancelled and cancelled():
+                return result(STATUS_CANCELLED, "control")
+            control = control_check(
+                cancelled=cancelled or (lambda: False), on_step=record_step, expected_transport_id=transport_id,
+            )
+            state, step, code = control["status"], control.get("step", "control"), control.get("code")
+            if state == STATUS_SUCCEEDED:
+                last_ok_step = step
+            else:
+                if state == STATUS_FAILED and not control.get("steps"):
+                    record_step({"id": step, "status": STATUS_FAILED, "code": code})
+                if state == STATUS_CANCELLED or first_failure is None or not control["safe_retry"]:
+                    return result(state, step, code, safe_retry=control["safe_retry"])
 
     if first_failure is not None:
         return result(STATUS_FAILED, *first_failure)
