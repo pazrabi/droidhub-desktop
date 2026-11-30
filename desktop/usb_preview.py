@@ -7,16 +7,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 import io
 import subprocess
 import threading
 import time
-from typing import Any
+from collections.abc import Sequence
 
 from PIL import Image
 
-from desktop.link_service import DeviceInfo, is_valid_usb_device
+from desktop.adb_client import DeviceInfo
+from desktop.adb_client import positive_transport_id as _get_valid_positive_transport_id
+from desktop.link_service import is_valid_usb_device
 from desktop.process_flags import NO_CONSOLE
 
 # Максимальный допустимый размер сырого вывода команды (8 МиБ)
@@ -46,23 +47,6 @@ TARGET_INTERVAL: float = 0.5
 
 # Пауза перед повторной попыткой при сбое
 FAILURE_PAUSE: float = 1.0
-
-
-def _get_valid_positive_transport_id(device: DeviceInfo) -> str | None:
-    """Возвращает строковое представление transport_id, если он валиден и положителен (> 0).
-
-    Игнорирует булевы значения, отрицательные числа, 0 и нечисловые строки.
-    """
-    tid = getattr(device, "transport_id", None)
-    if tid is None or isinstance(tid, bool):
-        return None
-    try:
-        val = int(str(tid).strip())
-        if val > 0:
-            return str(val)
-    except (ValueError, TypeError):
-        return None
-    return None
 
 
 USBConnectionKey = tuple[str, str | None, str | None, str | None]

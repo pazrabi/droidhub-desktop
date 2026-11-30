@@ -194,7 +194,8 @@ def test_headless_explicit_selection_and_linking(temp_service):
 def test_headless_selection_and_deletion_with_confirmation(temp_service):
     """Выбор сохранённой пары и удаление с подтверждением."""
     master = make_mock_master()
-    panel = DeviceLinkPanel(master)
+    on_links_changed = MagicMock()
+    panel = DeviceLinkPanel(master, on_links_changed=on_links_changed)
 
     usb = create_sample_usb("USB_B", "Pixel_8")
     hub = create_sample_hub("HUB_B", "Hub Pixel")
@@ -203,6 +204,7 @@ def test_headless_selection_and_deletion_with_confirmation(temp_service):
     panel.select_usb("USB_B")
     panel.select_hub("HUB_B")
     panel.link_selected_devices()
+    on_links_changed.assert_called_once_with()
 
     # Выбираем созданную пару
     panel.select_pair("USB_B", "HUB_B")
@@ -211,7 +213,8 @@ def test_headless_selection_and_deletion_with_confirmation(temp_service):
 
     # 1. Отказ в подтверждении: связь не должна удаляться
     panel._confirm_callback = lambda s, h: False
-    ok_cancel = panel.unlink_selected_pair()
+    panel.unlink_selected_pair()
+    assert on_links_changed.call_count == 1
     assert len(panel.rendered_pairs) == 1
     assert panel.selected_pair == ("USB_B", "HUB_B")
     assert panel.is_unlink_enabled is True
@@ -220,6 +223,7 @@ def test_headless_selection_and_deletion_with_confirmation(temp_service):
     panel._confirm_callback = lambda s, h: True
     ok_delete = panel.unlink_selected_pair()
     assert ok_delete is True
+    assert on_links_changed.call_count == 2
     assert len(panel.rendered_pairs) == 0
     assert panel.selected_pair is None
     assert panel.is_unlink_enabled is False

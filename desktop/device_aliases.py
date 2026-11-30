@@ -256,7 +256,7 @@ class DeviceAliasStore:
         lock_path.parent.mkdir(parents=True, exist_ok=True)
 
         try:
-            lock_fh = open(lock_path, "a", encoding="utf-8")  # noqa: WPS515
+            lock_fh = open(lock_path, "a", encoding="utf-8")
         except OSError as exc:
             raise DeviceAliasError(
                 f"Cannot open lock file {lock_path}: {exc}"

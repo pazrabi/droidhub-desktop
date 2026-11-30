@@ -10,72 +10,15 @@ docs/desktop-strategy.md. Включает карточку «Проверка �
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import tkinter as tk
+from dataclasses import dataclass
 from tkinter import ttk
 from typing import Any, Callable, Mapping, Sequence
 
 from desktop import theme
-from desktop.package_check import APP_NOT_INSTALLED, STEP_INSTALLED_APP
-from desktop.readiness_scenario import FULL_DIAGNOSTICS, PHONE_DIAGNOSTICS, READINESS
-
+from desktop.readiness_scenario import FULL_DIAGNOSTICS, READINESS
 from desktop.scenario_registry import SCENARIOS, Scenario
-
-SCENARIO_LABELS = {scenario.id: scenario.title for scenario in SCENARIOS.values()}
-_STEP_PROGRESS = {"succeeded": "готово", "failed": "сбой", "skipped": "пропущено"}
-
-# Человекочитаемые названия шагов сценария готовности
-STEP_LABELS: dict[str, str] = {
-    "transport": "Транспорт USB",
-    STEP_INSTALLED_APP: "Наличие приложения",
-    "android_version": "Версия Android",
-    "battery": "Батарея",
-    "check_threshold": "Проверка порога заряда",
-    "frame": "Проверка кадра",
-    "boot": "Загрузка Android",
-    "storage": "Хранилище",
-    "memory": "Оперативная память",
-    "network": "Сетевое состояние",
-    "hardware": "Возможности по данным Android",
-    "account_lookup": "Подбор аккаунта",
-    "app_launch": "Запуск приложения",
-    "auth": "Авторизация",
-    "warmup": "Прогрев аккаунта",
-    "control": "Проверка управления",
-    "settings_screen": "Состояние экрана",
-    "settings_intent": "Запись намерения",
-    "settings_open": "Управление через USB · окно настроек Android",
-    "settings_reconciled": "Сверка окна настроек",
-}
-
-# Расшифровка стабильных кодов ошибок
-ERROR_DESCRIPTIONS: dict[str, str] = {
-    "USB_DISCONNECTED": "Кабель USB отключён",
-    "USB_SESSION_CHANGED": "USB-подключение изменилось. Подтвердите цель заново.",
-    APP_NOT_INSTALLED: "Приложение не установлено в основном профиле",
-    "ADB_UNAUTHORIZED": "Устройство не авторизовано в ADB",
-    "TIMEOUT": "Таймаут выполнения команды",
-    "PROBE_FAILED": "Ошибка зонда проверки",
-    "BATTERY_LOW": "Уровень заряда ниже установленного порога",
-    "INVALID_FRAME": "Телефон вернул повреждённый кадр",
-    "BOOT_INCOMPLETE": "Android ещё загружается",
-    "BATTERY_UNHEALTHY": "Android сообщает о проблеме с батареей",
-    "NO_DEFAULT_NETWORK": "На телефоне нет активной сети",
-    "RUN_INTERRUPTED": "Предыдущий процесс завершился до окончания проверки",
-    "ACCOUNT_NOT_ASSIGNED": "Запись аккаунта недоступна в Хранилище",
-    "USB_INPUT_BUSY": "Телефон уже управляется другим действием",
-    "INPUT_NOT_SENT": "Команда не отправлена",
-    "INPUT_OUTCOME_UNKNOWN": "Исход USB-команды неизвестен. Сверьте состояние телефона.",
-    "SCREEN_ASLEEP": "Разблокируйте телефон и оставьте экран включённым",
-    "SETTINGS_VISIBLE": "Окно настроек Android видно",
-    "SINGLE_MODE_MULTIPLE_TARGETS": "Одиночный режим недопустим для нескольких устройств",
-    "AUTH_FAILED": "Не удалось ввести учетные данные аккаунта",
-    "APP_NOT_FOUND": "Приложение для прогрева не найдено на устройстве",
-    "POOL_FILE_NOT_FOUND": "Файл пула аккаунтов не найден",
-    "POOL_EMPTY": "В пуле недостаточно свободных аккаунтов",
-}
-
-_TERMINAL_TARGET_STATUSES = frozenset({"succeeded", "failed", "cancelled"})
+from desktop.script_run_report import TERMINAL_TARGET_STATUSES, ScriptRunReport
 
 
 @dataclass
@@ -147,7 +90,6 @@ class ScriptsView(ttk.Frame):
         self.on_confirm_scope = on_confirm_scope
         self.on_cancel = on_cancel
         self.on_retry = on_retry
-        self.on_new_run = on_new_run
 
         # Внутреннее состояние
         self._targets: list[TargetRow] = []
@@ -161,10 +103,7 @@ class ScriptsView(ttk.Frame):
         self._scenario = FULL_DIAGNOSTICS if on_start_scenario is not None else READINESS
         self._scope_confirmed_var = tk.BooleanVar(master=self, value=False)
 
-        # Виджеты повтора для отдельных телефонов: device_id -> Button
-        self._retry_buttons: dict[str, ttk.Button] = {}
-
-        self._create_widgets()
+        self._create_widgets(on_new_run=on_new_run)
         self._update_scenario_options()
         self._update_readiness_card()
         self._update_run_card()
@@ -173,7 +112,7 @@ class ScriptsView(ttk.Frame):
     # Построение интерфейса
     # -------------------------------------------------------------------------
 
-    def _create_widgets(self) -> None:
+    def _create_widgets(self, *, on_new_run: Callable[[], None] | None) -> None:
         # Корневой контейнер с прокруткой для надежного отображения на любых экранах
         self._canvas = tk.Canvas(self, background=theme.BACKGROUND, highlightthickness=0)
         self._scrollbar = ttk.Scrollbar(self, orient=tk.VERTICAL, command=self._canvas.yview)
@@ -201,7 +140,8 @@ class ScriptsView(ttk.Frame):
         sep.pack(fill=tk.X, padx=16, pady=12)
 
         # 2. Вторая карточка «Ход и отчёт выполнения»
-        self._build_run_card()
+        self._run_report = ScriptRunReport(self._content, on_retry=self.retry_target, on_new_run=on_new_run)
+        self._run_report.pack(fill=tk.BOTH, expand=True, padx=16, pady=(6, 16))
 
     def _build_readiness_card(self) -> None:
         """Создает первую карточку: Проверка готовности."""
@@ -371,62 +311,6 @@ class ScriptsView(ttk.Frame):
         )
         self._btn_cancel.pack(side=tk.RIGHT)
 
-    def _build_run_card(self) -> None:
-        """Создает вторую карточку: Ход выполнения, отчёт и частичный итог."""
-        self._card_run = ttk.LabelFrame(
-            self._content,
-            text=" Выполнение и отчёт ",
-            padding="14 12 14 14",
-        )
-        self._card_run.pack(fill=tk.BOTH, expand=True, padx=16, pady=(6, 16))
-
-        # Верхняя статусная панель выполнения
-        self._run_header_bar = ttk.Frame(self._card_run)
-        self._run_header_bar.pack(fill=tk.X, pady=(0, 8))
-
-        self._lbl_run_status = ttk.Label(
-            self._run_header_bar,
-            text="Запуск не активен. Ожидание старта.",
-            font=theme.BOLD_FONT,
-            style="Status.TLabel",
-        )
-        self._lbl_run_status.pack(side=tk.LEFT)
-
-        self._lbl_run_id = ttk.Label(
-            self._run_header_bar,
-            text="",
-            font=theme.MONO_FONT,
-            style="Status.TLabel",
-        )
-        self._lbl_run_id.pack(side=tk.RIGHT)
-
-        self._btn_new_run = (
-            ttk.Button(self._card_run, text="Новый запуск", command=self.on_new_run)
-            if self.on_new_run is not None else None
-        )
-
-        self._lbl_run_exclusions = ttk.Label(
-            self._card_run, style="Warning.TLabel", justify=tk.LEFT, wraplength=760,
-        )
-
-        # Рамка частичного итога (выводится ТОЛЬКО после завершения всех целей)
-        self._partial_summary_frame = ttk.Frame(
-            self._card_run,
-            padding="10 8 10 8",
-        )
-        self._lbl_partial_summary = ttk.Label(
-            self._partial_summary_frame,
-            text="",
-            font=theme.BOLD_FONT,
-            style="Warning.TLabel",
-            wraplength=760,
-        )
-        self._lbl_partial_summary.pack(fill=tk.X)
-
-        # Контейнер для строк отчёта по устройствам
-        self._targets_report_container = ttk.Frame(self._card_run)
-        self._targets_report_container.pack(fill=tk.BOTH, expand=True, pady=(4, 0))
-
     # -------------------------------------------------------------------------
     # Синхронизация и обновление состояния UI
     # -------------------------------------------------------------------------
@@ -511,8 +395,6 @@ class ScriptsView(ttk.Frame):
     def _is_active_run(self) -> bool:
         """Проверяет, выполняется ли сценарий в текущий момент."""
         if not self._current_run:
-            if self._btn_new_run is not None:
-                self._btn_new_run.pack_forget()
             return False
         status = str(self._current_run.get("status", "")).lower()
         if status in ("queued", "running"):
@@ -520,7 +402,7 @@ class ScriptsView(ttk.Frame):
         targets = self._current_run.get("targets", [])
         if targets:
             all_terminal = all(
-                str(t.get("status", "")).lower() in _TERMINAL_TARGET_STATUSES
+                str(t.get("status", "")).lower() in TERMINAL_TARGET_STATUSES
                 for t in targets
             )
             return not all_terminal
@@ -577,292 +459,9 @@ class ScriptsView(ttk.Frame):
         self._update_start_button_state()
 
     def _update_run_card(self) -> None:
-        """Перерисовывает ход выполнения, отчёт по телефонам и частичный итог."""
-        # Очищаем динамические строки устройств
-        for child in self._targets_report_container.winfo_children():
-            child.destroy()
-        self._retry_buttons.clear()
-
-        if not self._current_run:
-            self._lbl_run_status.configure(
-                text="Запуск не активен. Выберите цели и запустите проверку.",
-                style="Status.TLabel",
-            )
-            self._lbl_run_id.configure(text="")
-            self._lbl_run_exclusions.pack_forget()
-            self._partial_summary_frame.pack_forget()
-            self._btn_cancel.configure(state="disabled")
-            self._update_start_button_state()
-            return
-
-        run_status = str(self._current_run.get("status", "queued")).lower()
-        run_id = str(self._current_run.get("run_id", ""))
-        targets = self._current_run.get("targets", [])
-
-        plan = self._current_run.get("execution_plan")
-        if run_id:
-            scenario_label = SCENARIO_LABELS.get(self._current_run.get("scenario"), "")
-            run_label = f"{scenario_label} · ID: {run_id[:12]}…" if scenario_label else f"ID: {run_id[:12]}…"
-            if plan is not None:
-                run_label += f" · {plan['route'].upper()}"
-            self._lbl_run_id.configure(text=run_label)
-        else:
-            self._lbl_run_id.configure(text="")
-
-        if plan and plan["excluded"]:
-            reasons = "\n".join(f"{row['device_id']} — {row['reason']}" for row in plan["excluded"])
-            self._lbl_run_exclusions.configure(text=f"Исключено до запуска\n{reasons}")
-            self._lbl_run_exclusions.pack(fill=tk.X, pady=(0, 6), before=self._targets_report_container)
-        else:
-            self._lbl_run_exclusions.pack_forget()
-
-        # Проверяем завершённость ВСЕХ целей
-        all_terminal = bool(
-            targets and all(
-                str(t.get("status", "")).lower() in _TERMINAL_TARGET_STATUSES
-                for t in targets
-            )
-        )
-        is_active = (run_status in ("queued", "running")) and not all_terminal
-
-        if self._btn_new_run is not None:
-            self._btn_new_run.pack(anchor=tk.W, pady=(0, 8), before=self._targets_report_container)
-
-        # Кнопка отмены активна только во время работы
-        if is_active:
-            self._btn_cancel.configure(state="normal")
-            self._lbl_run_status.configure(
-                text="В очереди на выполнение" if run_status == "queued" else "● Выполняется проверка устройств…",
-                style="Header.TLabel",
-            )
-        else:
-            self._btn_cancel.configure(state="disabled")
-
-        # ЧАСТИЧНЫЙ ИТОГ: выводится ТОЛЬКО ПОСЛЕ ЗАВЕРШЕНИЯ ВСЕХ ЦЕЛЕЙ!
-        if is_active or not all_terminal:
-            self._partial_summary_frame.pack_forget()
-        else:
-            self._render_terminal_summary(run_status, targets)
-
-        # Отрисовываем отчёт по каждому телефону
-        for target in targets:
-            self._render_target_row(target, is_active)
-
+        can_cancel = self._run_report.render(self._current_run, self._targets_by_id)
+        self._btn_cancel.configure(state="normal" if can_cancel else "disabled")
         self._update_start_button_state()
-
-    def _render_terminal_summary(self, run_status: str, targets: list[dict[str, Any]]) -> None:
-        """Формирует и отображает блок итога после завершения всех целей."""
-        succeeded_count = sum(1 for t in targets if str(t.get("status", "")).lower() == "succeeded")
-        failed_count = sum(1 for t in targets if str(t.get("status", "")).lower() == "failed")
-        cancelled_count = sum(1 for t in targets if str(t.get("status", "")).lower() == "cancelled")
-        total = len(targets)
-
-        # Частичный итог возникает, когда часть целей успешна, а часть со сбоем/отменена,
-        # либо статус запуска явно partial
-        is_partial = (
-            run_status == "partial"
-            or (succeeded_count > 0 and (failed_count > 0 or cancelled_count > 0))
-        )
-
-        self._partial_summary_frame.pack(fill=tk.X, pady=(0, 10))
-
-        if is_partial:
-            msg = (
-                f"⚠ ЧАСТИЧНЫЙ ИТОГ ЗАПУСКА: успешно {succeeded_count}, "
-                f"сбоев {failed_count}, отменено {cancelled_count} из {total} целей.\n"
-                f"Для телефонов со сбоем доступно действие «Повторить только для этого телефона»."
-            )
-            self._lbl_partial_summary.configure(
-                text=msg,
-                style="Warning.TLabel",
-            )
-            self._lbl_run_status.configure(
-                text=f"Завершено: частичный итог ({succeeded_count}/{total} успешно)",
-                style="Warning.TLabel",
-            )
-        elif succeeded_count == total and total > 0:
-            msg = f"✓ Все проверки успешно завершены ({succeeded_count} из {total} устройств готовы)."
-            self._lbl_partial_summary.configure(
-                text=msg,
-                style="Success.TLabel",
-            )
-            self._lbl_run_status.configure(
-                text="✓ Все цели успешно проверены",
-                style="Success.TLabel",
-            )
-        elif failed_count == total and total > 0:
-            msg = (
-                f"✕ Все проверки завершились сбоем ({failed_count} из {total} устройств).\n"
-                f"Откройте причины сбоя ниже."
-            )
-            self._lbl_partial_summary.configure(
-                text=msg,
-                style="Danger.TLabel",
-            )
-            self._lbl_run_status.configure(
-                text="✕ Сбой проверки на всех целях",
-                style="Danger.TLabel",
-            )
-        elif cancelled_count == total and total > 0:
-            msg = f"⏹ Проверка отменена оператором для всех {total} целей."
-            self._lbl_partial_summary.configure(
-                text=msg,
-                style="Status.TLabel",
-            )
-            self._lbl_run_status.configure(
-                text="⏹ Проверка отменена",
-                style="Status.TLabel",
-            )
-        else:
-            msg = f"Итог проверки: успешно {succeeded_count}, сбоев {failed_count}, отменено {cancelled_count}."
-            self._lbl_partial_summary.configure(
-                text=msg,
-                style="Status.TLabel",
-            )
-
-    def _render_target_row(self, target: dict[str, Any], is_run_active: bool) -> None:
-        """Отрисовывает плашку отдельного устройства с результатами и кнопкой повтора."""
-        device_id = str(target.get("device_id", ""))
-        status = str(target.get("status", "queued")).lower()
-        result = target.get("result") or {}
-
-        # Ищем исходные метаданные устройства
-        target_info = self._targets_by_id.get(device_id)
-        display_name = target_info.name if target_info and target_info.name else device_id
-        model_name = target_info.model if target_info and target_info.model else ""
-
-        row_frame = ttk.Frame(self._targets_report_container, padding="8 6 8 6")
-        row_frame.pack(fill=tk.X, pady=3)
-
-        # Верхняя линия строки: имя устройства, модель, бейдж статуса
-        top_line = ttk.Frame(row_frame)
-        top_line.pack(fill=tk.X)
-
-        title_text = f"{display_name}"
-        if model_name:
-            title_text += f" ({model_name})"
-        lbl_dev = ttk.Label(top_line, text=title_text, font=theme.BOLD_FONT, style="Header.TLabel")
-        lbl_dev.pack(side=tk.LEFT)
-
-        status_style, status_text = self._format_status_badge(status)
-        lbl_status = ttk.Label(top_line, text=status_text, style=status_style, font=theme.SMALL_FONT)
-        lbl_status.pack(side=tk.RIGHT)
-
-        # Детали шагов и ошибок
-        details_frame = ttk.Frame(row_frame, padding="4 2 4 2")
-        details_frame.pack(fill=tk.X, pady=(2, 0))
-
-        if progress := target.get("progress"):
-            step_id = progress["id"]
-            title = STEP_LABELS.get(step_id, step_id)
-            state = _STEP_PROGRESS.get(progress["status"], progress["status"])
-            ttk.Label(details_frame, text=f"{title} · {state}", style="Status.TLabel").pack(anchor=tk.W)
-
-        last_ok_step = result.get("last_ok_step")
-        step_code = result.get("code")
-        failed_step = result.get("step")
-        safe_retry = result.get("safe_retry") is True
-
-        if self._current_run and self._current_run.get("scenario") in {PHONE_DIAGNOSTICS, FULL_DIAGNOSTICS}:
-            labels = {
-                "succeeded": ("Готово", "Status.TLabel"),
-                "failed": ("Сбой", "Danger.TLabel"),
-                "skipped": ("Не проверено", "Warning.TLabel"),
-            }
-            for step in result.get("steps", []):
-                name = STEP_LABELS.get(step.get("id"), step.get("id"))
-                state, style = labels.get(step.get("status"), ("Нет результата", "Status.TLabel"))
-                details = step.get("summary")
-                text = f"{name} · {state}"
-                if details:
-                    text += f" · {details}"
-                elif step.get("code"):
-                    text += f" · {ERROR_DESCRIPTIONS.get(step['code'], step['code'])}"
-                ttk.Label(details_frame, text=text, style=style, wraplength=700, justify=tk.LEFT).pack(anchor=tk.W)
-            ttk.Label(details_frame, text="Камера, микрофон, динамики и сенсор проверяются вручную.",
-                      style="Status.TLabel", wraplength=700).pack(anchor=tk.W, pady=(4, 0))
-        else:
-            # Последний успешный шаг
-            if last_ok_step:
-                step_name = STEP_LABELS.get(str(last_ok_step), str(last_ok_step))
-                last_ok_text = f"Последний успешный шаг: {step_name}"
-            else:
-                last_ok_text = "Последний успешный шаг: —"
-
-            lbl_last_ok = ttk.Label(
-                details_frame,
-                text=last_ok_text,
-                style="Status.TLabel",
-                font=theme.SMALL_FONT,
-            )
-            lbl_last_ok.pack(anchor=tk.W)
-
-            version = next(
-                (step.get("version") for step in result.get("steps", []) if step.get("id") == "android_version"),
-                None,
-            )
-            battery = result.get("battery")
-            readings = []
-            if version:
-                readings.append(f"Android {version}")
-            if battery is not None:
-                readings.append(f"Заряд {battery}%")
-            frame = next(
-                (step for step in result.get("steps", []) if step.get("id") == "frame" and step.get("status") == "succeeded"),
-                None,
-            )
-            if frame and "width" in frame and "height" in frame:
-                readings.append(f"Кадр {frame['width']}×{frame['height']}")
-            if readings:
-                ttk.Label(details_frame, text=" · ".join(readings), style="Status.TLabel").pack(anchor=tk.W)
-
-        # Причина сбоя
-        if status == "failed":
-            desc = ERROR_DESCRIPTIONS.get(str(step_code), "Неизвестная ошибка")
-            step_name = STEP_LABELS.get(str(failed_step), str(failed_step or "неизвестно"))
-            fail_text = f"Причина сбоя: шаг «{step_name}» [{step_code or 'ERR'}] — {desc}"
-            lbl_fail = ttk.Label(
-                details_frame,
-                text=fail_text,
-                style="Danger.TLabel",
-                font=theme.SMALL_FONT,
-            )
-            lbl_fail.pack(anchor=tk.W, pady=(2, 0))
-
-        # Действие: Повторить только для этого телефона (если safe_retry разрешён)
-        action_line = ttk.Frame(row_frame)
-        action_line.pack(fill=tk.X, pady=(4, 0))
-
-        if safe_retry and (status in ("failed", "cancelled")):
-            btn_retry = ttk.Button(
-                action_line,
-                text=f"Повторить только для {display_name}",
-                style="Compact.TButton",
-                command=lambda d=device_id: self.retry_target(d),
-            )
-            btn_retry.pack(side=tk.RIGHT)
-            self._retry_buttons[device_id] = btn_retry
-            # Во время активного запуска повтор временно блокируется
-            if is_run_active:
-                btn_retry.configure(state="disabled")
-            else:
-                btn_retry.configure(state="normal")
-
-    @staticmethod
-    def _format_status_badge(status: str) -> tuple[str, str]:
-        """Возвращает стиль ttk и текст для бейджа статуса."""
-        s = status.lower()
-        if s == "succeeded":
-            return "Success.TLabel", "✓ Успешно"
-        if s == "failed":
-            return "Danger.TLabel", "✕ Сбой"
-        if s == "cancelled":
-            return "Warning.TLabel", "⏹ Отменено"
-        if s == "running":
-            return "Header.TLabel", "● Выполняется…"
-        if s == "queued":
-            return "Status.TLabel", "◷ В очереди"
-        return "Status.TLabel", status
 
     @staticmethod
     def _plural_devices(n: int) -> str:
@@ -1058,11 +657,11 @@ class ScriptsView(ttk.Frame):
 
     def is_partial_summary_visible(self) -> bool:
         """Возвращает True, если блок частичного итога отображается."""
-        return self._partial_summary_frame.winfo_manager() == "pack"
+        return self._run_report.is_partial_summary_visible()
 
     def get_partial_summary_text(self) -> str:
         """Возвращает текст текущего сообщения частичного итога."""
-        return self._lbl_partial_summary.cget("text")
+        return self._run_report.get_partial_summary_text()
 
     def get_targets(self) -> list[dict[str, Any]]:
         """Возвращает список текущих целей в виде словарей."""
@@ -1076,177 +675,3 @@ class ScriptsView(ttk.Frame):
             }
             for t in self._targets
         ]
-
-
-# -----------------------------------------------------------------------------
-# Демонстрационный стенд с вымышленными данными
-# -----------------------------------------------------------------------------
-
-def _run_demo() -> None:
-    """Запускает демонстрационный стенд с вымышленными данными и симулятором."""
-    root = tk.Tk()
-    root.title("DroidHub Desktop · Скрипты (Демо)")
-    root.geometry("880x740")
-    theme.install(root)
-
-    demo_targets = [
-        {"device_id": "dev_01", "name": "A-01", "model": "Realme C30s", "battery": 86, "status": "Готов · USB"},
-        {"device_id": "dev_02", "name": "A-02", "model": "Redmi Note 11", "battery": 63, "status": "Готов · USB"},
-        {"device_id": "dev_03", "name": "A-03", "model": "Galaxy A12", "battery": 14, "status": "Готов · USB"},
-    ]
-
-    current_sim_step = 0
-    sim_timer_id: str | None = None
-
-    def on_demo_start(target_ids: list[str], min_battery: int) -> None:
-        nonlocal current_sim_step, sim_timer_id
-        current_sim_step = 0
-
-        # Начальный снимок: все цели в очереди
-        snapshot = {
-            "run_id": "demo_run_101",
-            "scenario": "readiness",
-            "status": "running",
-            "params": {"min_battery": min_battery},
-            "targets": [
-                {"device_id": tid, "status": "queued", "result": None}
-                for tid in target_ids
-            ],
-        }
-        view.set_run(snapshot)
-
-        def step_sim() -> None:
-            nonlocal current_sim_step, sim_timer_id
-            current_sim_step += 1
-
-            if current_sim_step == 1:
-                # Шаг 1: перевод в running
-                snap = {
-                    "run_id": "demo_run_101",
-                    "scenario": "readiness",
-                    "status": "running",
-                    "params": {"min_battery": min_battery},
-                    "targets": [
-                        {"device_id": "dev_01", "status": "running", "result": {"last_ok_step": "transport"}},
-                        {"device_id": "dev_02", "status": "running", "result": {"last_ok_step": "transport"}},
-                        {"device_id": "dev_03", "status": "running", "result": {"last_ok_step": "transport"}},
-                    ],
-                }
-                view.set_run(snap)
-                sim_timer_id = root.after(700, step_sim)
-
-            elif current_sim_step == 2:
-                # Шаг 2: первые два успешно, третий завершается с ошибкой BATTERY_LOW
-                snap = {
-                    "run_id": "demo_run_101",
-                    "scenario": "readiness",
-                    "status": "partial",  # Все цели завершены, результат частичный!
-                    "params": {"min_battery": min_battery},
-                    "targets": [
-                        {
-                            "device_id": "dev_01",
-                            "status": "succeeded",
-                            "result": {
-                                "device_id": "dev_01",
-                                "status": "succeeded",
-                                "step": "check_threshold",
-                                "last_ok_step": "check_threshold",
-                                "code": None,
-                                "safe_retry": True,
-                            },
-                        },
-                        {
-                            "device_id": "dev_02",
-                            "status": "succeeded",
-                            "result": {
-                                "device_id": "dev_02",
-                                "status": "succeeded",
-                                "step": "check_threshold",
-                                "last_ok_step": "check_threshold",
-                                "code": None,
-                                "safe_retry": True,
-                            },
-                        },
-                        {
-                            "device_id": "dev_03",
-                            "status": "failed",
-                            "result": {
-                                "device_id": "dev_03",
-                                "status": "failed",
-                                "step": "check_threshold",
-                                "last_ok_step": "battery",
-                                "code": "BATTERY_LOW",
-                                "safe_retry": True,
-                            },
-                        },
-                    ],
-                }
-                view.set_run(snap)
-
-        sim_timer_id = root.after(500, step_sim)
-
-    def on_demo_cancel() -> None:
-        nonlocal sim_timer_id
-        if sim_timer_id:
-            root.after_cancel(sim_timer_id)
-            sim_timer_id = None
-        cancelled_snap = {
-            "run_id": "demo_run_101",
-            "scenario": "readiness",
-            "status": "cancelled",
-            "targets": [
-                {
-                    "device_id": "dev_01",
-                    "status": "cancelled",
-                    "result": {"step": "transport", "last_ok_step": None, "safe_retry": True},
-                },
-                {
-                    "device_id": "dev_02",
-                    "status": "cancelled",
-                    "result": {"step": "transport", "last_ok_step": None, "safe_retry": True},
-                },
-                {
-                    "device_id": "dev_03",
-                    "status": "cancelled",
-                    "result": {"step": "transport", "last_ok_step": None, "safe_retry": True},
-                },
-            ],
-        }
-        view.set_run(cancelled_snap)
-
-    def on_demo_retry(device_id: str) -> None:
-        # Имитируем повторную успешную проверку только для выбранного телефона
-        retry_snap = {
-            "run_id": "demo_run_102",
-            "scenario": "readiness",
-            "status": "succeeded",
-            "targets": [
-                {
-                    "device_id": device_id,
-                    "status": "succeeded",
-                    "result": {
-                        "device_id": device_id,
-                        "status": "succeeded",
-                        "step": "check_threshold",
-                        "last_ok_step": "check_threshold",
-                        "safe_retry": True,
-                    },
-                }
-            ],
-        }
-        view.set_run(retry_snap)
-
-    view = ScriptsView(
-        root,
-        on_start=on_demo_start,
-        on_cancel=on_demo_cancel,
-        on_retry=on_demo_retry,
-    )
-    view.pack(fill=tk.BOTH, expand=True)
-    view.set_targets(demo_targets)
-
-    root.mainloop()
-
-
-if __name__ == "__main__":
-    _run_demo()

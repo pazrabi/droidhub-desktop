@@ -255,13 +255,13 @@ class TestScriptsView(unittest.TestCase):
         self.view.set_run(snapshot)
 
         # Кнопка повтора должна быть создана для dev_fail (где safe_retry=True)
-        self.assertIn("dev_fail", self.view._retry_buttons)
-        btn_retry_fail = self.view._retry_buttons["dev_fail"]
+        self.assertIn("dev_fail", self.view._run_report._retry_buttons)
+        btn_retry_fail = self.view._run_report._retry_buttons["dev_fail"]
         self.assertEqual(str(btn_retry_fail.cget("state")), "normal")
 
         # Для успешного устройства и устройства с safe_retry=False кнопки повтора нет
-        self.assertNotIn("dev_ok", self.view._retry_buttons)
-        self.assertNotIn("dev_unsafe", self.view._retry_buttons)
+        self.assertNotIn("dev_ok", self.view._run_report._retry_buttons)
+        self.assertNotIn("dev_unsafe", self.view._run_report._retry_buttons)
 
         # Вызов повтора через клик кнопки
         btn_retry_fail.invoke()

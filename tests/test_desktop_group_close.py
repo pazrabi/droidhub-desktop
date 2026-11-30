@@ -42,7 +42,7 @@ def test_group_close_reports_failure_and_keeps_failed_session_closeable():
     app.trigger_refresh = MagicMock()
     app.root = MagicMock()
 
-    with patch("desktop.ui.messagebox.showwarning") as warn:
+    with patch("tkinter.messagebox.showwarning") as warn:
         app._close_preview_devices([])
         app.trigger_refresh.assert_not_called()
         app._close_preview_devices(["visible"])

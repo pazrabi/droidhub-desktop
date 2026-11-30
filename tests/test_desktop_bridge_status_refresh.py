@@ -7,7 +7,8 @@ from unittest.mock import Mock, call
 import pytest
 
 from desktop.hub_client import HubDevice
-from desktop.ui import DesktopApp, _HubSession
+from desktop.app_ui.hub import _HubSession
+from desktop.ui import DesktopApp
 
 
 @pytest.fixture

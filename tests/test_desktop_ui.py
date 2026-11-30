@@ -679,7 +679,7 @@ def test_park_card_keeps_actions_on_the_selected_phone(tk_root, tmp_path, monkey
     assert app.phone_card.get_battery_text() == "—"
     assert app.phone_card._lbl_tools.cget("text") == "ADB найден · scrcpy найден"
 
-    with patch("desktop.ui.simpledialog.askstring", return_value="Стенд Б"):
+    with patch("tkinter.simpledialog.askstring", return_value="Стенд Б"):
         assert app.phone_card.trigger_rename()
     assert app.park_view.get_device("PHONE_B").name == "Стенд Б"
     assert app._device_aliases.list_aliases() == {"PHONE_B": "Стенд Б"}
@@ -732,7 +732,7 @@ def test_park_card_keeps_actions_on_the_selected_phone(tk_root, tmp_path, monkey
     assert not app.phone_card.is_check_enabled()
     assert app.phone_card.get_usb_text() == "Неоднозначная запись ADB"
 
-    with patch("desktop.ui.simpledialog.askstring", return_value=""):
+    with patch("tkinter.simpledialog.askstring", return_value=""):
         assert app.phone_card.trigger_rename()
     assert app.park_view.get_device("PHONE_B").name is None
     assert app._device_aliases.list_aliases() == {}
@@ -810,8 +810,8 @@ def test_scripts_from_park_records_partial_run_and_retries_only_failed_phone(tk_
     probe.frame_size = MagicMock(return_value=(32, 48))
     with patch.object(controller, "refresh_devices_async"), patch(
         "desktop.ui.get_default_storage_dir", return_value=tmp_path,
-    ), patch("desktop.ui.start_run", _usb_scenario_inline(probe)), patch(
-        "desktop.ui.messagebox.showerror", side_effect=AssertionError,
+    ), patch("desktop.app_ui.scenarios.start_run", _usb_scenario_inline(probe)), patch(
+        "tkinter.messagebox.showerror", side_effect=AssertionError,
     ):
         app = DesktopApp(tk_root, controller=controller)
         app._render_devices(devices)
@@ -840,7 +840,7 @@ def test_scripts_from_park_records_partial_run_and_retries_only_failed_phone(tk_
         assert first["status"] == "partial"
         assert first["transport_ids"] == {"ALPHA": "1", "BETA": "2"}
         assert first["execution_plan"] == {"route": "usb", "excluded": excluded, "adb_server_instance": instance}
-        assert "GAMMA — Ожидает разрешения USB" in app.scripts_view._lbl_run_exclusions.cget("text")
+        assert "GAMMA — Ожидает разрешения USB" in app.scripts_view._run_report._lbl_run_exclusions.cget("text")
         assert app.scripts_view.is_partial_summary_visible()
         assert [row["status"] for row in first["targets"]] == ["succeeded", "failed"]
         assert first["targets"][1]["result"]["code"] == "BATTERY_LOW"
@@ -889,8 +889,8 @@ def test_full_diagnostics_from_group_keeps_threshold_and_retries_frame(tk_root, 
         return value
 
     probe.frame_size.side_effect = frame_size
-    monkeypatch.setattr("desktop.ui.start_run", _usb_scenario_inline(probe))
-    monkeypatch.setattr("desktop.ui.messagebox.showerror", MagicMock(side_effect=AssertionError))
+    monkeypatch.setattr("desktop.app_ui.scenarios.start_run", _usb_scenario_inline(probe))
+    monkeypatch.setattr("tkinter.messagebox.showerror", MagicMock(side_effect=AssertionError))
     app._render_devices(devices)
     app.park_view.select_all_visible()
     app.park_view.create_group_from_selected("Стенд")
@@ -1005,7 +1005,7 @@ def test_usb_setup_uses_current_inventory_and_exports_previewed_report(tk_root, 
         assert not target.exists()
         save = next(widget for widget in widgets
                     if isinstance(widget, ttk.Button) and widget.cget("text") == "Сохранить ZIP…")
-        with patch("desktop.ui.filedialog.asksaveasfilename", return_value=str(target)):
+        with patch("tkinter.filedialog.asksaveasfilename", return_value=str(target)):
             save.invoke()
         with ZipFile(target) as archive:
             assert archive.namelist() == ["diagnostics.json"]
@@ -1064,7 +1064,7 @@ def test_ui_link_context_uses_only_current_successful_hub_request(tk_root):
     controller.scrcpy_manager.get_active_serials.return_value = []
     service = MagicMock()
 
-    def make_panel(master, *, on_back=None):
+    def make_panel(master, *, on_back=None, on_links_changed=None):
         panel = ttk.Frame(master)
         panel.set_context = MagicMock()
         return panel
@@ -1080,7 +1080,7 @@ def test_ui_link_context_uses_only_current_successful_hub_request(tk_root):
     app.trigger_hub_refresh()
     hub_devices = [HubDevice(id="redmi", name="Redmi")]
 
-    with patch("desktop.ui.open_link_service", return_value=service) as open_service:
+    with patch("desktop.app_ui.hub.open_link_service", return_value=service) as open_service:
         app._hub_queue.put((app._current_hub_request_id, hub_devices, None))
         app._poll_hub_queue()
         open_service.assert_called_once_with("https://one.example.com:443/farm/api/devices")
@@ -1462,31 +1462,46 @@ def test_ui_grid_paused_card_keeps_last_frame_and_clears_on_reconnect(tk_root):
             app.on_close()
 
 
-def test_ui_link_edit_immediate_propagation(tk_root):
-    """Проверка немедленного распространения изменений привязок при клике на кнопки панели."""
+def test_ui_link_edit_immediate_propagation(tk_root, tmp_path):
+    """Проверка обновления имён после успешной привязки и удаления."""
+    from desktop.device_links import LinkRegistry
+    from desktop.link_service import DeviceLinkService
+
     fake_adb = BinaryInfo(name="adb", found=True, path="/fake/adb")
     fake_scrcpy = BinaryInfo(name="scrcpy", found=True, path="/fake/scrcpy")
+    registry = LinkRegistry(tmp_path / "links.json")
+    service = DeviceLinkService(registry=registry)
 
-    with patch("desktop.controller.find_adb", return_value=fake_adb):
-        with patch("desktop.controller.find_scrcpy", return_value=fake_scrcpy):
-            ctrl = AppController()
-            app = DesktopApp(tk_root, controller=ctrl)
+    with (
+        patch("desktop.controller.find_adb", return_value=fake_adb),
+        patch("desktop.controller.find_scrcpy", return_value=fake_scrcpy),
+        patch.object(DesktopApp, "_update_device_names") as update_names,
+    ):
+        app = DesktopApp(tk_root)
+        update_names.reset_mock()
 
-            app._update_device_names = MagicMock()
+        panel = app.link_panel
+        panel.set_context(
+            service=service,
+            local_devices=[DeviceInfo(
+                serial="PHONE", state="device", state_display="Готов", is_network=False,
+                connection_type="USB", is_ready=True, usb_info="usb:1",
+            )],
+            hub_devices=[HubDevice(id="HUB_PHONE", name="Телефон", online=True)],
+        )
+        panel.select_usb("PHONE")
+        panel.select_hub("HUB_PHONE")
+        panel._link_button.invoke()
+        assert [(link.serial, link.hub_id) for link in registry.list()] == [("PHONE", "HUB_PHONE")]
+        update_names.assert_called_once_with()
 
-            # Имитируем клик по кнопке Привязать (включаем кнопку и нажимаем)
-            app.link_panel._link_button.config(state="normal")
-            app.link_panel._link_button.invoke()
-            app._update_device_names.assert_called()
+        panel._confirm_callback = lambda *_: True
+        panel.select_pair("PHONE", "HUB_PHONE")
+        panel._unlink_button.invoke()
+        assert registry.list() == []
+        assert update_names.call_count == 2
 
-            app._update_device_names.reset_mock()
-
-            # Имитируем клик по кнопке Удалить
-            app.link_panel._unlink_button.config(state="normal")
-            app.link_panel._unlink_button.invoke()
-            app._update_device_names.assert_called()
-
-            app.on_close()
+        app.on_close()
 
 
 def test_ui_launch_scrcpy_mixed_selection_feedback(tk_root):

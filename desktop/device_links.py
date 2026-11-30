@@ -15,14 +15,12 @@
 
 from __future__ import annotations
 
-import dataclasses
 from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
-import stat
 import tempfile
-from typing import Any, Iterable, Iterator
+from typing import Any, Iterator
 import unicodedata
 
 # Текущая версия схемы файла хранения

@@ -1,0 +1,407 @@
+"""Выбор USB-целей, запуск сценариев, история и повторы."""
+
+from __future__ import annotations
+
+import logging
+import sqlite3
+import time
+import tkinter as tk
+from concurrent.futures import Future, ThreadPoolExecutor
+from tkinter import messagebox, ttk
+from typing import Any
+from uuid import uuid4
+
+from desktop.diagnostic_phone_picker import DiagnosticPhonePicker
+from desktop.readiness_scenario import (
+    FULL_DIAGNOSTICS,
+    PHONE_DIAGNOSTICS,
+    READINESS,
+    USB_DIAGNOSTICS,
+)
+from desktop.run_history import RunHistoryError, list_runs
+from desktop.run_history import get_run as read_saved_run
+from desktop.run_history_view import RunHistoryView
+from desktop.scenario_registry import SCENARIOS
+from desktop.scenario_scope import validate_transport_ids
+from desktop.scenario_worker import cancel_run, read_run, start_run
+from desktop.script_catalog_view import ScriptCatalogView
+from desktop.scripts_view import ScriptsView
+
+logger = logging.getLogger(__name__)
+
+HISTORY_PAGE_SIZE = 50
+
+_LEGACY_DIAGNOSTICS = {"diagnostics", READINESS, USB_DIAGNOSTICS, PHONE_DIAGNOSTICS, "settings_check"}
+
+
+class ScenarioSection:
+    """Выбор USB-целей, запуск сценариев, история и повторы."""
+
+    def _init_scenarios(self) -> None:
+        self._scenario_launch_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ScenarioLaunch")
+        self._confirmed_script_scope: tuple[dict[str, str], str | None] | None = None
+        self._confirmed_script_exclusions: list[dict[str, str]] = []
+        self._readiness_start: Future[str] | None = None
+        self._readiness_run: dict | None = None
+        self._readiness_poll_timer: str | None = None
+        self._history_rows: list[dict] = []
+        self._phone_batteries: dict[str, tuple[int, float]] = {}
+
+    def _create_scenario_widgets(self) -> None:
+        self.tab_scripts = ttk.Notebook(self.notebook, padding=(18, 10, 18, 10))
+        self.notebook.add(self.tab_scripts, text="Скрипты")
+
+        self.script_catalog_view = ScriptCatalogView(
+            self.tab_scripts,
+            on_open=self._open_script_by_id,
+        )
+        self.tab_scripts.add(self.script_catalog_view, text="Каталог")
+
+        self.scripts_view = ScriptsView(
+            self.tab_scripts,
+            on_start_scenario=self._start_usb_scenario,
+            on_choose_targets=self._choose_diagnostic_phones,
+            on_confirm_scope=self._confirm_script_scope,
+            on_cancel=self._cancel_readiness,
+            on_retry=self._retry_readiness,
+            on_new_run=self._new_readiness_run,
+        )
+        self.history_view = RunHistoryView(
+            self.tab_scripts,
+            on_open=self._open_saved_run,
+            on_refresh=self._refresh_run_history,
+            on_load_more=self._load_more_run_history,
+            on_export=self._export_saved_run,
+        )
+        self.tab_scripts.add(self.history_view, text="История запусков")
+        self.tab_scripts.bind("<<NotebookTabChanged>>", self._on_script_tab_changed)
+
+    def _open_script_by_id(self, script_id: str) -> None:
+        """Переход на нужный сценарий по его идентификатору из каталога."""
+        scenario = FULL_DIAGNOSTICS if script_id in _LEGACY_DIAGNOSTICS else script_id
+        if scenario not in SCENARIOS:
+            logger.warning("Неизвестный сценарий: %s", script_id)
+            return
+        if str(self.scripts_view) in self.tab_scripts.tabs():
+            if self._readiness_poll_timer is None:
+                self.scripts_view.select_scenario(scenario)
+            title = self.tab_scripts.tab(self.scripts_view, "text") if self._readiness_poll_timer is not None else SCENARIOS[scenario].title
+            self._show_script_workspace(self.scripts_view, title)
+        else:
+            serials, excluded = self.park_view.get_launch_targets_and_excluded()
+            self._open_scripts(serials, excluded, scenario=scenario)
+
+    def show_script_catalog(self) -> None:
+        """Показывает каталог скриптов во вкладке «Скрипты»."""
+        if hasattr(self, "script_catalog_view"):
+            self.tab_scripts.select(self.script_catalog_view)
+            self.notebook.select(self.tab_scripts)
+            self.script_catalog_view.show_catalog()
+
+    def _open_scripts(
+        self, serials: list[str], excluded: list[dict[str, Any]] | None = None, *, scenario: str = FULL_DIAGNOSTICS,
+    ) -> None:
+        if excluded is None and hasattr(self, "park_view"):
+            excluded = self.park_view.get_last_excluded_targets()
+        self._sync_script_targets(serials, excluded=excluded)
+        if self._readiness_poll_timer is not None:
+            self.notebook.select(self.tab_scripts)
+            self.tab_scripts.select(self.scripts_view)
+            return
+        self.scripts_view.select_scenario(scenario)
+        self._show_script_workspace(self.scripts_view, SCENARIOS[scenario].title)
+
+    def _show_script_workspace(self, workspace: ttk.Frame, title: str) -> None:
+        if str(workspace) not in self.tab_scripts.tabs():
+            self.tab_scripts.add(workspace, text=title)
+        else:
+            self.tab_scripts.tab(workspace, text=title)
+        self.tab_scripts.select(workspace)
+        self.notebook.select(self.tab_scripts)
+        workspace.focus_set()
+
+    def _on_script_tab_changed(self, _event: tk.Event) -> None:
+        selected = self.tab_scripts.select()
+        if selected == str(self.history_view):
+            self._refresh_run_history()
+
+    def _choose_diagnostic_phones(self) -> None:
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Телефоны для диагностики")
+        dialog.transient(self.root)
+        self._open_dialogs.append(dialog)
+        dialog.bind("<Destroy>", lambda event: self._on_dialog_destroy(event, dialog))
+        phones = []
+        for device in self._link_usb_devices:
+            serial = device.serial
+            if self._scenario_usb_blocker(serial) is not None:
+                continue
+            row = self.preview_grid.get_device(serial)
+            label = (row.name or row.model or serial) if row else serial
+            phones.append((serial, f"{label} · {serial}" if label != serial else serial))
+
+        def apply(targets: list[str]) -> None:
+            self._sync_script_targets(targets)
+            dialog.destroy()
+
+        picker = DiagnosticPhonePicker(
+            dialog, phones,
+            selected_ids=[row["device_id"] for row in self.scripts_view.get_targets()],
+            on_apply=apply,
+            on_cancel=dialog.destroy,
+            padding=10,
+        )
+        picker.pack(fill=tk.BOTH, expand=True)
+        dialog.bind("<Escape>", lambda _event: picker.cancel())
+
+    def _refresh_run_history(self) -> None:
+        self._load_run_history_page()
+
+    def _load_more_run_history(self) -> None:
+        if self._history_rows:
+            last = self._history_rows[-1]
+            self._load_run_history_page((last["created_at"], last["run_id"]))
+
+    def _load_run_history_page(self, before: tuple[int, str] | None = None) -> None:
+        try:
+            rows = list_runs(self._readiness_journal_path(), limit=HISTORY_PAGE_SIZE + 1, before=before)
+        except RunHistoryError as exc:
+            self.history_view.set_error(str(exc))
+            return
+        if before is None:
+            self._history_rows = []
+        self._history_rows.extend(rows[:HISTORY_PAGE_SIZE])
+        self.history_view.set_runs(self._history_rows, has_more=len(rows) > HISTORY_PAGE_SIZE)
+
+    def _open_saved_run(self, run_id: str) -> None:
+        if self._readiness_start is not None:
+            self.history_view.set_error("Дождитесь записи запуска в журнал.")
+            return
+        try:
+            report = read_run(self._readiness_journal_path(), run_id)
+        except (RunHistoryError, OSError, RuntimeError, sqlite3.Error) as exc:
+            self.history_view.set_error(str(exc))
+            return
+        if report is None:
+            self.history_view.set_error("Сохранённый запуск не найден.")
+            return
+        self._stop_readiness_poll()
+        self._readiness_run = report
+        self.scripts_view.set_run(report)
+        scenario = report["scenario"]
+        catalog_id = FULL_DIAGNOSTICS if scenario in _LEGACY_DIAGNOSTICS or scenario not in SCENARIOS else scenario
+        self.scripts_view.select_scenario(catalog_id)
+        self._show_script_workspace(self.scripts_view, SCENARIOS[catalog_id].title)
+        if report["status"] in {"queued", "running"} and scenario in SCENARIOS:
+            self._poll_readiness(run_id)
+
+    def _stop_readiness_poll(self) -> None:
+        if self._readiness_poll_timer is not None:
+            self.root.after_cancel(self._readiness_poll_timer)
+            self._readiness_poll_timer = None
+
+    def _new_readiness_run(self) -> None:
+        if self._readiness_start is not None:
+            return
+        self._stop_readiness_poll()
+        self._readiness_run = None
+        self._confirmed_script_scope = None
+        self._confirmed_script_exclusions = []
+        self.scripts_view.confirm_scope(False)
+        self.scripts_view.set_run(None)
+        self._refresh_phone_card()
+        self.show_script_catalog()
+
+    def _readiness_journal_path(self):
+        return self._storage_dir() / "script-runs.sqlite3"
+
+    def _sync_script_targets(
+        self, serials: list[str], excluded: list[dict[str, Any]] | None = None,
+    ) -> None:
+        if self._readiness_poll_timer is not None:
+            return
+        rows = {row.device_id: row for row in self.park_view.all_devices()}
+        ready_ids = set()
+        excluded_rows = list(excluded or ())
+        for serial in serials:
+            row = rows.get(serial)
+            reason = self._scenario_usb_blocker(serial)
+            if reason is None and row is not None:
+                ready_ids.add(serial)
+            else:
+                excluded_rows.append({
+                    "device_id": serial,
+                    "name": (row.name or row.model or serial) if row is not None else serial,
+                    "reason": reason or "Телефон отсутствует в списке устройств.",
+                })
+        self.scripts_view.set_targets(
+            [row for serial, row in rows.items() if serial in ready_ids], excluded=excluded_rows,
+        )
+
+    def _recheck_scenario_targets(self) -> None:
+        # Если открыта форма подтверждения до старта, отслеживаем потерю готовности целями
+        if self._readiness_poll_timer is None and hasattr(self, "scripts_view"):
+            if self.scripts_view.is_scope_confirmed():
+                scope = self._confirmed_script_scope
+                if scope is None or self._current_script_scope(list(scope[0])) != scope:
+                    self.scripts_view.confirm_scope(False, warning="USB-подключение изменилось. Подтвердите область заново.")
+            for target in self.scripts_view.get_targets():
+                serial = target["device_id"]
+                reason = self._scenario_usb_blocker(serial)
+                if reason is not None:
+                    self.scripts_view.handle_target_lost_readiness(serial, reason)
+
+    def _current_script_scope(self, serials: list[str]) -> tuple[dict[str, str], str | None] | None:
+        if not serials or any(self._scenario_usb_blocker(serial) is not None for serial in serials):
+            return None
+        connections = self._inspector_usb_connections(serials)
+        ready = {
+            serial: transport for serial, (status, transport, _) in connections.items()
+            if status == "ready" and transport is not None
+        }
+        try:
+            bindings = validate_transport_ids(serials, ready)
+        except ValueError:
+            return None
+        instances = {instance for _, _, instance in connections.values()}
+        if bindings is None or len(instances) != 1:
+            return None
+        return bindings, instances.pop()
+
+    def _confirm_script_scope(self, serials: list[str]) -> str | None:
+        self._confirmed_script_scope = self._current_script_scope(serials)
+        if self._confirmed_script_scope is None:
+            for serial in serials:
+                reason = self._scenario_usb_blocker(serial)
+                if reason is not None:
+                    return f"{serial} — {reason}"
+            return "Сессии целей относятся к разным экземплярам ADB. Обновите список телефонов."
+        self._confirmed_script_exclusions = [
+            {"device_id": row["device_id"], "reason": row["reason"]}
+            for row in self.scripts_view.get_excluded_targets()
+        ]
+        return None
+
+    def _start_usb_scenario(
+        self, serials: list[str], *, scenario: str, parent_run_id: str | None = None,
+        transport_ids: dict[str, str] | None = None, adb_server_instance: str | None = None, **params,
+    ) -> None:
+        if self._readiness_poll_timer is not None:
+            return
+        scope = (transport_ids, adb_server_instance) if transport_ids is not None else None
+        excluded = []
+        if parent_run_id is None and self.scripts_view.is_scope_confirmed():
+            scope = self._confirmed_script_scope
+            excluded = self._confirmed_script_exclusions
+        if scope is None or scope != self._current_script_scope(serials):
+            self.scripts_view.confirm_scope(False, warning="Подтвердите область запуска с текущими USB-подключениями.")
+            return
+        bindings, instance = scope
+        plan = {"route": "usb", "excluded": excluded}
+        if instance is not None:
+            plan["adb_server_instance"] = instance
+        adb = self.controller.adb_info
+        self._readiness_start = self._scenario_launch_worker.submit(
+            start_run, self._readiness_journal_path(), serials,
+            scenario=scenario, request_id=uuid4().hex, parent_run_id=parent_run_id,
+            adb_path=adb.path if adb.found else None, transport_ids=bindings,
+            execution_plan=plan, **params,
+        )
+        self._confirmed_script_scope = None
+        self._confirmed_script_exclusions = []
+        self.scripts_view.confirm_scope(False)
+        self.scripts_view.set_launch_pending(True)
+        self._finish_readiness_start()
+
+    def _finish_readiness_start(self) -> None:
+        self._readiness_poll_timer = None
+        future = self._readiness_start
+        if self._is_closing or future is None:
+            return
+        if not future.done():
+            self._readiness_poll_timer = self.root.after(75, self._finish_readiness_start)
+            return
+        self._readiness_start = None
+        self.scripts_view.set_launch_pending(False)
+        try:
+            run_id = future.result()
+        except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
+            self._show_readiness_error(exc)
+            return
+        self._poll_readiness(run_id)
+
+    def _show_readiness_error(self, error: Exception) -> None:
+        messagebox.showerror("Сценарии USB", str(error), parent=self.root)
+
+    def _poll_readiness(self, run_id: str) -> None:
+        self._readiness_poll_timer = None
+        if self._is_closing:
+            return
+        try:
+            snapshot = read_run(self._readiness_journal_path(), run_id)
+        except (OSError, RunHistoryError, RuntimeError, sqlite3.Error) as exc:
+            self._readiness_run = None
+            self.scripts_view.set_run(None)
+            self._refresh_phone_card()
+            self._show_readiness_error(exc)
+            return
+        if snapshot != self._readiness_run:
+            previous_targets = {
+                target["device_id"]: target for target in (self._readiness_run or {}).get("targets", [])
+            }
+            bindings = (snapshot or {}).get("transport_ids") or {}
+            instance = ((snapshot or {}).get("execution_plan") or {}).get("adb_server_instance")
+            for target in (snapshot or {}).get("targets", []):
+                serial = target["device_id"]
+                level = (target.get("result") or {}).get("battery")
+                if target != previous_targets.get(serial) and type(level) is int and 0 <= level <= 100:
+                    transport = bindings.get(serial)
+                    matches = (
+                        self._usb_inventory_state == "ok" and transport is not None
+                        and self._current_script_scope([serial]) == ({serial: transport}, instance)
+                    )
+                    measured_at = time.monotonic() if matches else 0.0
+                    self._phone_batteries[serial] = (level, measured_at)
+            self._readiness_run = snapshot
+            self.scripts_view.set_run(snapshot)
+            self._refresh_phone_card()
+        if snapshot and snapshot["status"] in {"queued", "running"}:
+            self._readiness_poll_timer = self.root.after(125, self._poll_readiness, run_id)
+
+    def _cancel_readiness(self) -> None:
+        if self._readiness_run:
+            try:
+                cancel_run(self._readiness_journal_path(), self._readiness_run["run_id"])
+            except (OSError, RunHistoryError, RuntimeError, sqlite3.Error) as exc:
+                self._show_readiness_error(exc)
+
+    def _retry_readiness(self, serial: str) -> None:
+        run = self._readiness_run
+        if not run or self._readiness_poll_timer is not None:
+            return
+        for target in run["targets"]:
+            if target["device_id"] == serial and target["status"] in {"failed", "cancelled"}:
+                if (target.get("result") or {}).get("safe_retry") is True:
+                    definition = SCENARIOS.get(run.get("scenario"))
+                    if definition is None or run.get("scenario_version", definition.version) != definition.version:
+                        self._show_readiness_error(ValueError("Версия сохранённого сценария недоступна."))
+                        return
+                    original = run.get("transport_ids", {}).get(serial)
+                    self._start_usb_scenario(
+                        [serial], scenario=definition.id, parent_run_id=run["run_id"],
+                        transport_ids={serial: original} if original else None,
+                        adb_server_instance=(run.get("execution_plan") or {}).get("adb_server_instance"),
+                        **run["params"],
+                    )
+                return
+
+    def _export_saved_run(self, run_id: str) -> None:
+        try:
+            report = read_saved_run(self._readiness_journal_path(), run_id)
+        except RunHistoryError as exc:
+            self.history_view.set_error(str(exc))
+            return
+        if report is None:
+            self.history_view.set_error("Сохранённый запуск не найден.")
+            return
+        self._preview_support_report(parent=self.root, run=report)

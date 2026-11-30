@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -72,6 +71,23 @@ class DeviceInfo:
 
 class AdbClientError(Exception):
     """Базовая ошибка клиента ADB."""
+
+
+def positive_transport_id(device: DeviceInfo) -> str | None:
+    """Возвращает строковое представление transport_id, если он валиден и положителен (> 0).
+
+    Игнорирует булевы значения, отрицательные числа, 0 и нечисловые строки.
+    """
+    tid = getattr(device, "transport_id", None)
+    if tid is None or isinstance(tid, bool):
+        return None
+    try:
+        val = int(str(tid).strip())
+        if val > 0:
+            return str(val)
+    except (ValueError, TypeError):
+        return None
+    return None
 
 
 def has_transport_conflict(devices: Sequence[DeviceInfo], transport_id: str) -> bool:

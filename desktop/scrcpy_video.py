@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from pathlib import Path
 import platform
 import secrets
 import shutil
@@ -12,8 +10,11 @@ import struct
 import subprocess
 import threading
 import time
+from collections.abc import Iterator
+from pathlib import Path
 
 from desktop.adb_client import DeviceInfo, is_network_serial
+from desktop.adb_client import positive_transport_id as _get_valid_positive_transport_id
 from desktop.binaries import get_scrcpy_candidates, probe_version
 from desktop.process_flags import NO_CONSOLE
 
@@ -38,20 +39,6 @@ SUBPROCESS_TIMEOUT: float = 5.0
 
 class ScrcpyVideoError(Exception):
     """Base exception for scrcpy video transport errors."""
-
-
-def _get_valid_positive_transport_id(device: DeviceInfo) -> str | None:
-    """Returns transport_id as a string if valid and positive (> 0), else None."""
-    tid = getattr(device, "transport_id", None)
-    if tid is None or isinstance(tid, bool):
-        return None
-    try:
-        val = int(str(tid).strip())
-        if val > 0:
-            return str(val)
-    except (ValueError, TypeError):
-        return None
-    return None
 
 
 def validate_usb_device(device: DeviceInfo) -> None:

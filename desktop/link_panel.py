@@ -43,11 +43,13 @@ class DeviceLinkPanel(ttk.Frame):
         *,
         confirm_callback: Callable[[str, str], bool] | None = None,
         on_back: Callable[[], None] | None = None,
+        on_links_changed: Callable[[], None] | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(master, **kwargs)
         self._confirm_callback = confirm_callback
         self._on_back = on_back
+        self._on_links_changed = on_links_changed
 
         self._service: DeviceLinkService | None = None
         self._local_devices: list[DeviceInfo] = []
@@ -587,6 +589,9 @@ class DeviceLinkPanel(ttk.Frame):
             self._show_error(str(exc))
         except Exception as exc:
             self._show_error(f"Не удалось создать привязку: {exc}")
+        else:
+            if self._on_links_changed is not None:
+                self._on_links_changed()
 
     def _confirm_delete(self, serial: str, hub_id: str) -> bool:
         """Запрашивает подтверждение удаления у пользователя."""
@@ -630,6 +635,9 @@ class DeviceLinkPanel(ttk.Frame):
             self._show_error(str(exc))
         except Exception as exc:
             self._show_error(f"Не удалось удалить привязку: {exc}")
+        else:
+            if self._on_links_changed is not None:
+                self._on_links_changed()
 
     def link_selected_devices(self) -> bool:
         """Публичный метод для выполнения привязки выбранных устройств."""

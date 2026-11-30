@@ -12,7 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from desktop import ui
+from desktop.app_ui import hub as hub_ui
+from desktop.ui import DesktopApp
 from desktop.adb_client import DeviceInfo
 from desktop.binaries import BinaryInfo
 from desktop.controller import AppController
@@ -112,12 +113,12 @@ def usb_device(serial):
 @pytest.fixture
 def desktop(tmp_path, monkeypatch, keychain):
     clock = SimpleNamespace(now=100.0)
-    monkeypatch.setattr(ui, "time", SimpleNamespace(monotonic=lambda: clock.now, time=time.time))
+    monkeypatch.setattr(hub_ui, "time", SimpleNamespace(monotonic=lambda: clock.now, time=time.time))
     monkeypatch.setattr("desktop.controller.find_adb", lambda _: BinaryInfo("adb", True, "/fake/adb"))
     monkeypatch.setattr("desktop.controller.find_scrcpy", lambda _: BinaryInfo("scrcpy", False))
     monkeypatch.setattr("desktop.device_groups.get_default_storage_dir", lambda: tmp_path)
-    open_link_service = ui.open_link_service
-    monkeypatch.setattr(ui, "open_link_service", lambda url: open_link_service(url, storage_dir=tmp_path))
+    open_link_service = hub_ui.open_link_service
+    monkeypatch.setattr(hub_ui, "open_link_service", lambda url: open_link_service(url, storage_dir=tmp_path))
     devices = [usb_device("LOCAL_USB")]
     path = tmp_path / "hub_connection.json"
     apps = []
@@ -130,7 +131,7 @@ def desktop(tmp_path, monkeypatch, keychain):
         root.withdraw()
         controller = AppController()
         controller.adb_client.list_devices = lambda: devices[:]
-        app = ui.DesktopApp(
+        app = DesktopApp(
             root, controller, hub_settings=HubConnectionStore(path, keychain),
             hub_inventory=inventory,
         )
@@ -177,7 +178,7 @@ def status(app):
 def test_default_hub_uses_existing_keychain_token_without_settings(desktop, keychain, monkeypatch):
     hub = LocalHub(FIRST_TOKEN)
     with serve(hub) as url:
-        monkeypatch.setattr(ui, "DEFAULT_HUB_URL", url)
+        monkeypatch.setattr(hub_ui, "DEFAULT_HUB_URL", url)
         keychain.tokens[HubClient.server_key_for(url)] = FIRST_TOKEN
         assert not desktop.path.exists()
         app = desktop.launch()
@@ -200,7 +201,7 @@ def test_bundled_hub_reader_connects_and_refreshes_without_desktop_keychain(desk
     assert app.notebook.select() == str(app.park_view)
     assert calls == [True]
     assert not desktop.path.exists()
-    desktop.clock.now += ui.HUB_REFRESH_INTERVAL
+    desktop.clock.now += hub_ui.HUB_REFRESH_INTERVAL
     until(app, lambda: len(calls) == 2)
 
 
@@ -280,7 +281,7 @@ def test_network_loss_backoff_periodic_refresh_and_independent_usb(desktop):
         assert app.controller.hub_devices[0].battery == 30
 
         hub.status = None
-        desktop.clock.now += ui.HUB_REFRESH_INTERVAL
+        desktop.clock.now += hub_ui.HUB_REFRESH_INTERVAL
         until(app, lambda: "Повтор через 2 с" in status(app))
         assert "Связь потеряна" in status(app)
         assert "Данные устарели" in app.hub_summary_label.cget("text")
@@ -317,7 +318,7 @@ def test_network_loss_backoff_periodic_refresh_and_independent_usb(desktop):
         assert app.controller.get_device(new_device.serial) == new_device
 
         hub.battery = 88
-        desktop.clock.now += ui.HUB_REFRESH_INTERVAL
+        desktop.clock.now += hub_ui.HUB_REFRESH_INTERVAL
         until(app, lambda: app.controller.hub_devices[0].battery == 88)
 
 

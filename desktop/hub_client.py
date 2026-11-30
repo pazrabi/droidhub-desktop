@@ -382,7 +382,7 @@ class HubClient:
             raise HubClientError(
                 self._sanitize(msg), retryable=retryable
             ) from None
-        except (socket.timeout, TimeoutError) as exc:
+        except (socket.timeout, TimeoutError):
             msg = f"Превышено время ожидания ответа сервера ({self._timeout} с)"
             raise HubClientError(self._sanitize(msg), retryable=True) from None
         except ssl.SSLError as exc:

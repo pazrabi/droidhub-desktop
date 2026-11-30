@@ -12,8 +12,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 import tkinter as tk
+from datetime import datetime
 from tkinter import ttk
 from typing import Any, Callable, Mapping, Sequence
 
@@ -437,77 +437,3 @@ class RunHistoryView(ttk.Frame):
     def get_displayed_runs(self) -> list[dict[str, Any]]:
         """Возвращает копию текущего списка отображаемых запусков."""
         return [dict(r) for r in self._runs]
-
-
-# -----------------------------------------------------------------------------
-# Демонстрационный стенд
-# -----------------------------------------------------------------------------
-
-def _run_demo() -> None:
-    """Запускает демонстрационное окно истории запусков."""
-    root = tk.Tk()
-    root.title("DroidHub Desktop · История запусков (Демо)")
-    root.geometry("820x520")
-    theme.install(root)
-
-    demo_data = [
-        {
-            "run_id": "run-003",
-            "scenario": "readiness",
-            "status": "partial",
-            "created_at": int(datetime.now().timestamp() * 1000) - 60000,
-            "parent_run_id": None,
-            "target_count": 3,
-        },
-        {
-            "run_id": "run-002",
-            "scenario": "readiness",
-            "status": "succeeded",
-            "created_at": int(datetime.now().timestamp() * 1000) - 300000,
-            "parent_run_id": "run-001",
-            "target_count": 1,
-        },
-        {
-            "run_id": "run-001",
-            "scenario": "smoke",
-            "status": "failed",
-            "created_at": int(datetime.now().timestamp() * 1000) - 1200000,
-            "parent_run_id": None,
-            "target_count": 2,
-        },
-    ]
-
-    def on_open(run_id: str) -> None:
-        print(f"[Демо] Открытие отчёта для: {run_id}")
-
-    def on_refresh() -> None:
-        print("[Демо] Обновление истории")
-        view.set_runs(demo_data, has_more=True)
-
-    def on_load_more() -> None:
-        print("[Демо] Загрузка следующей страницы")
-        older = list(demo_data)
-        older.append({
-            "run_id": "run-000",
-            "scenario": "readiness",
-            "status": "succeeded",
-            "created_at": int(datetime.now().timestamp() * 1000) - 86400000,
-            "parent_run_id": None,
-            "target_count": 4,
-        })
-        view.set_runs(older, has_more=False)
-
-    view = RunHistoryView(
-        root,
-        on_open=on_open,
-        on_refresh=on_refresh,
-        on_load_more=on_load_more,
-    )
-    view.pack(fill=tk.BOTH, expand=True)
-    view.set_runs(demo_data, has_more=True)
-
-    root.mainloop()
-
-
-if __name__ == "__main__":
-    _run_demo()

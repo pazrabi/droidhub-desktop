@@ -247,7 +247,6 @@ class NetworkService:
         """Собирает состояние Android-сети и проверяет фактический выходной IP/страну."""
         checked_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         binding = self.store.get_binding(serial)
-        cascade = self.store.get_cascade(binding.cascade_id) if binding and binding.cascade_id else self.store.get_active_cascade()
 
         inspection = inspect_android_network(adb, serial)
         if inspection.snapshot is None:

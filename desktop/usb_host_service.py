@@ -21,7 +21,6 @@ from pathlib import Path
 import signal
 import sys
 import threading
-import time
 from typing import Any
 
 from desktop.adb_client import AdbClient, AdbClientError
@@ -34,10 +33,8 @@ from desktop.usb_presence import ready_linked_hub_ids
 from desktop.usb_presence_client import (
     USBPresenceAuthError,
     USBPresenceClient,
-    USBPresenceClientError,
     USBPresenceConflictError,
     USBPresenceNetworkError,
-    USBPresenceNotFoundError,
 )
 from desktop.usb_screen import (
     USBScreenError,
@@ -298,8 +295,8 @@ def main(argv: list[str] | None = None) -> int:
     run_p.add_argument("--url", help="HTTPS URL сервера DroidHub")
     run_p.add_argument("--token", help="Bearer-токен USB-моста")
 
-    install_p = subparsers.add_parser("install-service", help="Установка службы автозапуска (macOS launchd / Linux systemd)")
-    uninstall_p = subparsers.add_parser("uninstall-service", help="Удаление службы автозапуска")
+    subparsers.add_parser("install-service", help="Установка службы автозапуска (macOS launchd / Linux systemd)")
+    subparsers.add_parser("uninstall-service", help="Удаление службы автозапуска")
     subparsers.add_parser("status", help="Проверка статуса демона")
 
     args = parser.parse_args(argv)

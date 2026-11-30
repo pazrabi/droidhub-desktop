@@ -271,7 +271,7 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
 
         self.app._stop_preview_worker()
         with (
-            patch("desktop.ui.PreviewFeed", return_value=worker),
+            patch("desktop.app_ui.screens.PreviewFeed", return_value=worker),
             patch.object(self.app.preview_grid, "set_preview") as set_preview,
         ):
             self.app._render_devices([before])
@@ -301,7 +301,7 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
 
         self.app._stop_preview_worker()
         with (
-            patch("desktop.ui.PreviewFeed", return_value=worker),
+            patch("desktop.app_ui.screens.PreviewFeed", return_value=worker),
             patch.object(self.app.preview_grid, "preview_targets", return_value=[phone, neighbor]),
             patch.object(self.app.preview_grid, "set_preview") as set_preview,
         ):
@@ -449,12 +449,12 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
             "run_id": "queue-id", "scenario": "package_check", "status": "queued",
             "targets": [{"device_id": "USB_ONE", "status": "queued", "result": None}],
         }
-        with patch("desktop.ui.read_run", return_value=report), patch("desktop.ui.cancel_run") as cancel:
+        with patch("desktop.app_ui.scenarios.read_run", return_value=report), patch("desktop.app_ui.scenarios.cancel_run") as cancel:
             self.app._open_saved_run("queue-id")
             view = self.app.scripts_view
-            self.assertEqual(view._lbl_run_status.cget("text"), "В очереди на выполнение")
+            self.assertEqual(view._run_report._lbl_run_status.cget("text"), "В очереди на выполнение")
             self.assertIsNotNone(self.app._readiness_poll_timer)
-            view._btn_new_run.invoke()
+            view._run_report._btn_new_run.invoke()
             self.assertIsNone(self.app._readiness_poll_timer)
             self.assertIsNone(self.app._readiness_run)
             self.assertEqual(self.app.tab_scripts.select(), str(self.app.script_catalog_view))
@@ -639,7 +639,7 @@ class TestParkSeparateWindowDispatch(unittest.TestCase):
             launch_queue=None,
             root=None,
         )
-        with patch("desktop.ui.messagebox.showwarning") as warn:
+        with patch("tkinter.messagebox.showwarning") as warn:
             DesktopApp._open_devices_in_separate_windows(app, ["PHONE_A"])
         warn.assert_called_once()
         manager.start.assert_not_called()

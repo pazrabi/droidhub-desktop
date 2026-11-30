@@ -19,7 +19,6 @@ import socket
 import subprocess
 from typing import Any, Dict, Optional
 
-from desktop.adb_client import AdbClient
 from desktop.process_flags import NO_CONSOLE
 
 logger = logging.getLogger("droidhub.usb_proxy_manager")

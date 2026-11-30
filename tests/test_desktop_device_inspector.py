@@ -28,6 +28,7 @@ def test_inspector_init_and_state():
     mock_scrcpy = MagicMock()
 
     with patch("tkinter.ttk.Frame.__init__", return_value=None), \
+         patch("tkinter.BooleanVar"), \
          patch("desktop.device_inspector.DeviceInspectorPanel._create_widgets"):
         panel = DeviceInspectorPanel(mock_root, adb_client=mock_adb, scrcpy_manager=mock_scrcpy)
         assert panel.adb_client == mock_adb
@@ -44,9 +45,10 @@ def test_inspector_start_multi_devices_embedded():
     mock_scrcpy = MagicMock()
 
     with patch("tkinter.ttk.Frame.__init__", return_value=None), \
+         patch("tkinter.BooleanVar"), \
          patch("desktop.device_inspector.DeviceInspectorPanel._create_widgets"), \
          patch.object(DeviceInspectorPanel, "_update_save_frame_button"), \
-         patch("desktop.device_inspector.find_preview_server", return_value=MagicMock(is_file=lambda: True)), \
+         patch("desktop.device_screen_slot.find_preview_server", return_value=MagicMock(is_file=lambda: True)), \
          patch.object(DeviceScreenSlot, "__init__", return_value=None), \
          patch.object(DeviceScreenSlot, "pack"), \
          patch.object(DeviceScreenSlot, "start_stream") as mock_start_stream, \
@@ -78,6 +80,7 @@ def test_inspector_max_devices_cap():
     mock_scrcpy = MagicMock()
 
     with patch("tkinter.ttk.Frame.__init__", return_value=None), \
+         patch("tkinter.BooleanVar"), \
          patch("desktop.device_inspector.DeviceInspectorPanel._create_widgets"), \
          patch.object(DeviceInspectorPanel, "_update_save_frame_button"), \
          patch.object(DeviceScreenSlot, "__init__", return_value=None), \
@@ -140,14 +143,14 @@ def test_inspector_adb_commands_use_confirmed_transport_and_server(tmp_path):
     worker = InteractiveStreamWorker(
         "adb", "phone", tmp_path, MagicMock(), MagicMock(), transport="7", adb_server_instance="original",
     )
-    with patch("desktop.device_inspector.local_adb_server_instance", return_value="original"):
+    with patch("desktop.inspector_stream.local_adb_server_instance", return_value="original"):
         assert worker._adb_command("forward", "tcp:0", "localabstract:scrcpy") == [
             "adb", "-t", "7", "forward", "tcp:0", "localabstract:scrcpy",
         ]
     worker._local_port = 10123
     worker._remote_jar = "/data/local/tmp/test-scrcpy.jar"
     with (
-        patch("desktop.device_inspector.local_adb_server_instance", return_value="replacement"),
+        patch("desktop.inspector_stream.local_adb_server_instance", return_value="replacement"),
         patch("desktop.device_inspector.subprocess.run") as run,
         patch("desktop.device_inspector.subprocess.Popen") as start,
     ):
@@ -163,6 +166,7 @@ def test_inspector_broadcast_to_all_slots():
     mock_scrcpy = MagicMock()
 
     with patch("tkinter.ttk.Frame.__init__", return_value=None), \
+         patch("tkinter.BooleanVar"), \
          patch("desktop.device_inspector.DeviceInspectorPanel._create_widgets"):
         panel = DeviceInspectorPanel(mock_root, adb_client=mock_adb, scrcpy_manager=mock_scrcpy)
         slot1 = MagicMock()
@@ -213,8 +217,8 @@ def inspector(monkeypatch, tmp_path):
 
         request_stop = stop
 
-    monkeypatch.setattr("desktop.device_inspector.find_preview_server", lambda **kwargs: server)
-    monkeypatch.setattr("desktop.device_inspector.InteractiveStreamWorker", FakeStream)
+    monkeypatch.setattr("desktop.device_screen_slot.find_preview_server", lambda **kwargs: server)
+    monkeypatch.setattr("desktop.device_screen_slot.InteractiveStreamWorker", FakeStream)
     dialog = MagicMock()
     error = MagicMock()
     monkeypatch.setattr("desktop.device_inspector.filedialog.asksaveasfilename", dialog)
