@@ -1,4 +1,5 @@
 # Зависимости Desktop для запуска из исходников и упаковки.
 av==19.0.2
 certifi==2026.11.20
+cryptography==50.0.2; sys_platform == 'darwin'
 Pillow==13.0.0

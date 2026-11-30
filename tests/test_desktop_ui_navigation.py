@@ -1,7 +1,7 @@
 """Тесты для новой структуры навигации, сессий и главного маршрута DroidHub Desktop.
 
 Проверяют в соответствии с docs/desktop-strategy.md:
-1. Порядок вкладок: строго «Парк» → «Скрипты» → «Экран телефона».
+1. Порядок основных вкладок, включая «Сеть» и «Хранилище».
 2. Живая сетка PreviewGrid является главной вкладкой «Парк» (сохраняет группы, поиск, имена, статусы).
 3. Меню «Дополнительно»: строго содержит только «Пути к утилитам…» и «Справка».
 4. Инспектор экранов:
@@ -100,17 +100,13 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
         del self.app
         gc.collect()
 
-    def test_top_navigation_strictly_three_primary_tabs(self) -> None:
-        """Порядок вкладок: строго «Парк» → «Скрипты» → «Экран телефона»."""
+    def test_top_navigation_includes_network_and_local_vault(self) -> None:
         visible_tabs = [
             self.app.notebook.tab(t, "text")
             for t in self.app.notebook.tabs()
             if self.app.notebook.tab(t, "state") != "hidden"
         ]
-        self.assertEqual(len(visible_tabs), 3)
-        self.assertEqual(visible_tabs[0], "Парк")
-        self.assertEqual(visible_tabs[1], "Скрипты")
-        self.assertIn("Экран телефона", visible_tabs[2])
+        self.assertEqual(visible_tabs, ["Парк", "Скрипты", "Сеть", "Хранилище", "Экран телефона"])
 
         # Стартовая вкладка — Парк (живая сетка PreviewGrid)
         self.assertEqual(self.app.notebook.select(), str(self.app.preview_grid))

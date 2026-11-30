@@ -140,6 +140,7 @@ class _BindingDialog(tk.Toplevel):
         binding: PhoneNetworkBinding | None,
         cascades: Sequence[CascadeProfile],
         on_save: Callable[[PhoneNetworkBinding], None],
+        get_saved_proxy: Callable[[tk.Misc], str | None] | None = None,
     ) -> None:
         super().__init__(parent)
         self._serial = serial
@@ -169,6 +170,7 @@ class _BindingDialog(tk.Toplevel):
         self.endpoint_var = tk.StringVar(value=b.endpoint)
         self.country_var = tk.StringVar(value=b.expected_country)
         self.rotation_var = tk.StringVar(value=b.rotation_url)
+        self._get_saved_proxy = get_saved_proxy
 
         rows = [
             ("Слот (напр. phone-01)", ttk.Entry(body, textvariable=self.slot_var)),
@@ -181,6 +183,10 @@ class _BindingDialog(tk.Toplevel):
         for idx, (label, widget) in enumerate(rows):
             ttk.Label(body, text=label).grid(row=idx, column=0, sticky="w", pady=4, padx=(0, 12))
             widget.grid(row=idx, column=1, sticky="ew", pady=4)
+        if get_saved_proxy is not None:
+            ttk.Button(body, text="Из Хранилища…", command=self._use_saved_proxy).grid(
+                row=3, column=2, sticky=tk.W, padx=(8, 0),
+            )
 
         ttk.Label(body, text="Персональная vless:// ссылка").grid(row=len(rows), column=0, sticky="nw", pady=4, padx=(0, 12))
         self.vless_text = tk.Text(
@@ -195,6 +201,11 @@ class _BindingDialog(tk.Toplevel):
         btns.grid(row=len(rows) + 1, column=0, columnspan=2, sticky="e", pady=(12, 0))
         ttk.Button(btns, text="Отмена", command=self.destroy).pack(side=tk.RIGHT, padx=(8, 0))
         ttk.Button(btns, text="Сохранить", style="Primary.TButton", command=self._save).pack(side=tk.RIGHT)
+
+    def _use_saved_proxy(self) -> None:
+        if self._get_saved_proxy is not None and (endpoint := self._get_saved_proxy(self)) is not None:
+            self.mode_var.set("http_proxy")
+            self.endpoint_var.set(endpoint)
 
     def _save(self) -> None:
         cascade_id = self._cascade_map.get(self.cascade_var.get(), "")
@@ -284,12 +295,14 @@ class NetworkView(ttk.Frame):
         get_adb: Callable[[], AdbClient | None],
         get_devices: Callable[[], Sequence[DeviceInfo]],
         get_device_label: Callable[[str], str] | None = None,
+        get_saved_proxy: Callable[[tk.Misc], str | None] | None = None,
     ) -> None:
         super().__init__(parent, padding=(18, 12, 18, 12))
         self.service = service or NetworkService()
         self._get_adb = get_adb
         self._get_devices = get_devices
         self._get_device_label = get_device_label or (lambda s: s)
+        self._get_saved_proxy = get_saved_proxy
         self._executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="DroidHubNet")
         self._events: SimpleQueue[tuple[str, Any]] = SimpleQueue()
         self._poll_id: str | None = None
@@ -526,6 +539,7 @@ class NetworkView(ttk.Frame):
             binding,
             cascades,
             on_save=self._save_binding,
+            get_saved_proxy=self._get_saved_proxy,
         )
 
     def _save_binding(self, binding: PhoneNetworkBinding) -> None:

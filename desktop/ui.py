@@ -59,6 +59,8 @@ from desktop.usb_preview import _device_connection_key
 from desktop.network_profiles import NetworkProfiles
 from desktop.network_service import NetworkService
 from desktop.network_view import NetworkView
+from desktop.vault_store import VaultStore
+from desktop.vault_view import VaultView, choose_http_proxy
 from desktop.usb_setup_status import assess_usb_setup
 from desktop.usb_setup_view import UsbSetupView
 
@@ -381,6 +383,7 @@ class DesktopApp:
         self.tab_scripts.add(self.history_view, text="История запусков")
         self.tab_scripts.bind("<<NotebookTabChanged>>", self._on_script_tab_changed)
 
+        self.vault_store = VaultStore(allow_prompt=True)
         self.network_service = NetworkService()
         self.network_view = NetworkView(
             self.notebook,
@@ -392,8 +395,12 @@ class DesktopApp:
                 or self._accepted_device_names.get(serial)
                 or serial
             ),
+            get_saved_proxy=lambda parent: choose_http_proxy(parent, self.vault_store),
         )
         self.notebook.add(self.network_view, text="Сеть")
+
+        self.vault_view = VaultView(self.notebook, store=self.vault_store)
+        self.notebook.add(self.vault_view, text="Хранилище")
 
         self.inspector_panel = DeviceInspectorPanel(
             self.notebook,
@@ -408,6 +415,7 @@ class DesktopApp:
             (self.park_view, "Парк"),
             (self.network_view, "Сеть"),
             (self.tab_scripts, "Скрипты"),
+            (self.vault_view, "Хранилище"),
             (self.inspector_panel, "Экран телефона"),
         ):
             button = ttk.Button(
@@ -982,6 +990,8 @@ class DesktopApp:
             button.configure(style="Current.Nav.TButton" if page == selected_tab else "Nav.TButton")
         if previous_tab == str(self.inspector_panel):
             self._inspector_handoff = frozenset()
+        if previous_tab == str(self.vault_view):
+            self.vault_view.deactivate()
         for extra in self._extra_tabs:
             if str(extra) != selected_tab and self.notebook.tab(extra, "state") != "hidden":
                 self.notebook.hide(extra)
@@ -994,6 +1004,8 @@ class DesktopApp:
             self.park_view.tree.focus_set()
         elif selected_tab == str(self.network_view):
             self.network_view.refresh()
+        elif selected_tab == str(self.vault_view):
+            self.vault_view.activate()
         elif selected_tab == str(self.tab_scripts):
             script_tab = self.tab_scripts.select()
             if script_tab == str(self.history_view):
