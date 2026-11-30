@@ -404,3 +404,129 @@ class USBReadinessProbe:
             "touchscreen": "feature:android.hardware.touchscreen" in lines,
         }
         return {"declared": declared}
+
+    def shell(
+        self,
+        device_id: str,
+        args: list[str],
+        *,
+        timeout: float = 5.0,
+        expected_transport_id: str | None = None,
+    ) -> str:
+        """Выполнить shell-команду через привязанный USB-транспорт."""
+        output = self._read(
+            device_id,
+            monotonic() + timeout,
+            ["shell", *args],
+            expected_transport_id=expected_transport_id,
+        )
+        return output if isinstance(output, str) else output.decode("utf-8", errors="replace")
+
+    def input_tap(
+        self,
+        device_id: str,
+        x: int,
+        y: int,
+        *,
+        timeout: float = 4.0,
+        expected_transport_id: str | None = None,
+    ) -> None:
+        """Выполнить нажатие по координатам (x, y)."""
+        self.shell(
+            device_id,
+            ["input", "tap", str(x), str(y)],
+            timeout=timeout,
+            expected_transport_id=expected_transport_id,
+        )
+
+    def input_swipe(
+        self,
+        device_id: str,
+        x1: int,
+        y1: int,
+        x2: int,
+        y2: int,
+        duration_ms: int = 300,
+        *,
+        timeout: float = 4.0,
+        expected_transport_id: str | None = None,
+    ) -> None:
+        """Выполнить свайп от (x1, y1) к (x2, y2)."""
+        self.shell(
+            device_id,
+            ["input", "swipe", str(x1), str(y1), str(x2), str(y2), str(duration_ms)],
+            timeout=timeout,
+            expected_transport_id=expected_transport_id,
+        )
+
+    def input_key(
+        self,
+        device_id: str,
+        key: int | str,
+        *,
+        timeout: float = 4.0,
+        expected_transport_id: str | None = None,
+    ) -> None:
+        """Нажать аппаратную клавишу Android."""
+        self.shell(
+            device_id,
+            ["input", "keyevent", str(key)],
+            timeout=timeout,
+            expected_transport_id=expected_transport_id,
+        )
+
+    def input_text(
+        self,
+        device_id: str,
+        text: str,
+        *,
+        timeout: float = 4.0,
+        expected_transport_id: str | None = None,
+    ) -> None:
+        """Ввести строку текста с экранированием символов."""
+        escaped = (
+            text.replace(" ", "%s")
+            .replace("&", "\\&")
+            .replace("<", "\\<")
+            .replace(">", "\\>")
+            .replace("'", "\\'")
+            .replace('"', '\\"')
+        )
+        self.shell(
+            device_id,
+            ["input", "text", escaped],
+            timeout=timeout,
+            expected_transport_id=expected_transport_id,
+        )
+
+    def launch_app(
+        self,
+        device_id: str,
+        package: str,
+        *,
+        timeout: float = 6.0,
+        expected_transport_id: str | None = None,
+    ) -> None:
+        """Запустить приложение по имени пакета."""
+        self.shell(
+            device_id,
+            ["monkey", "-p", package.strip(), "-c", "android.intent.category.LAUNCHER", "1"],
+            timeout=timeout,
+            expected_transport_id=expected_transport_id,
+        )
+
+    def open_url(
+        self,
+        device_id: str,
+        url: str,
+        package: str | None = None,
+        *,
+        timeout: float = 6.0,
+        expected_transport_id: str | None = None,
+    ) -> None:
+        """Открыть URL в браузере или приложении."""
+        cmd = ["am", "start", "-a", "android.intent.action.VIEW", "-d", url]
+        if package:
+            cmd.append(package)
+        self.shell(device_id, cmd, timeout=timeout, expected_transport_id=expected_transport_id)
+

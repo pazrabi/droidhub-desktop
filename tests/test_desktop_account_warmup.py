@@ -1,0 +1,234 @@
+"""Тесты сценария прогрева аккаунтов (single и pool, авто-вход, поведенческий цикл)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import MagicMock, call, patch
+
+from desktop.account_warmup import (
+    ACCOUNT_NOT_ASSIGNED,
+    APP_NOT_FOUND,
+    POOL_EMPTY,
+    POOL_FILE_NOT_FOUND,
+    SINGLE_MODE_MULTIPLE_TARGETS,
+    STEP_ACCOUNT_LOOKUP,
+    STEP_APP_LAUNCH,
+    STEP_AUTH,
+    STEP_WARMUP,
+    _ACTIVE_SINGLE_TARGETS,
+    _extract_edit_text_coords,
+    _parse_account_line,
+    _safe_sleep,
+    resolve_account,
+    run_account_warmup,
+)
+from desktop.adb_client import DeviceInfo
+from desktop.readiness_scenario import ProbeError, STEP_TRANSPORT
+
+
+class TestAccountParsingAndResolution(unittest.TestCase):
+    def setUp(self) -> None:
+        _ACTIVE_SINGLE_TARGETS.clear()
+
+    def test_parse_account_line_variants(self) -> None:
+        # Комментарии и пустые строки
+        self.assertEqual(_parse_account_line(""), (None, "", "", ""))
+        self.assertEqual(_parse_account_line("   "), (None, "", "", ""))
+        self.assertEqual(_parse_account_line("# коммент"), (None, "", "", ""))
+
+        # login:password
+        self.assertEqual(_parse_account_line("user@gmail.com:secret123"), (None, "user@gmail.com", "secret123", ""))
+        # device:login:password
+        self.assertEqual(_parse_account_line("R58M123:user2@gmail.com:pass456"), ("R58M123", "user2@gmail.com", "pass456", ""))
+        # comma-separated
+        self.assertEqual(_parse_account_line("R58M999,user3@gmail.com,pass789"), ("R58M999", "user3@gmail.com", "pass789", ""))
+        # semicolon-separated
+        self.assertEqual(_parse_account_line("user4@gmail.com;pass000"), (None, "user4@gmail.com", "pass000", ""))
+
+    def test_single_mode_resolution_and_conflict_guard(self) -> None:
+        # Одиночный режим для одного устройства
+        acc = resolve_account("phone-1", mode="single", login="alice@test.com", password="pwd")
+        self.assertEqual(acc.login, "alice@test.com")
+        self.assertEqual(acc.password, "pwd")
+
+        # Повторный вызов тем же устройством разрешен
+        acc_repeat = resolve_account("phone-1", mode="single", login="alice@test.com", password="pwd")
+        self.assertEqual(acc_repeat.login, "alice@test.com")
+
+        # Попытка запустить второе устройство с тем же логином в single mode блокируется
+        with self.assertRaises(ProbeError) as ctx:
+            resolve_account("phone-2", mode="single", login="alice@test.com", password="pwd")
+        self.assertEqual(ctx.exception.code, SINGLE_MODE_MULTIPLE_TARGETS)
+
+    def test_pool_file_not_found(self) -> None:
+        with self.assertRaises(ProbeError) as ctx:
+            resolve_account("phone-1", mode="pool", accounts_pool="non_existent_accounts_file_123.txt")
+        self.assertEqual(ctx.exception.code, POOL_FILE_NOT_FOUND)
+
+    def test_pool_file_empty(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            empty_file = Path(temp_dir) / "empty.txt"
+            empty_file.write_text("# only comments\n   \n", encoding="utf-8")
+            with self.assertRaises(ProbeError) as ctx:
+                resolve_account("phone-1", mode="pool", accounts_pool=str(empty_file))
+            self.assertEqual(ctx.exception.code, POOL_EMPTY)
+
+    def test_pool_explicit_and_dynamic_allocation(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            pool_file = Path(temp_dir) / "accounts.txt"
+            pool_file.write_text(
+                "R58M_VIP:vip@domain.com:vippass\n"
+                "dyn1@domain.com:dynpass1\n"
+                "dyn2@domain.com:dynpass2\n",
+                encoding="utf-8",
+            )
+
+            # 1. VIP телефон с явной привязкой
+            acc_vip = resolve_account("R58M_VIP", mode="pool", accounts_pool=str(pool_file))
+            self.assertEqual(acc_vip.login, "vip@domain.com")
+
+            # 2. Обычный телефон 1 берет dyn1
+            acc_phone1 = resolve_account("phone-1", mode="pool", accounts_pool=str(pool_file))
+            self.assertEqual(acc_phone1.login, "dyn1@domain.com")
+
+            # 3. Обычный телефон 2 берет dyn2
+            acc_phone2 = resolve_account("phone-2", mode="pool", accounts_pool=str(pool_file))
+            self.assertEqual(acc_phone2.login, "dyn2@domain.com")
+
+            # 4. Повторный запрос phone-1 возвращает тот же dyn1 из кэша назначений
+            acc_phone1_repeat = resolve_account("phone-1", mode="pool", accounts_pool=str(pool_file))
+            self.assertEqual(acc_phone1_repeat.login, "dyn1@domain.com")
+
+            # 5. Третий обычный телефон исчерпывает пул
+            with self.assertRaises(ProbeError) as ctx:
+                resolve_account("phone-3", mode="pool", accounts_pool=str(pool_file))
+            self.assertEqual(ctx.exception.code, ACCOUNT_NOT_ASSIGNED)
+
+
+class TestEditTextXmlParser(unittest.TestCase):
+    def test_extract_edit_text_coords(self) -> None:
+        sample_xml = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+        <hierarchy rotation="0">
+            <node index="0" text="" class="android.widget.FrameLayout" bounds="[0,0][1080,2400]">
+                <node index="1" text="Логин" class="android.widget.EditText" bounds="[100,500][980,620]" />
+                <node index="2" text="Пароль" class="android.widget.EditText" bounds="[100,700][980,820]" />
+            </node>
+        </hierarchy>"""
+        coords = _extract_edit_text_coords(sample_xml)
+        self.assertEqual(len(coords), 2)
+        self.assertEqual(coords[0], ((100 + 980) // 2, (500 + 620) // 2))
+        self.assertEqual(coords[1], ((100 + 980) // 2, (700 + 820) // 2))
+
+
+class TestRunAccountWarmup(unittest.TestCase):
+    def setUp(self) -> None:
+        _ACTIVE_SINGLE_TARGETS.clear()
+        self.probe = MagicMock()
+        self.device = DeviceInfo(
+            serial="phone-test",
+            state="device",
+            state_display="Готов",
+            is_network=False,
+            connection_type="USB",
+            is_ready=True,
+            usb_info="usb:1-1",
+            transport_id="t-1",
+        )
+        self.probe.check_transport.return_value = self.device
+        self._sleep_patcher = patch("desktop.account_warmup._safe_sleep", side_effect=lambda s, c: not c())
+        self._sleep_patcher.start()
+
+    def tearDown(self) -> None:
+        self._sleep_patcher.stop()
+
+    def test_cancelled_immediately(self) -> None:
+        res = run_account_warmup(
+            self.probe, "phone-test", cancelled=lambda: True,
+        )
+        self.assertEqual(res["status"], "cancelled")
+
+    def test_transport_failure(self) -> None:
+        self.probe.check_transport.side_effect = ProbeError("USB_DISCONNECTED")
+        res = run_account_warmup(
+            self.probe, "phone-test", cancelled=lambda: False,
+        )
+        self.assertEqual(res["status"], "failed")
+        self.assertEqual(res["code"], "USB_DISCONNECTED")
+
+    def test_successful_browser_warmup_single_mode(self) -> None:
+        recorded_steps = []
+
+        def on_step(entry: dict) -> None:
+            recorded_steps.append(entry)
+
+        res = run_account_warmup(
+            self.probe,
+            "phone-test",
+            mode="single",
+            login="user@test.org",
+            password="mypassword",
+            platform="browser",
+            duration_cycles=2,
+            cancelled=lambda: False,
+            on_step=on_step,
+        )
+
+        self.assertEqual(res["status"], "succeeded")
+        self.assertEqual(res["account"], "user@test.org")
+
+        step_ids = [s["id"] for s in recorded_steps]
+        self.assertIn(STEP_TRANSPORT, step_ids)
+        self.assertIn(STEP_ACCOUNT_LOOKUP, step_ids)
+        self.assertIn(STEP_APP_LAUNCH, step_ids)
+        self.assertIn(STEP_AUTH, step_ids)
+        self.assertIn(STEP_WARMUP, step_ids)
+
+        # Проверяем, что были вызовы open_url, swipe, tap или key
+        self.probe.open_url.assert_called()
+        self.probe.input_swipe.assert_called()
+
+    def test_social_app_not_installed(self) -> None:
+        self.probe.package_installed.return_value = False
+
+        res = run_account_warmup(
+            self.probe,
+            "phone-test",
+            mode="single",
+            login="user@test.org",
+            password="mypassword",
+            platform="youtube",
+            cancelled=lambda: False,
+        )
+
+        self.assertEqual(res["status"], "failed")
+        self.assertEqual(res["code"], APP_NOT_FOUND)
+
+    def test_cancellation_during_warmup(self) -> None:
+        cancel_state = {"cancelled": False}
+
+        def mock_swipe(*args, **kwargs) -> None:
+            # Отменяем после первого свайпа
+            cancel_state["cancelled"] = True
+
+        self.probe.input_swipe.side_effect = mock_swipe
+
+        res = run_account_warmup(
+            self.probe,
+            "phone-test",
+            mode="single",
+            login="user@test.org",
+            password="mypassword",
+            platform="browser",
+            duration_cycles=5,
+            cancelled=lambda: cancel_state["cancelled"],
+        )
+
+        self.assertEqual(res["status"], "cancelled")
+        self.assertEqual(res["step"], STEP_WARMUP)
+
+
+if __name__ == "__main__":
+    unittest.main()

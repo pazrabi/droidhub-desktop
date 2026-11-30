@@ -7,6 +7,7 @@ import re
 from types import MappingProxyType
 from typing import Callable, Mapping
 
+from desktop.account_warmup import run_account_warmup
 from desktop.package_check import run_package_check
 from desktop.phone_diagnostics import run_phone_diagnostics
 from desktop.readiness_scenario import (
@@ -102,6 +103,18 @@ SCENARIOS = MappingProxyType({
                 ),
             }),
             catalog_description="Проверяет по имени пакета, установлено ли нужное приложение в основном профиле Android.",
+        ),
+        Scenario(
+            "account_warmup", "1.0.0", "Прогрев аккаунтов", run_account_warmup,
+            MappingProxyType({
+                "mode": ScenarioParameter("pool", label="Режим (pool / single)"),
+                "accounts_pool": ScenarioParameter("accounts.txt", label="Файл пула аккаунтов"),
+                "login": ScenarioParameter("", label="Логин (для single)"),
+                "password": ScenarioParameter("", label="Пароль (для single)"),
+                "platform": ScenarioParameter("browser", label="Платформа (browser / youtube / telegram / vk / tiktok)"),
+                "duration_cycles": ScenarioParameter(5, minimum=1, maximum=100, label="Циклов активности"),
+            }),
+            catalog_description="Авторизация и поведенческий прогрев аккаунтов (браузер, соцсети) через пул или одиночный ввод.",
         ),
     )
 })

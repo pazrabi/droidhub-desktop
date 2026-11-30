@@ -37,6 +37,10 @@ STEP_LABELS: dict[str, str] = {
     "memory": "Оперативная память",
     "network": "Сетевое состояние",
     "hardware": "Возможности по данным Android",
+    "account_lookup": "Подбор аккаунта",
+    "app_launch": "Запуск приложения",
+    "auth": "Авторизация",
+    "warmup": "Прогрев аккаунта",
 }
 
 # Расшифровка стабильных кодов ошибок
@@ -53,6 +57,12 @@ ERROR_DESCRIPTIONS: dict[str, str] = {
     "BATTERY_UNHEALTHY": "Android сообщает о проблеме с батареей",
     "NO_DEFAULT_NETWORK": "На телефоне нет активной сети",
     "RUN_INTERRUPTED": "Предыдущий процесс завершился до окончания проверки",
+    "ACCOUNT_NOT_ASSIGNED": "Аккаунт для данного устройства не найден в пуле",
+    "SINGLE_MODE_MULTIPLE_TARGETS": "Одиночный режим недопустим для нескольких устройств",
+    "AUTH_FAILED": "Не удалось ввести учетные данные аккаунта",
+    "APP_NOT_FOUND": "Приложение для прогрева не найдено на устройстве",
+    "POOL_FILE_NOT_FOUND": "Файл пула аккаунтов не найден",
+    "POOL_EMPTY": "В пуле недостаточно свободных аккаунтов",
 }
 
 _TERMINAL_TARGET_STATUSES = frozenset({"succeeded", "failed", "cancelled"})
