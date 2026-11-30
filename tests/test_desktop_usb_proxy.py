@@ -70,3 +70,15 @@ def test_invalid_values_and_replaced_transport_do_not_call_adb_settings():
         adb.list_devices.side_effect = [[phone()], [phone(transport_id="99")]]
         assert not run_proxy_action(adb, ["USB_A"], "apply", "proxy:80")[0].ok
         command.assert_not_called()
+
+
+def test_proxy_conflict_with_unselected_route_on_recheck_blocks_settings():
+    adb = MagicMock(spec=AdbClient("adb"))
+    target = phone()
+    remote = replace(phone("host:5555"), usb_info=None, is_network=True)
+    adb.list_devices.side_effect = [[target], [target, remote]]
+    with patch("desktop.usb_proxy.subprocess.run") as command:
+        result, = run_proxy_action(adb, ["USB_A"], "apply", "proxy:80")
+    assert not result.ok
+    assert "однозначно определить" in result.message
+    command.assert_not_called()

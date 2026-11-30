@@ -93,7 +93,8 @@ def test_group_cancellation_and_external_change_leave_other_phone_intact(android
     assert adb.writes == [("11", "http_proxy", "new.example:80")]
 
 
-def test_transport_replacement_and_managed_pac_do_not_write(android):
+@pytest.mark.parametrize("conflict", [False, True])
+def test_transport_change_and_managed_pac_do_not_write(android, conflict):
     adb, path = android
     profiles = NetworkProfiles(adb, path)
     initial = adb.devices.copy()
@@ -101,11 +102,15 @@ def test_transport_replacement_and_managed_pac_do_not_write(android):
 
     def change_transport(*args, **kwargs):
         value = original_setting(*args, **kwargs)
-        adb.devices[0] = replace(initial[0], transport_id="99")
+        if conflict:
+            adb.devices[1] = replace(initial[1], transport_id=initial[0].transport_id)
+        else:
+            adb.devices[0] = replace(initial[0], transport_id="99")
         return value
 
     with patch("desktop.network_profiles._setting", side_effect=change_transport):
         assert profiles.run(["USB_A"], "apply", "new.example:80")[0].status == "failed"
+    adb.devices = initial
     adb.values["12", "global_http_proxy_pac"] = "https://proxy.example/pac?secret=value"
     result, = profiles.run(["USB_B"], "apply", "new.example:80")
     assert result.status == "conflict"

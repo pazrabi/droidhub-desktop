@@ -8,7 +8,7 @@ from ipaddress import IPv4Address
 import re
 import subprocess
 
-from desktop.adb_client import AdbClient, AdbClientError, DeviceInfo
+from desktop.adb_client import AdbClient, AdbClientError, DeviceInfo, has_transport_conflict
 from desktop.link_service import is_valid_usb_device
 from desktop.process_flags import NO_CONSOLE
 
@@ -51,7 +51,10 @@ def _target(devices: Sequence[DeviceInfo], serial: str) -> str:
     if len(matches) != 1 or not is_valid_usb_device(matches[0]):
         raise USBProxyError("Телефон должен быть доступен по USB и авторизован в ADB.")
     transport = matches[0].transport_id
-    if not transport or not re.fullmatch(r"[1-9][0-9]{0,19}", transport):
+    if (
+        not transport or not re.fullmatch(r"[1-9][0-9]{0,19}", transport)
+        or has_transport_conflict(devices, transport)
+    ):
         raise USBProxyError("Не удалось однозначно определить USB-подключение в ADB.")
     return transport
 

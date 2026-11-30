@@ -34,6 +34,7 @@ from desktop.readiness_scenario import (
     STEP_TRANSPORT,
     TIMEOUT,
     USB_DISCONNECTED,
+    USB_SESSION_CHANGED,
     ProbeError,
 )
 from desktop.readiness_usb_probe import USBReadinessProbe
@@ -264,7 +265,8 @@ def test_detects_transport_change_mid_diagnostics():
 
     assert result["status"] == STATUS_FAILED
     assert result["step"] == STEP_ANDROID_VERSION
-    assert result["code"] == USB_DISCONNECTED
+    assert result["code"] == USB_SESSION_CHANGED
+    assert result["safe_retry"] is False
     assert result["last_ok_step"] == STEP_TRANSPORT
     assert calls["n"] == 2
 

@@ -162,7 +162,8 @@ def test_usb_diagnostics_rejects_transport_changed_mid_run():
     probe = USBReadinessProbe("fake-adb", runner=replace_transport_after_android_version)
     report = run_usb_diagnostics(probe, "PHONE_A", check_frame=True)
     assert report["status"] == "failed"
-    assert report["code"] == "USB_DISCONNECTED"
+    assert report["code"] == "USB_SESSION_CHANGED"
+    assert report["safe_retry"] is False
     assert report["last_ok_step"] == "android_version"
     assert not any(cmd[1:3] == ["-t", "12"] for cmd in fake.calls)
 

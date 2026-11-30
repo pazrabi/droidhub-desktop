@@ -12,6 +12,7 @@ from desktop.adb_client import (
     DeviceInfo,
     NO_CONSOLE,
     apply_windows_usb_enrichment,
+    has_transport_conflict,
     parse_adb_devices_output,
 )
 from desktop.adb_server_instance import local_adb_server_instance
@@ -109,6 +110,8 @@ class USBReadinessProbe:
             raise ProbeError(USB_DISCONNECTED)
         if not is_transport_id(device.transport_id):
             raise ProbeError(PROBE_FAILED)
+        if has_transport_conflict(devices, device.transport_id):
+            raise ProbeError(USB_SESSION_CHANGED)
         if self._transport_ids is not None and self._transport_ids.get(device_id) != device.transport_id:
             raise ProbeError(USB_SESSION_CHANGED)
         return device
@@ -140,7 +143,7 @@ class USBReadinessProbe:
     ) -> str | bytes:
         transport = self._transport(device_id, deadline)
         if expected_transport_id is not None and transport.transport_id != expected_transport_id:
-            raise ProbeError(USB_DISCONNECTED)
+            raise ProbeError(USB_SESSION_CHANGED)
         return self._adb(["-t", str(transport.transport_id), *args], deadline, binary=binary)
 
     def android_version(

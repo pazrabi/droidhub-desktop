@@ -20,7 +20,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from uuid import uuid4
 
 from desktop import __version__, theme
-from desktop.adb_client import AdbClient, DeviceInfo, is_network_serial
+from desktop.adb_client import AdbClient, DeviceInfo, has_transport_conflict, is_network_serial
 from desktop.android_network import inspect_android_network
 from desktop.controller import AppController
 from desktop.device_aliases import DeviceAliasError, DeviceAliasStore
@@ -1276,7 +1276,7 @@ class DesktopApp:
         transport = next(device.transport_id for device in self._link_usb_devices if device.serial == serial)
         if not is_transport_id(transport):
             return "ADB не выдал идентификатор USB-сессии. Переподключите телефон."
-        if sum(device.transport_id == transport for device in self._link_usb_devices) > 1:
+        if has_transport_conflict(self._link_usb_devices, transport):
             return "ADB выдал один идентификатор сессии нескольким устройствам. Обновите список."
         return None
 

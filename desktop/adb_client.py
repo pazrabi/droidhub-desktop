@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import subprocess
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from desktop.process_flags import NO_CONSOLE
@@ -71,6 +72,11 @@ class DeviceInfo:
 
 class AdbClientError(Exception):
     """Базовая ошибка клиента ADB."""
+
+
+def has_transport_conflict(devices: Sequence[DeviceInfo], transport_id: str) -> bool:
+    """Detect an ADB transport ID claimed by multiple rows in the same inventory."""
+    return sum(device.transport_id == transport_id for device in devices) > 1
 
 
 def is_network_serial(serial: str) -> bool:

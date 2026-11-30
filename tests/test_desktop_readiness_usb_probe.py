@@ -40,6 +40,21 @@ def test_invalid_transport_never_runs_shell(serial, devices, error):
     assert runner.call_count == 1
 
 
+@pytest.mark.parametrize("other", ["SECOND device usb:1-3", "host:5555 device"])
+def test_duplicate_transport_after_confirmation_blocks_command(other):
+    phone = "PHONE device usb:1-2 transport_id:7"
+    conflict = inventory(f"{phone}\n{other} transport_id:7")
+    runner = Mock(side_effect=[inventory(phone), conflict, conflict])
+    probe = USBReadinessProbe("adb", runner)
+
+    assert probe.capture_transport_ids(["PHONE"], timeout=1) == {"PHONE": "7"}
+    with pytest.raises(ProbeError, match=USB_SESSION_CHANGED):
+        probe.battery_level("PHONE", timeout=1, expected_transport_id="7")
+    with pytest.raises(ValueError, match=USB_SESSION_CHANGED):
+        probe.capture_transport_ids(["PHONE"], timeout=1)
+    assert [call.args[0] for call in runner.call_args_list] == [["adb", "devices", "-l"]] * 3
+
+
 @pytest.mark.parametrize(("battery_reply", "error"), [
     (reply("level: 101"), PROBE_FAILED),
     (reply("level: -2"), PROBE_FAILED),
