@@ -2274,7 +2274,7 @@ class DesktopApp:
     def _preview_support_report(
         self, *, parent: tk.Misc, run: dict | None = None, serial: str | None = None,
     ) -> None:
-        versions = {}
+        versions = {"desktop": __version__}
         for name, info, prefix in (
             ("adb", self.controller.adb_info, "Android Debug Bridge version "),
             ("scrcpy", self.controller.scrcpy_info, "scrcpy "),

@@ -194,6 +194,47 @@ class TestValidRoundTrip:
 
 
 class TestSecretExclusion:
+    def test_round_trip_exports_only_step_outcomes_and_excluded_count(self, tmp_path):
+        run = {
+            "status": "failed",
+            "execution_plan": {
+                "route": "usb",
+                "adb_server_instance": "PRIVATE_INSTANCE",
+                "excluded": [{"device_id": "PRIVATE_SERIAL", "reason": "PRIVATE_EXCLUSION"}],
+            },
+            "targets": [{
+                "device_id": "PRIVATE_TARGET", "status": "failed",
+                "result": {
+                    "steps": [
+                        {"id": "transport", "status": "succeeded", "transport_id": "PRIVATE_TRANSPORT"},
+                        {"id": "network", "status": "skipped", "summary": "PRIVATE_NETWORK"},
+                        {"id": "frame", "status": "failed", "code": "INVALID_FRAME", "path": "PRIVATE_PATH"},
+                    ],
+                },
+            }],
+        }
+        report = build_support_report(setup=VALID_SETUP, versions={"desktop": "1.0.15"}, run=run)
+        assert report["versions"]["desktop"] == "1.0.15"
+        assert report["run"]["scope"] == {"route": "usb", "excluded_count": 1}
+        assert report["run"]["targets"][0]["result"]["steps"] == [
+            {"id": "transport", "status": "succeeded"},
+            {"id": "network", "status": "skipped"},
+            {"id": "frame", "status": "failed", "code": "INVALID_FRAME"},
+        ]
+        assert "PRIVATE_" not in json.dumps(report)
+
+        report["run"]["scope"]["raw_reason"] = "PRIVATE_REASON"
+        report["run"]["targets"][0]["result"]["steps"][0]["raw_output"] = "PRIVATE_OUTPUT"
+        path = write_support_archive(tmp_path / "report.zip", report)
+        archive = _read_zip_json(path)
+        assert "PRIVATE_" not in json.dumps(archive)
+        assert archive["run"]["scope"] == {"route": "usb", "excluded_count": 1}
+
+        report["run"]["targets"][0]["result"]["steps"][0]["id"] = "PRIVATE_ID"
+        with pytest.raises(ValueError, match="result.steps.id"):
+            write_support_archive(path, report)
+        assert _read_zip_json(path) == archive
+
     def test_extra_top_level_setup_keys_excluded(self):
         setup = {**VALID_SETUP, "token": "SECRET_TOKEN_123", "serial": "DEADBEEF"}
         report = build_support_report(setup=setup, versions=VALID_VERSIONS)

@@ -994,6 +994,7 @@ def test_usb_setup_uses_current_inventory_and_exports_previewed_report(tk_root, 
         widgets = list(contents(preview))
         raw = next(widget for widget in widgets if isinstance(widget, tk.Text)).get("1.0", "end-1c")
         assert "PRIVATE_" not in raw
+        assert json.loads(raw)["versions"]["desktop"] == app.version_label.cget("text")
         target = tmp_path / "diagnostics.zip"
         assert not target.exists()
         save = next(widget for widget in widgets
