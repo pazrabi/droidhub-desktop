@@ -194,12 +194,6 @@ class PhoneSection:
         if self.phone_card.get_device_id() == serial and self.phone_card.is_open_screen_enabled():
             self._open_park_screen(serial)
 
-    def _open_network_from_card(self, serial: str) -> None:
-        self.network_view.refresh()
-        self.network_view.select_phone(serial)
-        self.notebook.select(self.network_view)
-        self._on_preview_tab_changed(None)
-
     def _show_phone_diagnostics(self, serial: str) -> None:
         self._preview_support_report(parent=self.root, serial=serial)
 

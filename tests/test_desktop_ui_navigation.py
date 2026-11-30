@@ -113,6 +113,12 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
         self.assertEqual(self.app.notebook.select(), str(self.app.preview_grid))
         self.assertIs(self.app.park_view, self.app.preview_grid)
 
+    def test_network_uses_the_same_vault_as_the_vault_tab(self) -> None:
+        app = self.app
+        with patch("desktop.app_ui.vault.choose_http_proxy", return_value="proxy.example.test:3128") as picker:
+            self.assertEqual(app.network_view._get_saved_proxy(app.network_view), "proxy.example.test:3128")
+            picker.assert_called_once_with(app.network_view, app.vault_view.store)
+
     def test_menu_extra_lists_tools_and_help(self) -> None:
         """Проверяет порядок инструментов и справки в меню «Дополнительно»."""
         menu = self.app.extra_menu

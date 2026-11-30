@@ -9,30 +9,29 @@ from pathlib import Path
 from tkinter import ttk
 
 from desktop import __version__, theme
-from desktop.adb_client import AdbClient
 from desktop.app_ui.hub import DEFAULT_HUB_URL as DEFAULT_HUB_URL
 from desktop.app_ui.hub import HubSection
+from desktop.app_ui.network import NetworkSection
 from desktop.app_ui.phone import PhoneSection
 from desktop.app_ui.scenarios import ScenarioSection
 from desktop.app_ui.screens import ScreenSection
 from desktop.app_ui.tools import ToolsSection
 from desktop.app_ui.usb import USBSection
+from desktop.app_ui.vault import VaultSection
 from desktop.controller import AppController
 from desktop.device_groups import DeviceGroupStore
 from desktop.hub_client import HubDevice
 from desktop.hub_connection_settings import HubConnectionStore
 from desktop.link_panel import DeviceLinkPanel
 from desktop.link_storage import get_default_storage_dir
-from desktop.network_service import NetworkService
-from desktop.network_view import NetworkView
 from desktop.preview_grid import PreviewGrid
 from desktop.proxy_dialog import USBProxyDialog
 from desktop.usb_setup_view import UsbSetupView
-from desktop.vault_store import VaultStore
-from desktop.vault_view import VaultView, choose_http_proxy
 
 
-class DesktopApp(HubSection, ScenarioSection, ScreenSection, PhoneSection, ToolsSection, USBSection):
+class DesktopApp(
+    HubSection, ScenarioSection, ScreenSection, PhoneSection, ToolsSection, USBSection, NetworkSection, VaultSection,
+):
     """Главное окно DroidHub и жизненный цикл его разделов."""
 
     def __init__(
@@ -178,23 +177,9 @@ class DesktopApp(HubSection, ScenarioSection, ScreenSection, PhoneSection, Tools
 
         self._create_scenario_widgets()
 
-        self.vault_store = VaultStore(allow_prompt=True)
-        self.network_service = NetworkService()
-        self.network_view = NetworkView(
-            self.notebook,
-            service=self.network_service,
-            get_adb=lambda: AdbClient(self.controller.adb_info.path) if self.controller.adb_info.found and self.controller.adb_info.path else None,
-            get_devices=lambda: list(self._link_usb_devices),
-            get_device_label=lambda serial: (
-                self._local_device_names.get(serial)
-                or self._accepted_device_names.get(serial)
-                or serial
-            ),
-            get_saved_proxy=lambda parent: choose_http_proxy(parent, self.vault_store),
-        )
+        self._create_vault_widgets()
+        self._create_network_widgets(get_saved_proxy=self._choose_saved_http_proxy)
         self.notebook.add(self.network_view, text="Сеть")
-
-        self.vault_view = VaultView(self.notebook, store=self.vault_store)
         self.notebook.add(self.vault_view, text="Хранилище")
 
         self._create_inspector_widgets()
