@@ -17,14 +17,17 @@ class FakeAndroid:
         self.devices = [phone(), phone("USB_B", "12")]
         self.values = {}
         self.writes = []
+        self.reads = []
         self.fail_readback = False
         self.after_write = None
+        self.instance = "a" * 64
 
     def list_devices(self):
         return self.devices
 
     def setting(self, _adb, transport, key, value=None):
         if value is None:
+            self.reads.append((transport, key))
             if self.fail_readback and self.writes and key == "http_proxy":
                 raise USBProxyError("Нет ответа")
             return self.values.get((transport, key), "null")
@@ -38,6 +41,7 @@ class FakeAndroid:
 def android(tmp_path, monkeypatch):
     adb = FakeAndroid()
     monkeypatch.setattr("desktop.network_profiles._setting", adb.setting)
+    monkeypatch.setattr("desktop.usb_proxy.local_adb_server_instance", lambda: adb.instance)
     return adb, tmp_path / "network-profiles.sqlite3"
 
 
@@ -77,6 +81,46 @@ def test_read_after_restart_resolves_unknown_and_restores(android):
     assert recovered.run(["USB_A"], "read")[0].status == "read"
     assert recovered.run(["USB_A"], "restore")[0].status == "restored"
     assert adb.values["11", "http_proxy"] == ":0"
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_server_change_after_intent_before_command_preserves_journal(android, monkeypatch, existing):
+    adb, path = android
+    profiles = NetworkProfiles(adb, path)
+    if existing:
+        assert profiles.run(["USB_A"], "apply", "previous.example:80")[0].ok
+    else:
+        assert profiles.run(["USB_A"], "read")[0].ok
+    adb.writes.clear()
+    with sqlite3.connect(path) as db:
+        previous = db.execute("SELECT * FROM proxy_state").fetchall()
+
+    def instance_after_intent():
+        with sqlite3.connect(path) as db:
+            pending = db.execute("SELECT requested FROM proxy_state WHERE serial = 'USB_A'").fetchone()
+        return "b" * 64 if pending and pending[0] else adb.instance
+
+    monkeypatch.setattr("desktop.usb_proxy.local_adb_server_instance", instance_after_intent)
+    result, = profiles.run(["USB_A"], "apply", "new.example:80")
+    assert result.status == "failed"
+    assert "Экземпляр ADB изменился" in result.message
+    assert adb.writes == []
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT * FROM proxy_state").fetchall() == previous
+
+
+def test_server_change_after_command_keeps_intent_and_skips_readback(android):
+    adb, path = android
+    adb.after_write = lambda: setattr(adb, "instance", "b" * 64)
+    profiles = NetworkProfiles(adb, path)
+
+    result, = profiles.run(["USB_A"], "apply", "new.example:80")
+    assert result.status == "unknown"
+    assert adb.writes == [("11", "http_proxy", "new.example:80")]
+    assert adb.reads.count(("11", "http_proxy")) == 1
+    assert profiles.run(["USB_A"], "clear")[0].status == "unknown"
+    assert len(adb.writes) == 1
+    assert profiles.run(["USB_A"], "read")[0].observed == "new.example:80"
 
 
 def test_group_cancellation_and_external_change_leave_other_phone_intact(android):

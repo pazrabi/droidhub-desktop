@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from ipaddress import IPv4Address
 import re
 import subprocess
 
 from desktop.adb_client import AdbClient, AdbClientError, DeviceInfo, has_transport_conflict
+from desktop.adb_server_instance import local_adb_server_instance
 from desktop.link_service import is_valid_usb_device
 from desktop.process_flags import NO_CONSOLE
 
@@ -59,6 +60,24 @@ def _target(devices: Sequence[DeviceInfo], serial: str) -> str:
     return transport
 
 
+def _check_proxy_server(instance: str | None) -> None:
+    if local_adb_server_instance() != instance:
+        raise USBProxyError("Экземпляр ADB изменился. Перечитайте настройки телефона.")
+
+
+def _capture_proxy_inventory(adb: AdbClient) -> tuple[list[DeviceInfo], str | None]:
+    before = local_adb_server_instance()
+    devices = adb.list_devices()
+    instance = local_adb_server_instance()
+    if before is None and instance is not None:
+        # Listing can start the local ADB server.
+        devices = adb.list_devices()
+        _check_proxy_server(instance)
+    elif before != instance:
+        raise USBProxyError("Экземпляр ADB изменился. Перечитайте настройки телефона.")
+    return devices, instance
+
+
 def _setting(adb: AdbClient, transport: str, key: str, value: str | None = None) -> str:
     command = [adb.adb_path, "-t", transport, "shell", "settings"]
     if value is None:
@@ -78,20 +97,20 @@ def _setting(adb: AdbClient, transport: str, key: str, value: str | None = None)
     return result.stdout.decode("utf-8", errors="replace").strip()
 
 
-def _device_action(adb: AdbClient, transport: str, action: str, endpoint: str | None) -> str:
-    pac = _setting(adb, transport, "global_http_proxy_pac")
+def _device_action(setting: Callable[..., str], action: str, endpoint: str | None) -> str:
+    pac = setting("global_http_proxy_pac")
     if pac not in UNSET_PROXY:
         if action == "read":
             return "Настроен PAC-прокси."
         raise USBProxyError("На телефоне настроен PAC-прокси. Сначала снимите эту настройку в Android.")
 
-    current = _setting(adb, transport, "http_proxy")
+    current = setting("http_proxy")
     if current in UNSET_PROXY:
-        host = _setting(adb, transport, "global_http_proxy_host")
+        host = setting("global_http_proxy_host")
         if host not in UNSET_PROXY:
             if action != "read":
                 raise USBProxyError("Прокси задан другой настройкой Android. Измените её на телефоне.")
-            port = _setting(adb, transport, "global_http_proxy_port")
+            port = setting("global_http_proxy_port")
             configured = f"{host}:{port}"
             return configured if validate_proxy_endpoint(configured) else "Прокси задан в Android."
 
@@ -102,8 +121,8 @@ def _device_action(adb: AdbClient, transport: str, action: str, endpoint: str | 
 
     desired = endpoint if action == "apply" else ":0"
     assert desired is not None
-    _setting(adb, transport, "http_proxy", desired)
-    if _setting(adb, transport, "http_proxy") != desired:
+    setting("http_proxy", desired)
+    if setting("http_proxy") != desired:
         raise USBProxyError("Android не подтвердил запись. Обновите состояние телефона.")
     return f"Сохранено {desired}" if action == "apply" else "Глобальный прокси сброшен."
 
@@ -124,7 +143,9 @@ def run_proxy_action(
         return [ProxyResult(serial, False, "Введите HTTP-прокси в формате host:port.") for serial in unique]
 
     try:
-        devices = adb.list_devices()
+        devices, instance = _capture_proxy_inventory(adb)
+    except USBProxyError as exc:
+        return [ProxyResult(serial, False, str(exc)) for serial in unique]
     except (AdbClientError, OSError):
         return [ProxyResult(serial, False, "Не удалось получить список USB-телефонов.") for serial in unique]
 
@@ -134,7 +155,14 @@ def run_proxy_action(
             transport = _target(devices, serial)
             if action != "read" and _target(adb.list_devices(), serial) != transport:
                 raise USBProxyError("USB-подключение изменилось. Повторите действие.")
-            message = _device_action(adb, transport, action, endpoint)
+
+            def setting(key: str, value: str | None = None) -> str:
+                _check_proxy_server(instance)
+                result = _setting(adb, transport, key, value)
+                _check_proxy_server(instance)
+                return result
+
+            message = _device_action(setting, action, endpoint)
             results.append(ProxyResult(serial, True, message))
         except USBProxyError as exc:
             results.append(ProxyResult(serial, False, str(exc)))

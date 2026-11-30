@@ -8,6 +8,11 @@ from desktop.adb_client import AdbClient, DeviceInfo
 from desktop.usb_proxy import run_proxy_action, validate_proxy_endpoint
 
 
+@pytest.fixture(autouse=True)
+def isolate_server_probe(monkeypatch):
+    monkeypatch.setattr("desktop.usb_proxy.local_adb_server_instance", lambda: None)
+
+
 @pytest.mark.parametrize(
     "value,valid",
     [
