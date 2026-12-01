@@ -16,6 +16,7 @@ from typing import Protocol
 from desktop.android_network import NetworkInspectionResult
 from desktop.network_profiles import NetworkProfiles, NetworkResult
 from desktop.route_check import RouteCheckResult
+from desktop.edit_shortcuts import bind_edit_shortcuts
 from desktop.usb_proxy import validate_proxy_endpoint
 
 
@@ -76,11 +77,13 @@ class USBProxyDialog(tk.Toplevel):
         *, excluded: Sequence[str] = (), profiles: NetworkProfiles,
         read_network: Callable[[str], NetworkInspectionResult] | None = None,
         verify_route: RunRouteCheck | None = None,
+        get_saved_proxy: Callable[[tk.Misc], str | None] | None = None,
     ) -> None:
         super().__init__(parent)
         self._run_action = run_action
         self._read_network = read_network
         self._verify_route = verify_route
+        self._get_saved_proxy = get_saved_proxy
         self._route_results: dict[str, RouteCheckResult] = {}
         self._network_results: dict[str, NetworkInspectionResult] = {}
         self._profiles = profiles
@@ -106,8 +109,11 @@ class USBProxyDialog(tk.Toplevel):
         self.entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
         paste = ttk.Button(address, text="Вставить", command=self._paste)
         paste.pack(side=tk.LEFT)
-        if self.tk.call("tk", "windowingsystem") == "aqua":
-            self.entry.bind("<Command-v>", self._paste)
+        bind_edit_shortcuts(self.entry)
+        pick = None
+        if get_saved_proxy is not None:
+            pick = ttk.Button(address, text="Из Хранилища…", command=self._use_saved_proxy)
+            pick.pack(side=tk.LEFT, padx=(8, 0))
 
         saved = ttk.Frame(body)
         saved.pack(fill=tk.X, pady=(0, 8))
@@ -182,6 +188,8 @@ class USBProxyDialog(tk.Toplevel):
         self._cancel.pack(side=tk.RIGHT, padx=6)
         self._cancel.state(["disabled"])
         self._controls = (self.entry, paste, self._saved_profile, save, read, apply, clear, restore)
+        if pick is not None:
+            self._controls += (pick,)
         if inspect is not None:
             self._controls += (inspect,)
         if verify is not None:
@@ -250,6 +258,12 @@ class USBProxyDialog(tk.Toplevel):
     def _use_profile(self, _event: tk.Event) -> None:
         endpoint = self._saved_endpoints.get(self._saved_profile.get())
         if endpoint is not None:
+            self.entry.delete(0, tk.END)
+            self.entry.insert(0, endpoint)
+
+    def _use_saved_proxy(self) -> None:
+        if self._get_saved_proxy is not None and (endpoint := self._get_saved_proxy(self)) is not None:
+            self._saved_profile.set("")
             self.entry.delete(0, tk.END)
             self.entry.insert(0, endpoint)
 

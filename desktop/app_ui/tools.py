@@ -58,6 +58,7 @@ class ToolsSection:
             self.root, targets, run_action, excluded=excluded, profiles=profiles,
             read_network=partial(inspect_android_network, adb),
             verify_route=partial(verify_android_route, adb),
+            get_saved_proxy=self._choose_saved_http_proxy,
         )
         self._open_dialogs.append(window)
         window.bind("<Destroy>", lambda event: self._on_dialog_destroy(event, window), add="+")

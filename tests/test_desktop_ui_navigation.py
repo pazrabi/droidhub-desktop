@@ -450,6 +450,28 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
             self.assertTrue(view.start_run())
             start.assert_called_once_with(["USB_ONE"], scenario="package_check", package="com.example.app")
 
+    def test_saved_account_fills_id_and_requires_new_confirmation(self) -> None:
+        device = make_device("USB_ONE")
+        device.transport_id = "7"
+        self.app._render_devices([device])
+        self.app._open_script_by_id("account_warmup")
+        view = self.app.scripts_view
+        view.set_targets([{"device_id": "USB_ONE", "name": "Телефон"}])
+        view.confirm_scope(True)
+        self.assertTrue(view.is_scope_confirmed())
+
+        account_id = "a" * 32
+        picker_button = next(widget for widget in view._custom_controls if isinstance(widget, ttk.Button))
+        with patch("desktop.app_ui.vault.choose_account", return_value=account_id) as choose:
+            picker_button.invoke()
+            choose.assert_called_once_with(view._custom_controls[0], self.app.vault_view.store)
+        self.assertEqual(view._custom_params["account_entry_id"].get(), account_id)
+        self.assertFalse(view.is_scope_confirmed())
+        view.confirm_scope(True)
+        with patch.object(view, "on_start_scenario") as start:
+            self.assertTrue(view.start_run())
+            self.assertEqual(start.call_args.kwargs["account_entry_id"], account_id)
+
     def test_new_run_leaves_the_queued_report_available_in_history(self) -> None:
         report = {
             "run_id": "queue-id", "scenario": "package_check", "status": "queued",

@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
+import tkinter as tk
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from queue import Empty, SimpleQueue
-import tkinter as tk
 from tkinter import messagebox, ttk
 from typing import Any
 
 from desktop import theme
 from desktop.adb_client import AdbClient, DeviceInfo
+from desktop.edit_shortcuts import bind_edit_shortcuts
 from desktop.network_service import (
     CascadeHealthReport,
     DiagnosticReport,
@@ -141,6 +142,7 @@ class _BindingDialog(tk.Toplevel):
         cascades: Sequence[CascadeProfile],
         on_save: Callable[[PhoneNetworkBinding], None],
         get_saved_proxy: Callable[[tk.Misc], str | None] | None = None,
+        get_saved_vless: Callable[[tk.Misc], str | None] | None = None,
     ) -> None:
         super().__init__(parent)
         self._serial = serial
@@ -171,6 +173,7 @@ class _BindingDialog(tk.Toplevel):
         self.country_var = tk.StringVar(value=b.expected_country)
         self.rotation_var = tk.StringVar(value=b.rotation_url)
         self._get_saved_proxy = get_saved_proxy
+        self._get_saved_vless = get_saved_vless
 
         rows = [
             ("Слот (напр. phone-01)", ttk.Entry(body, textvariable=self.slot_var)),
@@ -183,6 +186,8 @@ class _BindingDialog(tk.Toplevel):
         for idx, (label, widget) in enumerate(rows):
             ttk.Label(body, text=label).grid(row=idx, column=0, sticky="w", pady=4, padx=(0, 12))
             widget.grid(row=idx, column=1, sticky="ew", pady=4)
+            if isinstance(widget, ttk.Entry):
+                bind_edit_shortcuts(widget)
         if get_saved_proxy is not None:
             ttk.Button(body, text="Из Хранилища…", command=self._use_saved_proxy).grid(
                 row=3, column=2, sticky=tk.W, padx=(8, 0),
@@ -196,6 +201,11 @@ class _BindingDialog(tk.Toplevel):
         )
         self.vless_text.grid(row=len(rows), column=1, sticky="ew", pady=4)
         self.vless_text.insert("1.0", b.vless_uri)
+        bind_edit_shortcuts(self.vless_text)
+        if get_saved_vless is not None:
+            ttk.Button(body, text="Из Хранилища…", command=self._use_saved_vless).grid(
+                row=len(rows), column=2, sticky=tk.NW, padx=(8, 0), pady=4,
+            )
 
         btns = ttk.Frame(body)
         btns.grid(row=len(rows) + 1, column=0, columnspan=2, sticky="e", pady=(12, 0))
@@ -206,6 +216,12 @@ class _BindingDialog(tk.Toplevel):
         if self._get_saved_proxy is not None and (endpoint := self._get_saved_proxy(self)) is not None:
             self.mode_var.set("http_proxy")
             self.endpoint_var.set(endpoint)
+
+    def _use_saved_vless(self) -> None:
+        if self._get_saved_vless is not None and (uri := self._get_saved_vless(self)) is not None:
+            self.mode_var.set("vless_cascade")
+            self.vless_text.delete("1.0", "end")
+            self.vless_text.insert("1.0", uri)
 
     def _save(self) -> None:
         cascade_id = self._cascade_map.get(self.cascade_var.get(), "")
@@ -296,6 +312,7 @@ class NetworkView(ttk.Frame):
         get_devices: Callable[[], Sequence[DeviceInfo]],
         get_device_label: Callable[[str], str] | None = None,
         get_saved_proxy: Callable[[tk.Misc], str | None] | None = None,
+        get_saved_vless: Callable[[tk.Misc], str | None] | None = None,
     ) -> None:
         super().__init__(parent, padding=(18, 12, 18, 12))
         self.service = service or NetworkService()
@@ -303,6 +320,7 @@ class NetworkView(ttk.Frame):
         self._get_devices = get_devices
         self._get_device_label = get_device_label or (lambda s: s)
         self._get_saved_proxy = get_saved_proxy
+        self._get_saved_vless = get_saved_vless
         self._executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="DroidHubNet")
         self._events: SimpleQueue[tuple[str, Any]] = SimpleQueue()
         self._poll_id: str | None = None
@@ -540,6 +558,7 @@ class NetworkView(ttk.Frame):
             cascades,
             on_save=self._save_binding,
             get_saved_proxy=self._get_saved_proxy,
+            get_saved_vless=self._get_saved_vless,
         )
 
     def _save_binding(self, binding: PhoneNetworkBinding) -> None:

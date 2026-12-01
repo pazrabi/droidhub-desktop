@@ -2,25 +2,25 @@
 
 from __future__ import annotations
 
-from base64 import b64decode, b64encode
-from contextlib import contextmanager
 import ctypes as ct
-from ctypes import wintypes
-from dataclasses import asdict, dataclass, field, replace
 import json
 import os
-from pathlib import Path
 import sys
+from base64 import b64decode, b64encode
+from collections.abc import Collection
+from contextlib import contextmanager
+from ctypes import wintypes
+from dataclasses import asdict, dataclass, field, replace
+from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Protocol
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from desktop.file_lock import ReadinessBusyError, claim_file_lock
 from desktop.hub_connection_settings import HubSettingsError, MacOSKeychain
 from desktop.link_storage import get_default_storage_dir
-from desktop.file_lock import ReadinessBusyError, claim_file_lock
 from desktop.usb_proxy import validate_proxy_endpoint
-
 
 ACCOUNT_FOLDERS = {"youtube": "YouTube", "tiktok": "TikTok", "instagram": "Instagram", "google": "Google"}
 PROXY = "proxy"
@@ -153,6 +153,17 @@ class VaultEntry:
         except ValueError:
             return None
 
+    def vless_uri(self) -> str | None:
+        if self.folder != PROXY:
+            return None
+        try:
+            url = urlsplit(self.proxy_url)
+            if url.scheme == "vless" and url.username and url.hostname and url.port:
+                return self.proxy_url
+        except ValueError:
+            pass
+        return None
+
 
 class VaultStore:
     """Read by stable ID; update the encrypted snapshot with optimistic revisions."""
@@ -175,8 +186,14 @@ class VaultStore:
     def list_entries(self, folder: str) -> list[VaultEntry]:
         if folder not in FOLDERS:
             raise VaultError("Папка хранилища не найдена.")
+        return self._list_entries((folder,))
+
+    def list_accounts(self) -> list[VaultEntry]:
+        return self._list_entries(ACCOUNT_FOLDERS)
+
+    def _list_entries(self, folders: Collection[str]) -> list[VaultEntry]:
         return sorted(
-            (entry for entry in self._load().values() if entry.folder == folder),
+            (entry for entry in self._load().values() if entry.folder in folders),
             key=lambda entry: (entry.title.casefold(), entry.id),
         )
 

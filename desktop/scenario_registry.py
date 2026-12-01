@@ -141,7 +141,7 @@ SCENARIOS = MappingProxyType({
                     "", pattern=re.compile(r"(?:[A-Z]{2}|ANY_FOREIGN)?"), label="Страна прокси",
                 ),
             }),
-            catalog_description="Выберите один телефон и скопируйте ID записи аккаунта из Хранилища.",
+            catalog_description="Выберите один телефон и аккаунт из Хранилища прямо в форме.",
             required_capabilities=("authorized_usb", "usb_input"),
             max_targets=1,
         ),

@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 import tkinter as tk
+from collections.abc import Callable
 from tkinter import messagebox, simpledialog, ttk
 
 from desktop import theme
 from desktop.edit_shortcuts import bind_edit_shortcuts
-from desktop.vault_store import ACCOUNT_FOLDERS, FOLDERS, PROXY, VaultEntry, VaultError, VaultStore
-
+from desktop.vault_store import (
+    ACCOUNT_FOLDERS,
+    FOLDERS,
+    PROXY,
+    VaultEntry,
+    VaultError,
+    VaultStore,
+)
 
 _ACCOUNT_FIELDS = (
     ("login", "Логин или email"),
@@ -27,7 +33,7 @@ class VaultView(ttk.Frame):
         self.store = store
         self._active = False
         self._entries: dict[str, VaultEntry] = {}
-        self._revealed = False
+        self._revealed = True
 
         top = ttk.Frame(self)
         top.pack(fill=tk.X, pady=(0, 10))
@@ -80,7 +86,7 @@ class VaultView(ttk.Frame):
         self.details.pack(fill=tk.BOTH, expand=True)
         actions = ttk.Frame(detail)
         actions.pack(fill=tk.X, pady=(10, 0))
-        self.reveal_button = ttk.Button(actions, text="Показать", command=self._toggle_reveal)
+        self.reveal_button = ttk.Button(actions, text="Скрыть", command=self._toggle_reveal)
         self.reveal_button.pack(side=tk.LEFT)
         self.edit_button = ttk.Button(actions, text="Изменить", command=self._edit)
         self.edit_button.pack(side=tk.LEFT, padx=6)
@@ -99,7 +105,6 @@ class VaultView(ttk.Frame):
 
     def deactivate(self) -> None:
         self._active = False
-        self._revealed = False
         self._entries.clear()
         self.records.delete(*self.records.get_children())
         self._show_entry()
@@ -119,16 +124,19 @@ class VaultView(ttk.Frame):
     def _copy_account_id(self) -> None:
         entry = self._entry()
         if entry is not None and entry.folder in ACCOUNT_FOLDERS:
-            self.clipboard_clear()
-            self.clipboard_append(entry.id)
+            try:
+                self.clipboard_clear()
+                self.clipboard_append(entry.id)
+            except tk.TclError:
+                self.status.configure(text="Не удалось скопировать ID.", style="Danger.TLabel")
+            else:
+                self.status.configure(text="ID скопирован.", style="Status.TLabel")
 
     def _record_selected(self, _event: tk.Event) -> None:
-        self._revealed = False
         self._show_entry()
 
     def refresh(self, select: str | None = None) -> None:
         folder = self._folder()
-        self._revealed = False
         self.records.delete(*self.records.get_children())
         self._entries.clear()
         self.folder_title.configure(text=FOLDERS.get(folder, "Аккаунты"))
@@ -173,7 +181,7 @@ class VaultView(ttk.Frame):
         self._show_entry()
 
     def _new(self) -> None:
-        _EntryDialog(self, self.store, self._folder(), on_saved=self.refresh)
+        _EntryDialog(self, self.store, self._folder(), on_saved=self.refresh, show_private=self._revealed)
 
     def _edit_clicked(self, _event: tk.Event) -> str:
         self._edit()
@@ -182,7 +190,7 @@ class VaultView(ttk.Frame):
     def _edit(self) -> None:
         entry = self._entry()
         if entry:
-            _EntryDialog(self, self.store, entry.folder, previous=entry, on_saved=self.refresh)
+            _EntryDialog(self, self.store, entry.folder, previous=entry, on_saved=self.refresh, show_private=self._revealed)
 
     def _delete(self) -> None:
         entry = self._entry()
@@ -199,7 +207,7 @@ class VaultView(ttk.Frame):
 class _EntryDialog(tk.Toplevel):
     def __init__(
         self, parent: tk.Misc, store: VaultStore, folder: str, *,
-        on_saved: Callable[[str], None], previous: VaultEntry | None = None,
+        on_saved: Callable[[str], None], previous: VaultEntry | None = None, show_private: bool = True,
     ) -> None:
         super().__init__(parent)
         self._store = store
@@ -221,7 +229,7 @@ class _EntryDialog(tk.Toplevel):
         for row, (key, label) in enumerate(fields):
             ttk.Label(body, text=label).grid(row=row, column=0, sticky=tk.W, padx=(0, 14), pady=4)
             secret = key in _PRIVATE_FIELDS
-            widget = ttk.Entry(body, show="•" if secret else "")
+            widget = ttk.Entry(body, show="•" if secret and not show_private else "")
             bind_edit_shortcuts(widget)
             widget.insert(0, getattr(previous, key, ""))
             widget.grid(row=row, column=1, sticky="ew", pady=4)
@@ -232,10 +240,10 @@ class _EntryDialog(tk.Toplevel):
                 widget.bind("<<Cut>>", self._guard_masked_selection)
 
         row = len(fields)
-        self._shown = tk.BooleanVar(master=self)
-        ttk.Checkbutton(body, text="Показать скрытое поле", variable=self._shown, command=self._reveal).grid(
-            row=row, column=1, sticky=tk.W, pady=4,
-        )
+        self._shown = tk.BooleanVar(master=self, value=show_private)
+        self._visibility_button = ttk.Button(body, command=self._toggle_reveal)
+        self._visibility_button.grid(row=row, column=1, sticky=tk.W, pady=4)
+        self._reveal()
         ttk.Label(body, text="Заметки").grid(row=row + 1, column=0, sticky=tk.NW, pady=4)
         self._notes = tk.Text(
             body, height=4, width=35, wrap="word", bg=theme.RECESS, fg=theme.TEXT,
@@ -252,7 +260,12 @@ class _EntryDialog(tk.Toplevel):
         self.grab_set()
         self._inputs["title"].focus_set()
 
+    def _toggle_reveal(self) -> None:
+        self._shown.set(not self._shown.get())
+        self._reveal()
+
     def _reveal(self) -> None:
+        self._visibility_button.configure(text="Скрыть" if self._shown.get() else "Показать")
         for widget in self._secrets:
             widget.configure(show="" if self._shown.get() else "•")
 
@@ -274,20 +287,27 @@ class _EntryDialog(tk.Toplevel):
         self._on_saved(entry.id)
 
 
-class _ProxyPicker(simpledialog.Dialog):
-    def __init__(self, parent: tk.Misc, entries: list[VaultEntry]) -> None:
+class _VaultPicker(simpledialog.Dialog):
+    def __init__(self, parent: tk.Misc, entries: list[VaultEntry], *, title: str) -> None:
         self._entries = entries
-        super().__init__(parent, "HTTP-прокси из Хранилища")
+        super().__init__(parent, title)
 
     def body(self, master: tk.Misc) -> tk.Listbox:
+        body = ttk.Frame(master, padding=(12, 10))
+        body.pack(fill=tk.BOTH, expand=True)
         self._list = tk.Listbox(
-            master, bg=theme.RECESS, fg=theme.TEXT, selectbackground=theme.SELECTED, exportselection=False,
-            height=min(len(self._entries), 8), width=44,
+            body, bg=theme.RECESS, fg=theme.TEXT, selectbackground=theme.SELECTED, exportselection=False,
+            height=min(len(self._entries), 8), width=48,
         )
+        scroll = ttk.Scrollbar(body, orient=tk.VERTICAL, command=self._list.yview)
+        scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self._list.configure(yscrollcommand=scroll.set)
         for entry in self._entries:
-            self._list.insert("end", entry.title)
-        self._list.pack(fill=tk.BOTH, expand=True, padx=12, pady=10)
+            label = entry.title if entry.folder == PROXY else f"{FOLDERS[entry.folder]} · {entry.title}"
+            self._list.insert("end", label)
+        self._list.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self._list.selection_set(0)
+        self._list.bind("<Double-1>", self.ok)
         return self._list
 
     def apply(self) -> None:
@@ -296,24 +316,50 @@ class _ProxyPicker(simpledialog.Dialog):
             self.result = self._entries[selected[0]].id
 
 
-def choose_http_proxy(parent: tk.Misc, store: VaultStore) -> str | None:
-    """Let the operator choose a saved address supported by Android."""
+def _choose_value(
+    parent: tk.Misc, store: VaultStore, *,
+    load: Callable[[], list[VaultEntry]], value: Callable[[VaultEntry], str | None],
+    title: str, empty_message: str,
+) -> str | None:
     prior_grab = parent.grab_current()
     try:
-        entries = [entry for entry in store.list_entries(PROXY) if entry.http_endpoint() is not None]
+        entries = [entry for entry in load() if value(entry) is not None]
         if not entries:
-            messagebox.showinfo("Хранилище", "Нет HTTP-прокси с адресом host:port без авторизации.", parent=parent)
+            messagebox.showinfo("Хранилище", empty_message, parent=parent)
             return None
-        selected_id = _ProxyPicker(parent, entries).result
+        selected_id = _VaultPicker(parent, entries, title=title).result
         if selected_id is not None:
             entry = store.get(selected_id)
-            endpoint = entry.http_endpoint() if entry is not None else None
-            if endpoint is not None:
-                return endpoint
-            raise VaultError("Запись изменилась. Выберите прокси заново.")
+            selected = value(entry) if entry is not None else None
+            if selected is not None:
+                return selected
+            raise VaultError("Запись изменилась. Выберите её заново.")
     except VaultError as exc:
         messagebox.showerror("Хранилище", str(exc), parent=parent)
     finally:
         if prior_grab is not None and prior_grab.winfo_exists():
             prior_grab.grab_set()
     return None
+
+
+def choose_account(parent: tk.Misc, store: VaultStore) -> str | None:
+    return _choose_value(
+        parent, store, load=store.list_accounts,
+        value=lambda entry: entry.id if entry.folder in ACCOUNT_FOLDERS and entry.login else None,
+        title="Аккаунт из Хранилища", empty_message="Нет сохранённых аккаунтов с логином.",
+    )
+
+
+def choose_http_proxy(parent: tk.Misc, store: VaultStore) -> str | None:
+    return _choose_value(
+        parent, store, load=lambda: store.list_entries(PROXY), value=VaultEntry.http_endpoint,
+        title="HTTP-прокси Android из Хранилища",
+        empty_message="Для этого поля нужен HTTP-прокси без авторизации в формате host:port.",
+    )
+
+
+def choose_vless_proxy(parent: tk.Misc, store: VaultStore) -> str | None:
+    return _choose_value(
+        parent, store, load=lambda: store.list_entries(PROXY), value=VaultEntry.vless_uri,
+        title="VLESS из Хранилища", empty_message="Нет сохранённых ссылок vless:// с адресом и портом.",
+    )

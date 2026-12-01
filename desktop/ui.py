@@ -178,7 +178,9 @@ class DesktopApp(
         self._create_scenario_widgets()
 
         self._create_vault_widgets()
-        self._create_network_widgets(get_saved_proxy=self._choose_saved_http_proxy)
+        self._create_network_widgets(
+            get_saved_proxy=self._choose_saved_http_proxy, get_saved_vless=self._choose_saved_vless_proxy,
+        )
         self.notebook.add(self.network_view, text="Сеть")
         self.notebook.add(self.vault_view, text="Хранилище")
 

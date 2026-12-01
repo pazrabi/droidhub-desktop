@@ -65,6 +65,7 @@ class ScenarioSection:
             on_cancel=self._cancel_readiness,
             on_retry=self._retry_readiness,
             on_new_run=self._new_readiness_run,
+            get_saved_account=self._choose_saved_account,
         )
         self.history_view = RunHistoryView(
             self.tab_scripts,

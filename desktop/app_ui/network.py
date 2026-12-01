@@ -13,7 +13,10 @@ from desktop.network_view import NetworkView
 class NetworkSection:
     """Создаёт вкладку сети и открывает настройки выбранного телефона."""
 
-    def _create_network_widgets(self, *, get_saved_proxy: Callable[[tk.Misc], str | None]) -> None:
+    def _create_network_widgets(
+        self, *, get_saved_proxy: Callable[[tk.Misc], str | None],
+        get_saved_vless: Callable[[tk.Misc], str | None],
+    ) -> None:
         self.network_service = NetworkService()
         self.network_view = NetworkView(
             self.notebook,
@@ -26,6 +29,7 @@ class NetworkSection:
                 or serial
             ),
             get_saved_proxy=get_saved_proxy,
+            get_saved_vless=get_saved_vless,
         )
 
     def _network_adb_client(self) -> AdbClient | None:

@@ -16,6 +16,7 @@ from tkinter import ttk
 from typing import Any, Callable, Mapping, Sequence
 
 from desktop import theme
+from desktop.edit_shortcuts import bind_edit_shortcuts
 from desktop.readiness_scenario import FULL_DIAGNOSTICS, READINESS
 from desktop.scenario_registry import SCENARIOS, Scenario
 from desktop.script_run_report import TERMINAL_TARGET_STATUSES, ScriptRunReport
@@ -79,6 +80,7 @@ class ScriptsView(ttk.Frame):
         on_cancel: Callable[[], None] | None = None,
         on_retry: Callable[[str], None] | None = None,
         on_new_run: Callable[[], None] | None = None,
+        get_saved_account: Callable[[tk.Misc], str | None] | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(parent, **kwargs)
@@ -90,6 +92,7 @@ class ScriptsView(ttk.Frame):
         self.on_confirm_scope = on_confirm_scope
         self.on_cancel = on_cancel
         self.on_retry = on_retry
+        self._get_saved_account = get_saved_account
 
         # Внутреннее состояние
         self._targets: list[TargetRow] = []
@@ -351,11 +354,25 @@ class ScriptsView(ttk.Frame):
                 variable = tk.StringVar(master=row, value=str(parameter.default))
                 ttk.Label(row, text=label).pack(side=tk.LEFT, padx=(0, 8))
                 control = ttk.Entry(row, textvariable=variable)
+                bind_edit_shortcuts(control)
             variable.trace_add("write", lambda *_: self._invalidate_confirmation())
             control.pack(side=tk.LEFT)
             self._custom_params[name] = variable
             self._custom_controls.append(control)
+            if name == "account_entry_id" and self._get_saved_account is not None:
+                picker = ttk.Button(
+                    row, text="Из Хранилища…",
+                    command=lambda entry=control, field=variable: self._use_saved_account(entry, field),
+                )
+                picker.pack(side=tk.LEFT, padx=(8, 0))
+                self._custom_controls.append(picker)
         self._custom_options.pack(fill=tk.X)
+
+    def _use_saved_account(self, entry: ttk.Widget, field: tk.Variable) -> None:
+        if self._get_saved_account is not None:
+            selected = self._get_saved_account(entry)
+            if selected is not None and entry.winfo_exists():
+                field.set(selected)
 
     def _update_scenario_options(self) -> None:
         self._custom_options.pack_forget()

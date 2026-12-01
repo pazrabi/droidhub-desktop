@@ -1,13 +1,14 @@
 import gc
 import sys
 import tkinter as tk
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
 from desktop.network_view import _BindingDialog
+from desktop.proxy_dialog import USBProxyDialog
 from desktop.vault_store import PROXY, VaultEntry, VaultError, VaultStore, _MacProtector
-from desktop.vault_view import VaultView, _EntryDialog, choose_http_proxy
+from desktop.vault_view import VaultView, _EntryDialog, choose_account, choose_http_proxy, choose_vless_proxy
 
 
 @pytest.fixture
@@ -101,22 +102,27 @@ def tk_root():
         gc.collect()
 
 
-def test_vault_view_hides_secret_until_revealed_and_passes_only_the_endpoint(store, tk_root):
+def test_vault_shows_secrets_by_default_and_passes_compatible_proxies(store, tk_root):
     root = tk_root
     record = store.save(PROXY, title="HTTP test", proxy_url="http://proxy.example.test:3128")
     store.save(PROXY, title="Authenticated", proxy_url="http://user:secret@proxy.example.test:3128")
+    vless = store.save(PROXY, title="VLESS", proxy_url="vless://test-token@proxy.example.test:443")
     view = VaultView(root, store=store)
     view.activate()
     assert tuple(view.folders.get_children()) == ("proxy", "accounts")
     assert tuple(view.folders.get_children("accounts")) == ("youtube", "tiktok", "instagram", "google")
     view.refresh(record.id)
-    assert record.proxy_url not in view.details.get("1.0", "end")
-    view.reveal_button.invoke()
     assert record.proxy_url in view.details.get("1.0", "end")
+    assert view.reveal_button.cget("text") == "Скрыть"
+    view.reveal_button.invoke()
+    view.refresh(vless.id)
+    assert vless.proxy_url not in view.details.get("1.0", "end")
+    view.reveal_button.invoke()
+    assert vless.proxy_url in view.details.get("1.0", "end")
     view.deactivate()
-    assert record.proxy_url not in view.details.get("1.0", "end")
+    assert vless.proxy_url not in view.details.get("1.0", "end")
 
-    with patch("desktop.vault_view._ProxyPicker") as picker:
+    with patch("desktop.vault_view._VaultPicker") as picker:
         picker.return_value.result = record.id
         picked = choose_http_proxy(root, store)
         assert picker.call_args.args[1] == [record]
@@ -127,6 +133,50 @@ def test_vault_view_hides_secret_until_revealed_and_passes_only_the_endpoint(sto
     dialog._save()
     assert saved[0].mode == "http_proxy"
     assert saved[0].endpoint == "proxy.example.test:3128"
+
+
+    with patch("desktop.vault_view._VaultPicker") as picker:
+        picker.return_value.result = vless.id
+        picked_vless = choose_vless_proxy(root, store)
+        assert picker.call_args.args[1] == [vless]
+    dialog = _BindingDialog(root, "FIXTURE", "Test phone", None, [], saved.append, get_saved_vless=lambda _: picked_vless)
+    dialog._use_saved_vless()
+    assert len(saved) == 1
+    dialog._save()
+    assert saved[1].mode == "vless_cascade"
+    assert saved[1].vless_uri == vless.proxy_url
+
+
+def test_vault_picker_returns_only_account_id_and_usb_dialog_only_fills_field(store, tk_root):
+    root = tk_root
+    google = store.save("google", title="First", login="user@example.test", password="example-pass")
+    youtube = store.save("youtube", title="Second", login="user@example.test")
+    proxy = store.save(PROXY, title="Proxy", proxy_url="http://proxy.example.test:3128")
+    with patch("desktop.vault_view._VaultPicker") as picker:
+        picker.return_value.result = youtube.id
+        assert choose_account(root, store) == youtube.id
+        assert picker.call_args.args[1] == [google, youtube]
+
+    profiles = Mock()
+    profiles.saved_proxy_profiles.return_value = {"Local": "other.example.test:8080"}
+    run = Mock(return_value=[])
+    with patch.object(USBProxyDialog, "_start") as action:
+        dialog = USBProxyDialog(
+            root, [("FIXTURE", "Test phone")], run,
+            profiles=profiles, get_saved_proxy=lambda parent: choose_http_proxy(parent, store),
+        )
+        action.reset_mock()
+        dialog._saved_profile.set("Local")
+        with patch("desktop.vault_view._VaultPicker") as picker:
+            picker.return_value.result = proxy.id
+            button = next(widget for widget in dialog._controls
+                          if isinstance(widget, tk.ttk.Button) and widget.cget("text") == "Из Хранилища…")
+            button.invoke()
+        assert dialog.entry.get() == "proxy.example.test:3128"
+        assert dialog._saved_profile.get() == ""
+        action.assert_not_called()
+        run.assert_not_called()
+        dialog.destroy()
 
 
 def test_vault_aqua_clipboard_respects_selection_and_mask(store, tk_root):
@@ -146,6 +196,8 @@ def test_vault_aqua_clipboard_respects_selection_and_mask(store, tk_root):
     root.update()
 
     password = dialog._inputs["password"]
+    assert password.cget("show") == ""
+    dialog._visibility_button.invoke()
     password.focus_force()
     password.selection_range(0, tk.END)
     password.event_generate("<Command-v>")
@@ -153,8 +205,7 @@ def test_vault_aqua_clipboard_respects_selection_and_mask(store, tk_root):
     password.selection_range(0, tk.END)
     password.event_generate("<Command-c>")
     assert not int(root.tk.call("info", "exists", "vault_test_copied"))
-    dialog._shown.set(True)
-    dialog._reveal()
+    dialog._visibility_button.invoke()
     password.event_generate("<Command-c>")
     assert root.getvar("vault_test_copied") == "Тестовое значение"
 
