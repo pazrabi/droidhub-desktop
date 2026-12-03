@@ -60,7 +60,7 @@ def _token_paste_button(entry: ttk.Entry) -> ttk.Button:
         return "break"
 
     if entry.tk.call("tk", "windowingsystem") == "aqua":
-        entry.bind("<Command-v>", paste)
+        entry.bind("<<Paste>>", paste)
     return ttk.Button(entry.master, text="Вставить", command=paste)
 
 

@@ -20,6 +20,7 @@ from desktop.app_ui.usb import USBSection
 from desktop.app_ui.vault import VaultSection
 from desktop.controller import AppController
 from desktop.device_groups import DeviceGroupStore
+from desktop.edit_shortcuts import install_edit_shortcuts
 from desktop.hub_client import HubDevice
 from desktop.hub_connection_settings import HubConnectionStore
 from desktop.link_panel import DeviceLinkPanel
@@ -75,6 +76,7 @@ class DesktopApp(
         self._init_phone_card(self._storage_dir() / "device-aliases.json")
 
         theme.install(self.root)
+        install_edit_shortcuts(self.root)
         self._create_widgets()
         self._load_hub_connection()
 
