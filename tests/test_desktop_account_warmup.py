@@ -296,3 +296,62 @@ class TestAccountRunJournal(unittest.TestCase):
                     (json.dumps({**normalized, "login": "private-login", "password": "private-password"}), run_id),
                 )
             self.assertEqual(get_run(path, run_id)["params"], normalized)
+
+
+class TestWarmupChoicesAndUI(unittest.TestCase):
+    def test_scenario_parameter_choices_and_describe(self) -> None:
+        entry_id = "a" * 32
+        definition = SCENARIOS["account_warmup"]
+        platform_param = definition.parameters["platform"]
+        self.assertIn("instagram", platform_param.choices or ())
+        self.assertEqual(
+            definition.normalize({"account_entry_id": entry_id, "platform": "instagram"})["platform"],
+            "instagram",
+        )
+        with self.assertRaises(ValueError):
+            definition.normalize({"account_entry_id": entry_id, "platform": "unknown_app"})
+
+        described = definition.describe()["parameters"]
+        self.assertIn("choices", described["platform"])
+        self.assertIn("choices", described["required_country"])
+
+    def test_scripts_view_renders_combobox_for_choices_and_keeps_readonly(self) -> None:
+        import tkinter as tk
+        from tkinter import ttk
+        from desktop.scripts_view import ScriptsView
+
+        try:
+            root = tk.Tk()
+        except tk.TclError:
+            self.skipTest("Tk display unavailable")
+        root.withdraw()
+        try:
+            view = ScriptsView(root, on_start_scenario=lambda *a, **kw: None)
+            view.select_scenario("account_warmup")
+            root.update_idletasks()
+
+            controls = view._custom_controls
+            comboboxes = [w for w in controls if isinstance(w, ttk.Combobox)]
+            spinboxes = [w for w in controls if isinstance(w, ttk.Spinbox)]
+            self.assertEqual(len(comboboxes), 2)
+            self.assertEqual(len(spinboxes), 1)
+            for cb in comboboxes:
+                self.assertEqual(str(cb.cget("state")), "readonly")
+
+            view.set_launch_pending(True)
+            for cb in comboboxes:
+                self.assertEqual(str(cb.cget("state")), "disabled")
+            view.set_launch_pending(False)
+            for cb in comboboxes:
+                self.assertEqual(str(cb.cget("state")), "readonly")
+        finally:
+            root.destroy()
+
+    def test_report_labels_and_probe_adb_path(self) -> None:
+        from desktop.readiness_usb_probe import USBReadinessProbe
+        from desktop.script_run_report import ERROR_DESCRIPTIONS, STEP_LABELS
+
+        self.assertIn("network_preflight", STEP_LABELS)
+        self.assertIn("NETWORK_COUNTRY_MISMATCH", ERROR_DESCRIPTIONS)
+        probe = USBReadinessProbe("/tmp/fake-adb")
+        self.assertEqual(probe.adb_path, "/tmp/fake-adb")

@@ -41,6 +41,10 @@ class USBReadinessProbe:
         self._run = runner if runner is not None else subprocess.run
         self._transport_ids = None if transport_ids is None else dict(transport_ids)
         self._adb_server_instance = adb_server_instance
+
+    @property
+    def adb_path(self) -> str:
+        return self._adb_path
         self._input_journal = input_journal
 
     def _check_adb_server(self, deadline: float) -> None:

@@ -30,6 +30,7 @@ STEP_LABELS: dict[str, str] = {
     "storage": "Хранилище",
     "memory": "Оперативная память",
     "network": "Сетевое состояние",
+    "network_preflight": "Проверка страны и IP",
     "hardware": "Возможности по данным Android",
     "account_lookup": "Подбор аккаунта",
     "app_launch": "Запуск приложения",
@@ -66,6 +67,7 @@ ERROR_DESCRIPTIONS: dict[str, str] = {
     "APP_NOT_FOUND": "Приложение для прогрева не найдено на устройстве",
     "POOL_FILE_NOT_FOUND": "Файл пула аккаунтов не найден",
     "POOL_EMPTY": "В пуле недостаточно свободных аккаунтов",
+    "NETWORK_COUNTRY_MISMATCH": "Страна выходного IP не соответствует требованиям",
 }
 
 TERMINAL_TARGET_STATUSES = frozenset({"succeeded", "failed", "cancelled"})

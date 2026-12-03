@@ -40,6 +40,7 @@ PLATFORM_PACKAGES: dict[str, str] = {
     "telegram": "org.telegram.messenger",
     "vk": "com.vkontakte.android",
     "tiktok": "com.zhiliaoapp.musically",
+    "instagram": "com.instagram.android",
 }
 
 # Страницы авторизации
@@ -49,6 +50,7 @@ PLATFORM_AUTH_URLS: dict[str, str] = {
     "telegram": "https://web.telegram.org",
     "vk": "https://m.vk.com/login",
     "tiktok": "https://www.tiktok.com/login",
+    "instagram": "https://www.instagram.com/accounts/login/",
 }
 
 # Домашние страницы / ленты для прогрева
@@ -58,6 +60,7 @@ PLATFORM_FEED_URLS: dict[str, str] = {
     "telegram": "https://web.telegram.org",
     "vk": "https://m.vk.com/feed",
     "tiktok": "https://www.tiktok.com",
+    "instagram": "https://www.instagram.com/",
 }
 
 SEARCH_TOPICS: list[str] = [
@@ -432,7 +435,7 @@ def run_account_warmup(
             from desktop.network_service import NetworkService
 
             svc = network_service or NetworkService()
-            adb_path = getattr(probe, "adb_path", None)
+            adb_path = getattr(probe, "adb_path", None) or getattr(probe, "_adb_path", None)
             adb = AdbClient(adb_path) if isinstance(adb_path, str) and adb_path else None
             verdict = svc.check_scenario_network_preflight(device_id, required_country, adb=adb)
             if not verdict.ok:
@@ -474,13 +477,15 @@ def run_account_warmup(
     # 3. Шаг запуска приложения или страницы входа
     target_platform = (platform or "browser").strip().lower()
     pkg_name = PLATFORM_PACKAGES.get(target_platform, target_platform)
+    browser_pkg: str | None = None
 
     def launch() -> bool:
+        nonlocal browser_pkg
         if target_platform == "browser":
             auth_url = PLATFORM_AUTH_URLS.get(target_platform, "https://accounts.google.com/AddSession")
             has_chrome = probe.package_installed(device_id, package="com.android.chrome", timeout=5.0, expected_transport_id=transport)
-            pkg = "com.android.chrome" if has_chrome else None
-            probe.open_url(device_id, auth_url, package=pkg, timeout=6.0, expected_transport_id=transport)
+            browser_pkg = "com.android.chrome" if has_chrome else None
+            probe.open_url(device_id, auth_url, package=browser_pkg, timeout=6.0, expected_transport_id=transport)
         else:
             installed = probe.package_installed(device_id, package=pkg_name, timeout=5.0, expected_transport_id=transport)
             if not installed:
@@ -517,7 +522,7 @@ def run_account_warmup(
         # Если браузер — переходим на стартовую страницу/поисковик для прогрева
         if target_platform == "browser":
             feed_url = PLATFORM_FEED_URLS.get(target_platform, "https://www.google.com")
-            probe.open_url(device_id, feed_url, package=None, timeout=6.0, expected_transport_id=transport)
+            probe.open_url(device_id, feed_url, package=browser_pkg, timeout=6.0, expected_transport_id=transport)
             if not _safe_sleep(2.5, cancelled):
                 return False
 
@@ -569,7 +574,7 @@ def run_account_warmup(
             if target_platform == "browser" and i % 4 == 0:
                 query = random.choice(SEARCH_TOPICS)
                 search_url = f"https://www.google.com/search?q={query.replace(' ', '+')}"
-                probe.open_url(device_id, search_url, package=None, timeout=6.0, expected_transport_id=transport)
+                probe.open_url(device_id, search_url, package=browser_pkg, timeout=6.0, expected_transport_id=transport)
                 if not _safe_sleep(random.uniform(2.5, 5.0), cancelled):
                     return False
 

@@ -350,6 +350,30 @@ class ScriptsView(ttk.Frame):
             if isinstance(parameter.default, bool):
                 variable = tk.BooleanVar(master=row, value=parameter.default)
                 control = ttk.Checkbutton(row, text=label, variable=variable)
+            elif parameter.choices is not None:
+                variable = tk.StringVar(master=row, value=str(parameter.default))
+                ttk.Label(row, text=label).pack(side=tk.LEFT, padx=(0, 8))
+                control = ttk.Combobox(
+                    row,
+                    textvariable=variable,
+                    values=parameter.choices,
+                    state="readonly",
+                )
+            elif (
+                isinstance(parameter.default, int)
+                and parameter.minimum is not None
+                and parameter.maximum is not None
+            ):
+                variable = tk.StringVar(master=row, value=str(parameter.default))
+                ttk.Label(row, text=label).pack(side=tk.LEFT, padx=(0, 8))
+                control = ttk.Spinbox(
+                    row,
+                    from_=parameter.minimum,
+                    to=parameter.maximum,
+                    textvariable=variable,
+                    width=8,
+                )
+                bind_edit_shortcuts(control)
             else:
                 variable = tk.StringVar(master=row, value=str(parameter.default))
                 ttk.Label(row, text=label).pack(side=tk.LEFT, padx=(0, 8))
@@ -395,7 +419,12 @@ class ScriptsView(ttk.Frame):
         has_targets = len(self._targets) > 0
         confirmed = self._scope_confirmed_var.get()
         for control in self._custom_controls:
-            control.configure(state="disabled" if is_running else "normal")
+            if is_running:
+                control.configure(state="disabled")
+            elif isinstance(control, ttk.Combobox):
+                control.configure(state="readonly")
+            else:
+                control.configure(state="normal")
 
         if is_running:
             self._btn_start.configure(state="disabled")

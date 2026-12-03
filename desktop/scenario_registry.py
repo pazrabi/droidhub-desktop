@@ -26,6 +26,7 @@ class ScenarioParameter:
     maximum: int | None = None
     pattern: re.Pattern[str] | None = None
     label: str | None = None
+    choices: tuple[str, ...] | None = None
 
     def validate(self, name: str, value: object) -> ScenarioValue:
         key = name.replace("_", "-")
@@ -34,6 +35,8 @@ class ScenarioParameter:
             raise ValueError(f"--{key} must be {expected}")
         if self.minimum is not None and not self.minimum <= value <= self.maximum:
             raise ValueError(f"--{key} must be between {self.minimum} and {self.maximum}")
+        if self.choices is not None and value not in self.choices:
+            raise ValueError(f"--{key} must be one of: {', '.join(self.choices)}")
         if self.pattern is not None and not self.pattern.fullmatch(value):
             raise ValueError(f"--{key} has an invalid format")
         return value
@@ -44,6 +47,8 @@ class ScenarioParameter:
             result.update(minimum=self.minimum, maximum=self.maximum)
         if self.pattern is not None:
             result["pattern"] = self.pattern.pattern
+        if self.choices is not None:
+            result["choices"] = list(self.choices)
         return result
 
 
@@ -128,17 +133,25 @@ SCENARIOS = MappingProxyType({
             required_capabilities=("authorized_usb", "usb_input"),
         ),
         Scenario(
-            "account_warmup", "1.1.0", "Прогрев аккаунтов", run_vault_account_warmup,
+            "account_warmup", "1.2.0", "Прогрев аккаунтов", run_vault_account_warmup,
             MappingProxyType({
                 "account_entry_id": ScenarioParameter(
                     "", pattern=re.compile(r"[0-9a-f]{32}"), label="ID записи в Хранилище",
                 ),
                 "platform": ScenarioParameter(
-                    "browser", pattern=re.compile(r"browser|youtube|telegram|vk|tiktok"), label="Платформа",
+                    "browser",
+                    choices=("browser", "youtube", "telegram", "vk", "tiktok", "instagram"),
+                    label="Площадка",
                 ),
                 "duration_cycles": ScenarioParameter(5, minimum=1, maximum=100, label="Циклов активности"),
                 "required_country": ScenarioParameter(
-                    "", pattern=re.compile(r"(?:[A-Z]{2}|ANY_FOREIGN)?"), label="Страна прокси",
+                    "",
+                    choices=(
+                        "", "ANY_FOREIGN", "US", "DE", "NL", "GB", "FR",
+                        "IT", "ES", "PL", "TR", "KZ", "FI", "SE", "CA", "JP", "SG", "AU",
+                    ),
+                    pattern=re.compile(r"(?:[A-Z]{2}|ANY_FOREIGN)?"),
+                    label="Страна прокси",
                 ),
             }),
             catalog_description="Выберите один телефон и аккаунт из Хранилища прямо в форме.",
