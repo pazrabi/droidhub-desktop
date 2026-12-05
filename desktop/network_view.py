@@ -28,11 +28,55 @@ from desktop.network_store import (
 )
 
 MODE_LABELS = {
-    "vless_cascade": "VLESS каскад (V2Box)",
-    "http_proxy": "HTTP-прокси Android",
+    "vless_cascade": "Каскад (V2Box)",
+    "http_proxy": "HTTP-прокси",
     "socks5_proxy": "SOCKS5-прокси",
-    "direct": "Прямой (без прокси)",
+    "direct": "Без прокси (напрямую)",
 }
+LABELS_TO_MODE = {label: mode for mode, label in MODE_LABELS.items()}
+
+
+def _show_network_help(parent: tk.Misc) -> None:
+    """Открывает простую памятку о том, как устроена сеть и что нажимать."""
+    win = tk.Toplevel(parent)
+    win.title("Как работает сеть в DroidHub")
+    win.minsize(600, 400)
+    win.transient(parent.winfo_toplevel())
+    win.configure(background=theme.BACKGROUND)
+
+    body = ttk.Frame(win, padding=18)
+    body.pack(fill=tk.BOTH, expand=True)
+
+    ttk.Label(
+        body,
+        text="Как устроена сеть и каскад (простыми словами)",
+        style="Surface.TLabel",
+        font=theme.TITLE_FONT,
+    ).pack(anchor="w", pady=(0, 10))
+
+    guide = (
+        "1. Зачем нужен каскад:\n"
+        "   Телефон сначала подключается к российскому серверу (Москве), а Москва уже\n"
+        "   перенаправляет трафик на зарубежный сервер (Болгария или США).\n"
+        "   В итоге интернет-провайдер видит только связь с Москвой, а сайты видят\n"
+        "   зарубежный IP.\n\n"
+        "2. Как дать каждому телефону свой IP:\n"
+        "   Один зарубежный сервер по умолчанию имеет только 1 белый IP.\n"
+        "   Чтобы 5–20 телефонов не сидели на одном адресе, на зарубежном сервере\n"
+        "   к каждому телефону привязывается свой личный выход (SOCKS5-прокси или доп. IP).\n\n"
+        "3. Что делать в этом окне (3 шага):\n"
+        "   • Шаг 1: Во вкладке «Каскады и серверы» убедитесь, что выбран нужный каскад\n"
+        "     (например, RU → BG или RU → US) и кнопка «Проверить каскад» показывает OK.\n"
+        "   • Шаг 2: Выберите телефон → «Настроить…» → укажите страну (BG / US)\n"
+        "     и каскад → нажмите «Применить на телефон» (ссылка улетит в V2Box).\n"
+        "   • Шаг 3: Нажмите «Проверить IP и страну» — статус должен стать «Готов».\n\n"
+        "4. Защита сценариев:\n"
+        "   В «Прогреве аккаунтов» можно указать нужную страну (например, BG или US).\n"
+        "   Перед запуском программа сама проверит IP телефона и не запустит прогрев,\n"
+        "   если страна не совпадает или VPN выключен."
+    )
+    ttk.Label(body, text=guide, justify="left", wraplength=560).pack(anchor="w", fill=tk.BOTH, expand=True)
+    ttk.Button(body, text="Понятно", style="Primary.TButton", command=win.destroy).pack(anchor="e", pady=(12, 0))
 
 
 class _CascadeDialog(tk.Toplevel):
@@ -160,7 +204,7 @@ class _BindingDialog(tk.Toplevel):
         body.columnconfigure(1, weight=1)
 
         self.slot_var = tk.StringVar(value=b.slot_name)
-        self.mode_var = tk.StringVar(value=b.mode)
+        self.mode_var = tk.StringVar(value=MODE_LABELS.get(b.mode, MODE_LABELS["vless_cascade"]))
         self._cascade_map = {"(По умолчанию — активный)": ""}
         selected_cascade_label = "(По умолчанию — активный)"
         for c in self._cascades:
@@ -176,12 +220,12 @@ class _BindingDialog(tk.Toplevel):
         self._get_saved_vless = get_saved_vless
 
         rows = [
-            ("Слот (напр. phone-01)", ttk.Entry(body, textvariable=self.slot_var)),
-            ("Режим трафика", ttk.Combobox(body, textvariable=self.mode_var, values=list(TRANSPORT_MODES), state="readonly")),
-            ("Профиль каскада", ttk.Combobox(body, textvariable=self.cascade_var, values=list(self._cascade_map.keys()), state="readonly")),
-            ("Прокси endpoint (host:port)", ttk.Entry(body, textvariable=self.endpoint_var)),
-            ("Ожидаемая страна (ISO / ANY_FOREIGN)", ttk.Entry(body, textvariable=self.country_var)),
-            ("URL ротации IP (опц.)", ttk.Entry(body, textvariable=self.rotation_var)),
+            ("Имя слота (напр. phone-01)", ttk.Entry(body, textvariable=self.slot_var)),
+            ("Как подключается телефон", ttk.Combobox(body, textvariable=self.mode_var, values=list(MODE_LABELS.values()), state="readonly")),
+            ("Через какой каскад", ttk.Combobox(body, textvariable=self.cascade_var, values=list(self._cascade_map.keys()), state="readonly")),
+            ("Адрес прокси (если HTTP/SOCKS5)", ttk.Entry(body, textvariable=self.endpoint_var)),
+            ("Нужная страна (BG, US или ANY_FOREIGN)", ttk.Entry(body, textvariable=self.country_var)),
+            ("Ссылка смены IP (если есть)", ttk.Entry(body, textvariable=self.rotation_var)),
         ]
         for idx, (label, widget) in enumerate(rows):
             ttk.Label(body, text=label).grid(row=idx, column=0, sticky="w", pady=4, padx=(0, 12))
@@ -214,22 +258,23 @@ class _BindingDialog(tk.Toplevel):
 
     def _use_saved_proxy(self) -> None:
         if self._get_saved_proxy is not None and (endpoint := self._get_saved_proxy(self)) is not None:
-            self.mode_var.set("http_proxy")
+            self.mode_var.set(MODE_LABELS["http_proxy"])
             self.endpoint_var.set(endpoint)
 
     def _use_saved_vless(self) -> None:
         if self._get_saved_vless is not None and (uri := self._get_saved_vless(self)) is not None:
-            self.mode_var.set("vless_cascade")
+            self.mode_var.set(MODE_LABELS["vless_cascade"])
             self.vless_text.delete("1.0", "end")
             self.vless_text.insert("1.0", uri)
 
     def _save(self) -> None:
         cascade_id = self._cascade_map.get(self.cascade_var.get(), "")
+        mode = LABELS_TO_MODE.get(self.mode_var.get(), self.mode_var.get())
         self._on_save(
             PhoneNetworkBinding(
                 serial=self._serial,
                 slot_name=self.slot_var.get(),
-                mode=self.mode_var.get(),
+                mode=mode,
                 cascade_id=cascade_id,
                 endpoint=self.endpoint_var.get(),
                 vless_uri=self.vless_text.get("1.0", "end").strip(),
@@ -342,8 +387,15 @@ class NetworkView(ttk.Frame):
 
         top_btns = ttk.Frame(top, style="Card.TFrame")
         top_btns.grid(row=0, column=2, sticky="e")
+        ttk.Button(top_btns, text="Как это работает?", style="Surface.TButton", command=lambda: _show_network_help(self)).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(top_btns, text="Проверить каскад", style="Surface.TButton", command=self._check_active_cascade).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(top_btns, text="Проверить все IP", style="Primary.TButton", command=self._probe_all_phones).pack(side=tk.LEFT)
+
+        ttk.Label(
+            top,
+            text="Схема: Телефон (V2Box) → РФ-мост → Зарубежный сервер / Прокси → Интернет (проверяется перед сценариями)",
+            style="SurfaceMuted.TLabel",
+        ).grid(row=1, column=0, columnspan=3, sticky="w", pady=(6, 0))
 
         self.status_label = ttk.Label(self, text="Готово к проверке сети.", style="Status.TLabel")
         self.status_label.pack(anchor="w", pady=(0, 8))
@@ -497,13 +549,13 @@ class NetworkView(ttk.Frame):
     @staticmethod
     def _format_phone_status(state: PhoneExitState | None, expected_cc: str) -> str:
         if state is None:
-            return "Не проверен"
+            return "Нажмите «Проверить IP»"
         if state.last_error and not state.exit_ip:
             return f"Ошибка: {state.last_error[:45]}"
         if state.exit_ip:
             if expected_cc and not country_matches(state.country_code, expected_cc):
-                return f"Неверная страна ({state.country_code or '?'} != {expected_cc})"
-            return "OK"
+                return f"Не та страна ({state.country_code or '?'} вместо {expected_cc})"
+            return f"Готов ({state.country_code or '?'})"
         return "Нет данных"
 
     def _selected_serials(self) -> list[str]:
