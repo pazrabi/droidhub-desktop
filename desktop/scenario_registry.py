@@ -8,7 +8,7 @@ from types import MappingProxyType
 from typing import Callable, Mapping
 
 from desktop.account_warmup import run_vault_account_warmup
-from desktop.google_warmup import run_google_warmup
+from desktop.google_warmup import REGION_PROFILES, run_google_warmup
 from desktop.package_check import run_package_check
 from desktop.phone_diagnostics import run_phone_diagnostics
 from desktop.readiness_scenario import (
@@ -167,8 +167,8 @@ SCENARIOS = MappingProxyType({
                 ),
                 "region": ScenarioParameter(
                     "US",
-                    choices=("US", "BG"),
-                    pattern=re.compile(r"US|BG"),
+                    choices=tuple(REGION_PROFILES.keys()),
+                    pattern=re.compile("|".join(REGION_PROFILES.keys())),
                     label="Регион прогрева",
                 ),
                 "target_days": ScenarioParameter(
@@ -181,7 +181,7 @@ SCENARIOS = MappingProxyType({
                     False, label="Пропустить паузу дня (тестовый запуск)",
                 ),
             }),
-            catalog_description="Многодневный прогрев Google-аккаунта по правилам региона (US / BG) с проверкой IP и обстановки телефона.",
+            catalog_description="Многодневный прогрев Google-аккаунта по правилам региона (US / BG / DE / EU / CA / TR) с проверкой IP и обстановки телефона.",
             required_capabilities=("authorized_usb", "usb_input"),
             max_targets=1,
         ),

@@ -222,8 +222,43 @@ class TestRunGoogleWarmup(unittest.TestCase):
 
     def test_registry_and_ui_dropdowns_for_google_warmup(self) -> None:
         definition = SCENARIOS["google_warmup"]
-        self.assertEqual(definition.parameters["region"].choices, ("US", "BG"))
+        self.assertEqual(definition.parameters["region"].choices, ("US", "BG", "DE", "NL", "GB", "FR", "PL", "TR", "CA"))
         self.assertEqual(definition.parameters["target_days"].default, 7)
+
+        # Проверяем, что Германия (DE) корректно проходит с немецкой обстановкой и hl=de&gl=de
+        entry_id = "d" * 32
+
+        def fake_de_shell(device_id: str, args: list[str], **kwargs) -> str:
+            if args == ["getprop", "persist.sys.timezone"]:
+                return "Europe/Berlin\n"
+            if args == ["getprop", "persist.sys.locale"]:
+                return "de-DE\n"
+            if args == ["wm", "size"]:
+                return "Physical size: 1080x2400\n"
+            return ""
+
+        self.probe.shell.side_effect = fake_de_shell
+        with TemporaryDirectory() as temp:
+            net_svc = _make_network_service(temp, "DEV_US", "DE")
+            plans = GoogleWarmupPlanStore(Path(temp) / "plans.json")
+            with patch("desktop.google_warmup.VaultStore") as vault:
+                vault.return_value.get.return_value = VaultEntry(
+                    entry_id, 1, "google", "DE Main", login="de.user@gmail.com", password="secret",
+                )
+                res = run_google_warmup(
+                    self.probe,
+                    "DEV_US",
+                    account_entry_id=entry_id,
+                    region="DE",
+                    target_days=7,
+                    strict_env=True,
+                    network_service=net_svc,
+                    plan_store=plans,
+                    cancelled=lambda: False,
+                )
+            self.assertEqual(res["status"], "succeeded")
+            urls = [call.args[1] for call in self.probe.open_url.call_args_list]
+            self.assertTrue(any("hl=de&gl=de" in u for u in urls))
 
         import tkinter as tk
         from tkinter import ttk
