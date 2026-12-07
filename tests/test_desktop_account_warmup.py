@@ -143,6 +143,16 @@ class TestEditTextXmlParser(unittest.TestCase):
         btn_coords = _find_action_button(sample_xml, ("Далее", "Next"))
         self.assertEqual(btn_coords, ((504 + 680) // 2, (1392 + 1448) // 2))
 
+    def test_find_action_button_ignores_empty_content_desc_and_parses_real_minutemaid_xml(self) -> None:
+        real_xml = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+        <hierarchy rotation="0">
+            <node index="0" text="Вход" resource-id="" class="android.widget.TextView" bounds="[304,256][416,318]" />
+            <node NAF="true" index="3" text="" resource-id="identifierId" class="android.widget.EditText" content-desc="" bounds="[50,626][670,736]" />
+            <node index="0" text="Далее" resource-id="" class="android.widget.Button" content-desc="" enabled="true" bounds="[504,1392][680,1448]" />
+        </hierarchy>"""
+        self.assertEqual(_extract_content_edit_texts(real_xml, screen_h=1600), [(360, 681)])
+        self.assertEqual(_find_action_button(real_xml, ("Далее", "Next")), (592, 1420))
+
 
 class TestRunAccountWarmup(unittest.TestCase):
     def setUp(self) -> None:

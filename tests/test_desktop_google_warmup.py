@@ -22,6 +22,7 @@ from desktop.google_warmup import (
     WARMUP_DEVICE_MISMATCH,
     WARMUP_REGION_LOCKED,
     GoogleWarmupPlanStore,
+    _is_auth_foreground,
     _is_keyboard_active,
     _wait_and_dump_ui,
     dispatch_due_warmup_plans,
@@ -652,6 +653,27 @@ class TestWarmupHelpersAndGuards(unittest.TestCase):
             self.assertEqual(res["status"], "failed")
             self.assertEqual(res["step"], STEP_AUTH)
             self.assertEqual(res["code"], AUTH_CHALLENGE_REQUIRED)
+
+    def test_wait_and_dump_ui_waits_for_minutemaid_webview_and_blocks_searchlite_focus(self) -> None:
+        probe = MagicMock()
+        dumps = iter([
+            '<hierarchy><node text="Проверка…" class="android.widget.TextView" /><node class="android.widget.ProgressBar" /></hierarchy>',
+            '<hierarchy><node class="android.webkit.WebView" package="com.google.android.gms" /></hierarchy>',
+            '<hierarchy><node text="Далее" content-desc="" class="android.widget.Button" bounds="[504,1392][680,1448]" /><node resource-id="identifierId" class="android.widget.EditText" content-desc="" bounds="[50,626][670,736]" /></hierarchy>',
+        ])
+
+        def fake_shell(_dev, args, **_kwargs):
+            if args[:2] == ["cat", "/data/local/tmp/window_dump.xml"]:
+                return next(dumps)
+            if args == ["dumpsys", "window", "displays"]:
+                return "  mCurrentFocus=Window{7ef4722 u0 com.google.android.apps.searchlite/GoogleAppGlobalSearchImplicitGatewayInternal}"
+            return ""
+
+        probe.shell.side_effect = fake_shell
+        with patch("desktop.google_warmup._safe_sleep", return_value=True):
+            xml = _wait_and_dump_ui(probe, "DEV1", "t-1", cancelled=lambda: False, timeout=10.0, screen_h=1600)
+        self.assertIn("identifierId", xml)
+        self.assertFalse(_is_auth_foreground(probe, "DEV1", "t-1", "android_settings"))
 
 
 if __name__ == "__main__":

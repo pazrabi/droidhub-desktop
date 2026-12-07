@@ -10,6 +10,7 @@ import re
 from threading import Lock
 import time
 from typing import TYPE_CHECKING, Callable
+import xml.etree.ElementTree as ET
 
 from desktop.adb_client import AdbClient
 from desktop.readiness_scenario import PROBE_FAILED, ProbeError, STEP_TRANSPORT, USB_SESSION_CHANGED
@@ -204,45 +205,91 @@ def _get_screen_dimensions(probe: USBReadinessProbe, device_id: str, transport: 
     return 720, 1600
 
 
-def _find_action_button(xml_text: str, keywords: tuple[str, ...]) -> tuple[int, int] | None:
-    """Ищет координаты кнопки или кликабельного элемента по ключевым словам."""
-    if not isinstance(xml_text, str) or not xml_text:
+_BOUNDS_RE = re.compile(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]")
+_ATTR_RE = re.compile(r'([a-zA-Z0-9_-]+)=("([^"]*)"|\'([^\']*)\')')
+
+
+def _iter_ui_nodes(xml_text: str) -> list[dict[str, str]]:
+    """Разбирает узлы UI-дампа через ElementTree с запасным построчным разбором."""
+    if not isinstance(xml_text, str) or not xml_text.strip():
+        return []
+    try:
+        root = ET.fromstring(xml_text)
+        nodes = [elem.attrib for elem in root.iter() if elem.tag == "node"]
+        if nodes:
+            return nodes
+    except ET.ParseError:
+        pass
+    nodes: list[dict[str, str]] = []
+    for tag_match in re.finditer(r"<node\b([^>]*)>", xml_text, re.DOTALL):
+        attrs: dict[str, str] = {}
+        for attr_match in _ATTR_RE.finditer(tag_match.group(1)):
+            val = attr_match.group(3) if attr_match.group(3) is not None else (attr_match.group(4) or "")
+            attrs[attr_match.group(1)] = val
+        if attrs:
+            nodes.append(attrs)
+    return nodes
+
+
+def _parse_bounds(bounds: str) -> tuple[int, int, int, int] | None:
+    match = _BOUNDS_RE.fullmatch((bounds or "").strip())
+    if not match:
         return None
-    pattern = re.compile(
-        r'<node[^>]*(?:text="([^"]*)"|content-desc="([^"]*)")[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"',
-        re.DOTALL,
-    )
-    lower_kws = tuple(k.lower() for k in keywords)
-    for match in pattern.finditer(xml_text):
-        text = (match.group(1) or "").strip().lower()
-        desc = (match.group(2) or "").strip().lower()
-        x1, y1, x2, y2 = map(int, match.groups()[2:])
+    x1, y1, x2, y2 = map(int, match.groups())
+    if x2 <= x1 or y2 <= y1:
+        return None
+    return x1, y1, x2, y2
+
+
+def _find_action_button(xml_text: str, keywords: tuple[str, ...]) -> tuple[int, int] | None:
+    """Ищет координаты кнопки или активного элемента по тексту или content-desc."""
+    nodes = _iter_ui_nodes(xml_text)
+    if not nodes:
+        return None
+    lower_kws = tuple(k.strip().lower() for k in keywords if k and k.strip())
+    partial_match: tuple[int, int] | None = None
+    for attrs in nodes:
+        if attrs.get("enabled") == "false":
+            continue
+        parsed = _parse_bounds(attrs.get("bounds", ""))
+        if parsed is None:
+            continue
+        x1, y1, x2, y2 = parsed
+        text = (attrs.get("text") or "").strip().lower()
+        desc = (attrs.get("content-desc") or "").strip().lower()
+        center = ((x1 + x2) // 2, (y1 + y2) // 2)
         for kw in lower_kws:
-            if kw == text or kw == desc or kw in text.split() or kw in desc.split():
-                return ((x1 + x2) // 2, (y1 + y2) // 2)
-    return None
+            if kw == text or kw == desc:
+                return center
+            if kw in text.split() or kw in desc.split():
+                return center
+            if partial_match is None and len(kw) >= 4 and (kw in text or kw in desc):
+                partial_match = center
+    return partial_match
 
 
-def _extract_content_edit_texts(xml_text: str) -> list[tuple[int, int]]:
+def _extract_content_edit_texts(xml_text: str, *, screen_h: int = 1600) -> list[tuple[int, int]]:
     """Извлекает координаты полей ввода, исключая системную панель и адресную строку браузера."""
     coords: list[tuple[int, int]] = []
-    if not isinstance(xml_text, str) or not xml_text:
-        return coords
-    pattern = re.compile(
-        r'<node[^>]*class="[^"]*EditText[^"]*"[^>]*(?:resource-id="([^"]*)")?[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"',
-        re.DOTALL,
-    )
-    for match in pattern.finditer(xml_text):
-        res_id = (match.group(1) or "").lower()
-        x1, y1, x2, y2 = map(int, match.groups()[1:])
+    nav_limit = max(1400, int(screen_h * 0.88))
+    for attrs in _iter_ui_nodes(xml_text):
+        if attrs.get("enabled") == "false":
+            continue
+        cls = (attrs.get("class") or "").lower()
+        if "edittext" not in cls:
+            continue
+        parsed = _parse_bounds(attrs.get("bounds", ""))
+        if parsed is None:
+            continue
+        x1, y1, x2, y2 = parsed
+        res_id = (attrs.get("resource-id") or "").lower()
         # Исключаем верхнюю панель браузера / адресную строку
         if y2 <= 220:
             continue
-        # Исключаем элементы браузерного UI
-        if any(ignored in res_id for ignored in ("url_bar", "location_bar", "search_box", "toolbar")):
+        if any(ignored in res_id for ignored in ("url_bar", "location_bar", "search_box", "toolbar", "omnibox")):
             continue
-        # Исключаем панель навигации внизу
-        if y1 >= 1400:
+        # Исключаем нижнюю панель навигации
+        if y1 >= nav_limit:
             continue
         coords.append(((x1 + x2) // 2, (y1 + y2) // 2))
     return coords

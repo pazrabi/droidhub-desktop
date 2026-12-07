@@ -590,7 +590,7 @@ class USBReadinessProbe:
         device_id: str,
         text: str,
         *,
-        timeout: float = 4.0,
+        timeout: float = 10.0,
         expected_transport_id: str | None = None,
     ) -> None:
         """Ввести строку текста с экранированием символов."""

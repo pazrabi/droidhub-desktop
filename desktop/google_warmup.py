@@ -780,13 +780,13 @@ def _dump_ui(probe: USBReadinessProbe, device_id: str, transport: str) -> str:
         probe.shell(
             device_id,
             ["uiautomator", "dump", "/data/local/tmp/window_dump.xml"],
-            timeout=6.0,
+            timeout=8.0,
             expected_transport_id=transport,
         )
         raw = probe.shell(
             device_id,
             ["cat", "/data/local/tmp/window_dump.xml"],
-            timeout=4.0,
+            timeout=5.0,
             expected_transport_id=transport,
         )
         return raw if isinstance(raw, str) else ""
@@ -800,24 +800,67 @@ def _wait_and_dump_ui(
     transport: str,
     *,
     cancelled: Callable[[], bool],
-    timeout: float = 12.0,
+    timeout: float = 20.0,
+    screen_h: int = 1600,
 ) -> str:
-    """Ждёт завершения экранов загрузки Google ('Проверка...' / 'Checking info...') и возвращает UI-дамп."""
+    """Ждёт завершения экранов загрузки Google ('Проверка...' / пустой WebView) и возвращает UI-дамп."""
     deadline = monotonic() + timeout
+    interactive_kws = (
+        *_2FA_KEYWORDS,
+        *_PASSWORD_KEYWORDS,
+        *_CHALLENGE_KEYWORDS,
+        *_LOCK_SCREEN_KEYWORDS,
+        *_CONSENT_BUTTONS,
+        "use another account",
+        "добавить аккаунт",
+        "сменить аккаунт",
+        "choose an account",
+        "выберите аккаунт",
+        "forgot email",
+        "забыли адрес",
+    )
     while True:
         xml_text = _dump_ui(probe, device_id, transport)
         lowered = xml_text.lower()
         is_loading = any(kw in lowered for kw in _LOADING_KEYWORDS)
         has_input_or_button = (
-            bool(_extract_content_edit_texts(xml_text))
+            bool(_extract_content_edit_texts(xml_text, screen_h=screen_h))
             or _find_action_button(xml_text, ("Далее", "Next", "Войти", "Sign in")) is not None
         )
-        if (not is_loading or has_input_or_button) and xml_text:
-            return xml_text
-        if not xml_text and monotonic() >= deadline:
+        has_known_prompt = any(kw in lowered for kw in interactive_kws)
+        blank_webview = ("webview" in lowered or "progressbar" in lowered) and not has_input_or_button and not has_known_prompt
+        if xml_text and (not is_loading and not blank_webview or has_input_or_button):
             return xml_text
         if monotonic() >= deadline or not _safe_sleep(1.2, cancelled):
             return xml_text
+
+
+def _get_current_focus(probe: USBReadinessProbe, device_id: str, transport: str) -> str:
+    """Возвращает строку mCurrentFocus из dumpsys window displays (пустую при отсутствии/моке)."""
+    try:
+        out = probe.shell(
+            device_id, ["dumpsys", "window", "displays"], timeout=4.0, expected_transport_id=transport,
+        )
+        if not isinstance(out, str):
+            return ""
+        for line in out.splitlines():
+            if "mCurrentFocus=" in line or "mFocusedApp=" in line:
+                return line.strip()
+        return ""
+    except Exception:
+        return ""
+
+
+def _is_auth_foreground(probe: USBReadinessProbe, device_id: str, transport: str, auth_route: str) -> bool:
+    """Проверяет, что фокус не ушёл в лаунчер или глобальный поиск перед вводом логина/пароля."""
+    focus = _get_current_focus(probe, device_id, transport).lower()
+    if not focus:
+        return True
+    if any(bad in focus for bad in ("searchlite", "quicksearchbox", "launcher")):
+        return False
+    if auth_route == "android_settings":
+        return any(ok in focus for ok in ("com.google.android.gms", "com.android.settings", "webview"))
+    return any(ok in focus for ok in ("chrome", "browser", "com.google.android.gms", "webview"))
 
 
 def _is_keyboard_active(probe: USBReadinessProbe, device_id: str, transport: str) -> bool:
@@ -845,18 +888,18 @@ def _tap_input_field(
     cancelled: Callable[[], bool],
 ) -> None:
     """Находит и фокусирует поле ввода (через XML-дамп или пробы WebView с проверкой клавиатуры)."""
-    fields = _extract_content_edit_texts(xml_text)
+    fields = _extract_content_edit_texts(xml_text, screen_h=screen_h)
     if fields:
-        probe.input_tap(device_id, fields[0][0], fields[0][1], timeout=4.0, expected_transport_id=transport)
+        probe.input_tap(device_id, fields[0][0], fields[0][1], timeout=6.0, expected_transport_id=transport)
         return
 
     if "com.google.android.gms" in xml_text or "WebView" in xml_text:
-        for ratio in (default_y_ratio, min(0.50, default_y_ratio + 0.06), max(0.24, default_y_ratio - 0.06)):
+        for ratio in (default_y_ratio, min(0.50, default_y_ratio + 0.06), max(0.38, default_y_ratio + 0.12)):
             if cancelled():
                 return
             probe.input_tap(
                 device_id, screen_w // 2, int(screen_h * ratio),
-                timeout=4.0, expected_transport_id=transport,
+                timeout=6.0, expected_transport_id=transport,
             )
             if not _safe_sleep(0.4, cancelled):
                 return
@@ -864,7 +907,36 @@ def _tap_input_field(
                 return
         return
 
-    probe.input_key(device_id, 61, timeout=4.0, expected_transport_id=transport)
+    probe.input_key(device_id, 61, timeout=6.0, expected_transport_id=transport)
+
+
+def _open_google_auth_entry(
+    probe: USBReadinessProbe,
+    device_id: str,
+    transport: str,
+    *,
+    auth_route: str,
+) -> None:
+    """Открывает экран входа в Google-аккаунт (Настройки Android или Chrome AddSession)."""
+    if auth_route == "android_settings":
+        probe.shell(
+            device_id,
+            ["am", "start", "-W", "-a", "android.settings.ADD_ACCOUNT_SETTINGS", "--esa", "account_types", "com.google"],
+            timeout=8.0,
+            expected_transport_id=transport,
+        )
+        return
+    has_chrome = probe.package_installed(
+        device_id, package="com.android.chrome", timeout=5.0, expected_transport_id=transport,
+    )
+    pkg = "com.android.chrome" if has_chrome else None
+    probe.open_url(
+        device_id, "https://accounts.google.com/AddSession", package=pkg, timeout=8.0, expected_transport_id=transport,
+    )
+
+
+def _input_text_timeout(text: str) -> float:
+    return max(12.0, 5.0 + len(text) * 0.45)
 
 
 def _handle_chrome_first_run(
@@ -927,31 +999,18 @@ def _perform_google_sign_in(
         )
 
     screen_w, screen_h = _get_screen_dimensions(probe, device_id, transport)
+    _open_google_auth_entry(probe, device_id, transport, auth_route=auth_route)
 
-    if auth_route == "android_settings":
-        probe.shell(
-            device_id,
-            ["am", "start", "-a", "android.settings.ADD_ACCOUNT_SETTINGS", "--esa", "account_types", "com.google"],
-            timeout=6.0,
-            expected_transport_id=transport,
-        )
-    else:
-        has_chrome = probe.package_installed(
-            device_id, package="com.android.chrome", timeout=5.0, expected_transport_id=transport,
-        )
-        pkg = "com.android.chrome" if has_chrome else None
-        probe.open_url(
-            device_id, "https://accounts.google.com/AddSession", package=pkg, timeout=6.0, expected_transport_id=transport,
-        )
-
-    if not _safe_sleep(3.0, cancelled):
+    if not _safe_sleep(3.5, cancelled):
         return False
 
     if auth_route != "android_settings":
         _handle_chrome_first_run(probe, device_id, transport, cancelled)
 
-    # Ждём прогрузки экрана входа (пропускаем спиннер "Проверка..." / PIN-блокировку)
-    xml_email = _wait_and_dump_ui(probe, device_id, transport, cancelled=cancelled, timeout=12.0)
+    # Ждём прогрузки экрана входа (пропускаем спиннер "Проверка..." / пустой WebView / PIN-блокировку)
+    xml_email = _wait_and_dump_ui(
+        probe, device_id, transport, cancelled=cancelled, timeout=20.0, screen_h=screen_h,
+    )
     if any(kw in xml_email.lower() for kw in _LOCK_SCREEN_KEYWORDS):
         notifier.send(
             f"🔒 [{device_id}] Телефон запросил PIN/разблокировку для добавления Google-аккаунта "
@@ -963,7 +1022,9 @@ def _perform_google_sign_in(
                 return False
             if not _safe_sleep(4.0, cancelled):
                 return False
-            xml_email = _wait_and_dump_ui(probe, device_id, transport, cancelled=cancelled, timeout=6.0)
+            xml_email = _wait_and_dump_ui(
+                probe, device_id, transport, cancelled=cancelled, timeout=8.0, screen_h=screen_h,
+            )
             if not any(kw in xml_email.lower() for kw in _LOCK_SCREEN_KEYWORDS):
                 break
 
@@ -971,81 +1032,112 @@ def _perform_google_sign_in(
     use_another = _find_action_button(
         xml_email, ("Use another account", "Добавить аккаунт", "Сменить аккаунт", account.login),
     )
-    if use_another and not _extract_content_edit_texts(xml_email):
-        probe.input_tap(device_id, use_another[0], use_another[1], timeout=4.0, expected_transport_id=transport)
+    if use_another and not _extract_content_edit_texts(xml_email, screen_h=screen_h):
+        probe.input_tap(device_id, use_another[0], use_another[1], timeout=6.0, expected_transport_id=transport)
         if not _safe_sleep(2.5, cancelled):
             return False
-        xml_email = _wait_and_dump_ui(probe, device_id, transport, cancelled=cancelled, timeout=10.0)
+        xml_email = _wait_and_dump_ui(
+            probe, device_id, transport, cancelled=cancelled, timeout=15.0, screen_h=screen_h,
+        )
+
+    if not _is_auth_foreground(probe, device_id, transport, auth_route):
+        _open_google_auth_entry(probe, device_id, transport, auth_route=auth_route)
+        if not _safe_sleep(3.5, cancelled):
+            return False
+        xml_email = _wait_and_dump_ui(
+            probe, device_id, transport, cancelled=cancelled, timeout=15.0, screen_h=screen_h,
+        )
+        if not _is_auth_foreground(probe, device_id, transport, auth_route):
+            raise ProbeError(AUTH_NOT_CONFIRMED)
 
     # --- Этап 1: Ввод Email ---
     _tap_input_field(
         probe, device_id, transport, xml_email, screen_w, screen_h,
-        default_y_ratio=0.34, cancelled=cancelled,
+        default_y_ratio=0.42, cancelled=cancelled,
     )
     if not _safe_sleep(0.6, cancelled):
         return False
-    probe.input_text(device_id, account.login, timeout=5.0, expected_transport_id=transport)
+    probe.input_text(
+        device_id, account.login, timeout=_input_text_timeout(account.login), expected_transport_id=transport,
+    )
     if not _safe_sleep(0.6, cancelled):
         return False
 
     next_btn = _find_action_button(xml_email, ("Далее", "Next", "Продолжить", "Continue"))
     if next_btn:
-        probe.input_tap(device_id, next_btn[0], next_btn[1], timeout=4.0, expected_transport_id=transport)
-    elif "com.google.android.gms" in xml_email:
-        probe.input_tap(device_id, int(screen_w * 0.82), int(screen_h * 0.96), timeout=4.0, expected_transport_id=transport)
+        if next_btn[1] >= int(screen_h * 0.65) and _is_keyboard_active(probe, device_id, transport):
+            probe.input_key(device_id, 4, timeout=6.0, expected_transport_id=transport)
+            if not _safe_sleep(0.4, cancelled):
+                return False
+        probe.input_tap(device_id, next_btn[0], next_btn[1], timeout=6.0, expected_transport_id=transport)
     else:
-        probe.input_key(device_id, 66, timeout=4.0, expected_transport_id=transport)
+        probe.input_key(device_id, 66, timeout=6.0, expected_transport_id=transport)
 
     if not _safe_sleep(3.5, cancelled):
         return False
 
     # --- Этап 2: Ввод пароля ---
     if account.password:
-        xml_pass = _wait_and_dump_ui(probe, device_id, transport, cancelled=cancelled, timeout=10.0)
+        xml_pass = _wait_and_dump_ui(
+            probe, device_id, transport, cancelled=cancelled, timeout=18.0, screen_h=screen_h,
+        )
         if any(kw in xml_pass.lower() for kw in _CHALLENGE_KEYWORDS):
             notifier.send(f"🧩 [{device_id}] На экране логина {account.login} появилась капча/проверка телефона.")
             raise ProbeError(AUTH_CHALLENGE_REQUIRED)
+        if not _is_auth_foreground(probe, device_id, transport, auth_route):
+            notifier.send(f"⚠️ [{device_id}] Фокус ушёл с экрана входа Google до ввода пароля {account.login}.")
+            raise ProbeError(AUTH_NOT_CONFIRMED)
 
         _tap_input_field(
             probe, device_id, transport, xml_pass, screen_w, screen_h,
-            default_y_ratio=0.36, cancelled=cancelled,
+            default_y_ratio=0.42, cancelled=cancelled,
         )
         if not _safe_sleep(0.6, cancelled):
             return False
-        probe.input_text(device_id, account.password, timeout=5.0, expected_transport_id=transport)
+        probe.input_text(
+            device_id, account.password, timeout=_input_text_timeout(account.password), expected_transport_id=transport,
+        )
         if not _safe_sleep(0.6, cancelled):
             return False
 
         pass_btn = _find_action_button(xml_pass, ("Далее", "Next", "Войти", "Sign in", "Продолжить"))
         if pass_btn:
-            probe.input_tap(device_id, pass_btn[0], pass_btn[1], timeout=4.0, expected_transport_id=transport)
-        elif "com.google.android.gms" in xml_pass:
-            probe.input_tap(device_id, int(screen_w * 0.82), int(screen_h * 0.96), timeout=4.0, expected_transport_id=transport)
+            if pass_btn[1] >= int(screen_h * 0.65) and _is_keyboard_active(probe, device_id, transport):
+                probe.input_key(device_id, 4, timeout=6.0, expected_transport_id=transport)
+                if not _safe_sleep(0.4, cancelled):
+                    return False
+            probe.input_tap(device_id, pass_btn[0], pass_btn[1], timeout=6.0, expected_transport_id=transport)
         else:
-            probe.input_key(device_id, 66, timeout=4.0, expected_transport_id=transport)
+            probe.input_key(device_id, 66, timeout=6.0, expected_transport_id=transport)
 
         if not _safe_sleep(4.0, cancelled):
             return False
 
     # --- Этап 3: Проверка 2FA (TOTP) и челленджей ---
-    xml_after = _wait_and_dump_ui(probe, device_id, transport, cancelled=cancelled, timeout=10.0)
+    xml_after = _wait_and_dump_ui(
+        probe, device_id, transport, cancelled=cancelled, timeout=15.0, screen_h=screen_h,
+    )
     if any(kw in xml_after.lower() for kw in _2FA_KEYWORDS):
         if totp_secret:
             code = generate_totp_code(totp_secret)
             _tap_input_field(
                 probe, device_id, transport, xml_after, screen_w, screen_h,
-                default_y_ratio=0.38, cancelled=cancelled,
+                default_y_ratio=0.42, cancelled=cancelled,
             )
             if not _safe_sleep(0.5, cancelled):
                 return False
-            probe.input_text(device_id, code, timeout=4.0, expected_transport_id=transport)
+            probe.input_text(device_id, code, timeout=10.0, expected_transport_id=transport)
             if not _safe_sleep(0.5, cancelled):
                 return False
             btn_2fa = _find_action_button(xml_after, ("Далее", "Next", "Подтвердить", "Verify"))
             if btn_2fa:
-                probe.input_tap(device_id, btn_2fa[0], btn_2fa[1], timeout=4.0, expected_transport_id=transport)
+                if btn_2fa[1] >= int(screen_h * 0.65) and _is_keyboard_active(probe, device_id, transport):
+                    probe.input_key(device_id, 4, timeout=6.0, expected_transport_id=transport)
+                    if not _safe_sleep(0.4, cancelled):
+                        return False
+                probe.input_tap(device_id, btn_2fa[0], btn_2fa[1], timeout=6.0, expected_transport_id=transport)
             else:
-                probe.input_key(device_id, 66, timeout=4.0, expected_transport_id=transport)
+                probe.input_key(device_id, 66, timeout=6.0, expected_transport_id=transport)
             if not _safe_sleep(4.0, cancelled):
                 return False
         else:
