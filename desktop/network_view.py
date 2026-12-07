@@ -251,8 +251,15 @@ class _BindingDialog(tk.Toplevel):
                 row=len(rows), column=2, sticky=tk.NW, padx=(8, 0), pady=4,
             )
 
+        self.auto_apply_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            body,
+            text="Сразу применить и включить на телефоне",
+            variable=self.auto_apply_var,
+        ).grid(row=len(rows) + 1, column=1, sticky="w", pady=(6, 0))
+
         btns = ttk.Frame(body)
-        btns.grid(row=len(rows) + 1, column=0, columnspan=2, sticky="e", pady=(12, 0))
+        btns.grid(row=len(rows) + 2, column=0, columnspan=2, sticky="e", pady=(12, 0))
         ttk.Button(btns, text="Отмена", command=self.destroy).pack(side=tk.RIGHT, padx=(8, 0))
         ttk.Button(btns, text="Сохранить", style="Primary.TButton", command=self._save).pack(side=tk.RIGHT)
 
@@ -270,19 +277,19 @@ class _BindingDialog(tk.Toplevel):
     def _save(self) -> None:
         cascade_id = self._cascade_map.get(self.cascade_var.get(), "")
         mode = LABELS_TO_MODE.get(self.mode_var.get(), self.mode_var.get())
-        self._on_save(
-            PhoneNetworkBinding(
-                serial=self._serial,
-                slot_name=self.slot_var.get(),
-                mode=mode,
-                cascade_id=cascade_id,
-                endpoint=self.endpoint_var.get(),
-                vless_uri=self.vless_text.get("1.0", "end").strip(),
-                expected_country=self.country_var.get(),
-                rotation_url=self.rotation_var.get(),
-            )
+        binding = PhoneNetworkBinding(
+            serial=self._serial,
+            slot_name=self.slot_var.get(),
+            mode=mode,
+            cascade_id=cascade_id,
+            endpoint=self.endpoint_var.get(),
+            vless_uri=self.vless_text.get("1.0", "end").strip(),
+            expected_country=self.country_var.get(),
+            rotation_url=self.rotation_var.get(),
         )
+        auto_apply = bool(self.auto_apply_var.get())
         self.destroy()
+        self._on_save(binding, auto_apply)
 
 
 class _DiagnosticsDialog(tk.Toplevel):
@@ -613,20 +620,25 @@ class NetworkView(ttk.Frame):
             get_saved_vless=self._get_saved_vless,
         )
 
-    def _save_binding(self, binding: PhoneNetworkBinding) -> None:
+    def _save_binding(self, binding: PhoneNetworkBinding, auto_apply: bool = False) -> None:
         self.service.store.save_binding(binding)
         self.status_label.configure(text=f"Привязка сохранена для {self._get_device_label(binding.serial)}.")
         self.refresh()
+        if auto_apply and binding.serial in self._devices_by_serial:
+            self._apply_serials([binding.serial])
 
     def _apply_selected(self) -> None:
         serials = self._selected_serials()
         if not serials:
             messagebox.showinfo("Сеть", "Выберите телефон.", parent=self)
             return
+        self._apply_serials(serials)
+
+    def _apply_serials(self, serials: list[str]) -> None:
         adb = self._require_adb()
         if adb is None:
             return
-        self.status_label.configure(text="Применение сетевой конфигурации…")
+        self.status_label.configure(text="Применение сетевой конфигурации и запуск VPN…")
 
         def task() -> None:
             ok_count = 0
@@ -635,6 +647,7 @@ class NetworkView(ttk.Frame):
                 ok, msg = self.service.apply_binding(adb, serial)
                 if ok:
                     ok_count += 1
+                    self.service.probe_phone(adb, serial)
                 last_msg = msg
             self._events.put(("action_done", f"Применено: {ok_count}/{len(serials)}. {last_msg}"))
 

@@ -6,10 +6,11 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import re
 from shlex import quote
 import socket
 import subprocess
-from time import monotonic
+from time import monotonic, sleep
 from urllib.error import URLError
 from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
@@ -183,14 +184,106 @@ def _adb_shell(adb: AdbClient, transport: str, *args: str, timeout: float = 7.0)
 
 
 def _probe_geo_on_device(adb: AdbClient, transport: str) -> tuple[tuple[str, str, str, str, str], str] | None:
-    """Пробует получить внешний IP и страну прямо с телефона через curl."""
+    """Пробует получить внешний IP и страну с телефона (через curl или toybox nc)."""
     for url, kind in _GEO_ENDPOINTS:
         rc, out = _adb_shell(adb, transport, "curl", "-s", "-L", "--max-time", "6", url, timeout=8.0)
         if rc == 0 and out:
             parsed = _parse_geo_payload(out, kind)
             if parsed is not None:
                 return parsed, f"adb_curl:{kind}"
+    # Фоллбэк для Android без curl: HTTP-запрос через встроенный toybox nc
+    http_req = (
+        'printf "GET /json/?fields=status,country,countryCode,city,isp,query HTTP/1.1\\r\\n'
+        'Host: ip-api.com\\r\\nConnection: close\\r\\n\\r\\n" | toybox nc -w 6 ip-api.com 80'
+    )
+    rc, out = _adb_shell(adb, transport, http_req, timeout=9.0)
+    if rc == 0 and out:
+        body = out.split("\r\n\r\n", 1)[-1] if "\r\n\r\n" in out else out.split("\n\n", 1)[-1]
+        parsed = _parse_geo_payload(body.strip(), "ip-api")
+        if parsed is not None:
+            return parsed, "adb_nc:ip-api"
     return None
+
+
+def _parse_bounds_center(bounds_str: str) -> tuple[int, int] | None:
+    match = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", bounds_str.strip())
+    if not match:
+        return None
+    x1, y1, x2, y2 = map(int, match.groups())
+    return (x1 + x2) // 2, (y1 + y2) // 2
+
+
+def _dump_ui_xml(adb: AdbClient, transport: str) -> str:
+    remote = "/sdcard/droidhub_net_ui.xml"
+    _adb_shell(adb, transport, "uiautomator", "dump", remote, timeout=8.0)
+    rc, xml = _adb_shell(adb, transport, "cat", remote, timeout=5.0)
+    return xml if rc == 0 else ""
+
+
+def _find_node_bounds(xml: str, resource_id: str) -> tuple[str, tuple[int, int] | None]:
+    pattern = re.compile(
+        r'<node\b[^>]*resource-id="' + re.escape(resource_id) + r'"[^>]*>',
+        re.IGNORECASE,
+    )
+    match = pattern.search(xml)
+    if not match:
+        return "", None
+    tag = match.group(0)
+    text_m = re.search(r'text="([^"]*)"', tag)
+    bounds_m = re.search(r'bounds="([^"]*)"', tag)
+    text_val = text_m.group(1) if text_m else ""
+    center = _parse_bounds_center(bounds_m.group(1)) if bounds_m else None
+    return text_val, center
+
+
+def ensure_v2box_connected(adb: AdbClient, transport: str) -> tuple[bool, str]:
+    """Открывает V2Box и нажимает кнопку подключения, если VPN ещё не активен."""
+    _adb_shell(
+        adb,
+        transport,
+        "monkey",
+        "-p",
+        V2BOX_PACKAGE,
+        "-c",
+        "android.intent.category.LAUNCHER",
+        "1",
+        timeout=8.0,
+    )
+    sleep(1.5)
+    xml = _dump_ui_xml(adb, transport)
+    if not xml:
+        return False, "Не удалось прочитать экран V2Box по ADB."
+
+    status_text, _ = _find_node_bounds(xml, f"{V2BOX_PACKAGE}:id/tv_status2")
+    low = status_text.lower()
+    if "подключено" in low and "не подключено" not in low:
+        return True, "V2Box уже подключён."
+    if "connected" in low and "disconnected" not in low:
+        return True, "V2Box уже подключён."
+
+    _, btn_center = _find_node_bounds(xml, f"{V2BOX_PACKAGE}:id/buttonConnect2")
+    if btn_center is None:
+        return False, "Кнопка подключения V2Box не найдена на экране."
+
+    _adb_shell(adb, transport, "input", "tap", str(btn_center[0]), str(btn_center[1]), timeout=5.0)
+    sleep(1.5)
+
+    # Обработка системного диалога разрешения VPN при первом запуске
+    after_xml = _dump_ui_xml(adb, transport)
+    if "com.android.vpndialogs" in after_xml or "android:id/button1" in after_xml:
+        btn_text, ok_center = _find_node_bounds(after_xml, "android:id/button1")
+        if ok_center is not None and btn_text.strip().upper() in {"OK", "ОК", "ALLOW", "РАЗРЕШИТЬ"}:
+            _adb_shell(adb, transport, "input", "tap", str(ok_center[0]), str(ok_center[1]), timeout=5.0)
+            sleep(1.5)
+            after_xml = _dump_ui_xml(adb, transport)
+
+    final_status, _ = _find_node_bounds(after_xml, f"{V2BOX_PACKAGE}:id/tv_status2")
+    final_low = final_status.lower()
+    if ("подключено" in final_low and "не подключено" not in final_low) or (
+        "connected" in final_low and "disconnected" not in final_low
+    ):
+        return True, "V2Box запущен и подключён."
+    return True, "Профиль отправлен, кнопка подключения V2Box нажата."
 
 
 def _probe_geo_via_http_proxy(endpoint: str) -> tuple[tuple[str, str, str, str, str], str] | None:
@@ -367,7 +460,9 @@ class NetworkService:
                     journal.finish(serial, intent, "confirmed")
             except (USBProxyError, DeviceInputBusyError, InputJournalError, AdbClientError, OSError) as exc:
                 return False, str(exc) or "Телефон не найден по USB."
-            return True, "VLESS-профиль отправлен в V2Box на телефоне."
+            sleep(0.8)
+            _, conn_msg = ensure_v2box_connected(adb, transport)
+            return True, f"VLESS-профиль отправлен в V2Box. {conn_msg}"
 
         return False, f"Режим {binding.mode} пока требует ручной настройки на телефоне."
 

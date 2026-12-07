@@ -33,6 +33,8 @@ STEP_LABELS: dict[str, str] = {
     "network_preflight": "Проверка страны и IP",
     "hardware": "Возможности по данным Android",
     "account_lookup": "Подбор аккаунта",
+    "plan_check": "Проверка плана отлеги",
+    "env_check": "Проверка обстановки телефона",
     "app_launch": "Запуск приложения",
     "auth": "Авторизация",
     "warmup": "Прогрев аккаунта",
@@ -68,6 +70,10 @@ ERROR_DESCRIPTIONS: dict[str, str] = {
     "POOL_FILE_NOT_FOUND": "Файл пула аккаунтов не найден",
     "POOL_EMPTY": "В пуле недостаточно свободных аккаунтов",
     "NETWORK_COUNTRY_MISMATCH": "Страна выходного IP не соответствует требованиям",
+    "ENV_MISMATCH": "Часовой пояс или язык телефона не соответствует региону прогрева",
+    "WARMUP_DAY_COOLDOWN": "Сессия прогрева за сегодня уже выполнена (соблюдается отлега по дням)",
+    "WARMUP_REGION_LOCKED": "Регион прогрева не совпадает с ранее начатым планом аккаунта",
+    "WARMUP_DEVICE_MISMATCH": "Аккаунт привязан к другому телефону в текущем плане отлеги",
 }
 
 TERMINAL_TARGET_STATUSES = frozenset({"succeeded", "failed", "cancelled"})

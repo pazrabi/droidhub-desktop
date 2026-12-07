@@ -8,6 +8,7 @@ from types import MappingProxyType
 from typing import Callable, Mapping
 
 from desktop.account_warmup import run_vault_account_warmup
+from desktop.google_warmup import run_google_warmup
 from desktop.package_check import run_package_check
 from desktop.phone_diagnostics import run_phone_diagnostics
 from desktop.readiness_scenario import (
@@ -147,7 +148,7 @@ SCENARIOS = MappingProxyType({
                 "required_country": ScenarioParameter(
                     "",
                     choices=(
-                        "", "ANY_FOREIGN", "US", "DE", "NL", "GB", "FR",
+                        "", "ANY_FOREIGN", "US", "BG", "DE", "NL", "GB", "FR",
                         "IT", "ES", "PL", "TR", "KZ", "FI", "SE", "CA", "JP", "SG", "AU",
                     ),
                     pattern=re.compile(r"(?:[A-Z]{2}|ANY_FOREIGN)?"),
@@ -155,6 +156,32 @@ SCENARIOS = MappingProxyType({
                 ),
             }),
             catalog_description="Выберите один телефон и аккаунт из Хранилища прямо в форме.",
+            required_capabilities=("authorized_usb", "usb_input"),
+            max_targets=1,
+        ),
+        Scenario(
+            "google_warmup", "1.0.0", "Прогрев Google-аккаунта", run_google_warmup,
+            MappingProxyType({
+                "account_entry_id": ScenarioParameter(
+                    "", pattern=re.compile(r"[0-9a-f]{32}"), label="ID записи в Хранилище",
+                ),
+                "region": ScenarioParameter(
+                    "US",
+                    choices=("US", "BG"),
+                    pattern=re.compile(r"US|BG"),
+                    label="Регион прогрева",
+                ),
+                "target_days": ScenarioParameter(
+                    7, minimum=1, maximum=30, label="Срок отлеги (дней)",
+                ),
+                "strict_env": ScenarioParameter(
+                    True, label="Проверять обстановку телефона (часовой пояс и язык)",
+                ),
+                "force_session": ScenarioParameter(
+                    False, label="Пропустить паузу дня (тестовый запуск)",
+                ),
+            }),
+            catalog_description="Многодневный прогрев Google-аккаунта по правилам региона (US / BG) с проверкой IP и обстановки телефона.",
             required_capabilities=("authorized_usb", "usb_input"),
             max_targets=1,
         ),

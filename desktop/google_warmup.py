@@ -1,0 +1,587 @@
+"""Специализированный многодневный прогрев Google-аккаунтов с привязкой к региону и обстановке телефона."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+import json
+from pathlib import Path
+import random
+import re
+from threading import Lock
+from typing import TYPE_CHECKING, Callable
+
+from desktop.account_warmup import (
+    ACCOUNT_NOT_ASSIGNED,
+    NETWORK_COUNTRY_MISMATCH,
+    STEP_ACCOUNT_LOOKUP,
+    STEP_APP_LAUNCH,
+    STEP_AUTH,
+    STEP_NETWORK_PREFLIGHT,
+    STEP_WARMUP,
+    AccountCredentials,
+    _get_screen_dimensions,
+    _perform_auth,
+    _safe_sleep,
+)
+from desktop.adb_client import AdbClient
+from desktop.link_storage import get_default_storage_dir
+from desktop.readiness_scenario import PROBE_FAILED, ProbeError, STEP_TRANSPORT, USB_SESSION_CHANGED
+from desktop.readiness_usb_probe import USBReadinessProbe
+from desktop.vault_store import ACCOUNT_FOLDERS, VaultError, VaultStore
+
+if TYPE_CHECKING:
+    from desktop.network_service import NetworkService
+
+STEP_PLAN_CHECK = "plan_check"
+STEP_ENV_CHECK = "env_check"
+
+ENV_MISMATCH = "ENV_MISMATCH"
+WARMUP_DAY_COOLDOWN = "WARMUP_DAY_COOLDOWN"
+WARMUP_REGION_LOCKED = "WARMUP_REGION_LOCKED"
+WARMUP_DEVICE_MISMATCH = "WARMUP_DEVICE_MISMATCH"
+
+_PLAN_LOCK = Lock()
+
+
+@dataclass(frozen=True)
+class RegionProfile:
+    code: str
+    timezone: str
+    allowed_timezones: tuple[str, ...]
+    locale: str
+    hl: str
+    gl: str
+    ceid: str
+    search_topics: tuple[str, ...]
+    maps_query: str
+
+
+REGION_PROFILES: dict[str, RegionProfile] = {
+    "US": RegionProfile(
+        code="US",
+        timezone="America/New_York",
+        allowed_timezones=(
+            "America/New_York",
+            "America/Chicago",
+            "America/Denver",
+            "America/Los_Angeles",
+            "America/Phoenix",
+            "US/Eastern",
+            "US/Central",
+            "US/Mountain",
+            "US/Pacific",
+        ),
+        locale="en-US",
+        hl="en",
+        gl="us",
+        ceid="US:en",
+        search_topics=(
+            "weather in New York today",
+            "NBA highlights",
+            "best coffee shops near me",
+            "tech news 2026",
+            "apple iphone review",
+            "nfl schedule this week",
+            "top movies on streaming",
+            "easy healthy dinner recipes",
+        ),
+        maps_query="coffee+near+New+York",
+    ),
+    "BG": RegionProfile(
+        code="BG",
+        timezone="Europe/Sofia",
+        allowed_timezones=("Europe/Sofia", "EET"),
+        locale="bg-BG",
+        hl="bg",
+        gl="bg",
+        ceid="BG:bg",
+        search_topics=(
+            "времето в София днес",
+            "новини технологии 2026",
+            "рецепти за вечеря",
+            "футбол класиране",
+            "интересни филми",
+            "кафенета в центъра на София",
+        ),
+        maps_query="кафе+София",
+    ),
+}
+
+
+@dataclass(frozen=True)
+class DayWarmupRule:
+    day: int
+    phase: str
+    search_count: int
+    scroll_cycles: int
+    visit_news: bool
+    visit_youtube: bool
+    visit_maps: bool
+    require_login_flow: bool
+
+
+def get_day_rule(day: int, target_days: int) -> DayWarmupRule:
+    """Возвращает правила активности для конкретного дня прогрева (1..target_days)."""
+    clamped_day = max(1, min(day, max(1, target_days)))
+    if clamped_day == 1:
+        return DayWarmupRule(
+            day=1,
+            phase="day1_init",
+            search_count=2,
+            scroll_cycles=2,
+            visit_news=False,
+            visit_youtube=False,
+            visit_maps=False,
+            require_login_flow=True,
+        )
+    if clamped_day <= 3:
+        return DayWarmupRule(
+            day=clamped_day,
+            phase="search_and_news",
+            search_count=4,
+            scroll_cycles=4,
+            visit_news=True,
+            visit_youtube=False,
+            visit_maps=False,
+            require_login_flow=False,
+        )
+    if clamped_day <= 5:
+        return DayWarmupRule(
+            day=clamped_day,
+            phase="multi_service",
+            search_count=4,
+            scroll_cycles=5,
+            visit_news=True,
+            visit_youtube=True,
+            visit_maps=True,
+            require_login_flow=False,
+        )
+    return DayWarmupRule(
+        day=clamped_day,
+        phase="trust_building",
+        search_count=6,
+        scroll_cycles=6,
+        visit_news=True,
+        visit_youtube=True,
+        visit_maps=True,
+        require_login_flow=False,
+    )
+
+
+class GoogleWarmupPlanStore:
+    """Хранит состояние многодневного прогрева Google-аккаунтов."""
+
+    def __init__(self, path: str | Path | None = None) -> None:
+        self._path = (
+            Path(path).expanduser()
+            if path is not None
+            else get_default_storage_dir() / "google_warmup_plans.json"
+        )
+
+    def _read_all(self) -> dict[str, dict]:
+        if not self._path.is_file():
+            return {}
+        try:
+            data = json.loads(self._path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, json.JSONDecodeError):
+            return {}
+
+    def _write_all(self, data: dict[str, dict]) -> None:
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self._path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(self._path)
+
+    def get(self, account_entry_id: str) -> dict | None:
+        with _PLAN_LOCK:
+            return self._read_all().get(account_entry_id)
+
+    def prepare_session(
+        self,
+        account_entry_id: str,
+        *,
+        device_id: str,
+        region: str,
+        target_days: int,
+        force_session: bool = False,
+        today: str | None = None,
+    ) -> tuple[int, DayWarmupRule, bool]:
+        """Проверяет правила отлеги и возвращает (current_day, rule, already_completed)."""
+        today_str = today or date.today().isoformat()
+        with _PLAN_LOCK:
+            all_plans = self._read_all()
+            plan = all_plans.get(account_entry_id)
+            if plan is None:
+                plan = {
+                    "account_entry_id": account_entry_id,
+                    "region": region,
+                    "device_id": device_id,
+                    "target_days": target_days,
+                    "completed_days": 0,
+                    "last_session_date": "",
+                    "last_session_at": "",
+                    "status": "active",
+                    "history": [],
+                }
+                all_plans[account_entry_id] = plan
+                self._write_all(all_plans)
+                return 1, get_day_rule(1, target_days), False
+
+            completed = int(plan.get("completed_days", 0))
+            if completed > 0:
+                if plan.get("region") and plan["region"] != region:
+                    raise ProbeError(WARMUP_REGION_LOCKED)
+                if plan.get("device_id") and plan["device_id"] != device_id:
+                    raise ProbeError(WARMUP_DEVICE_MISMATCH)
+
+            if completed >= target_days:
+                # Аккаунт уже прошёл полный курс отлеги: выполняем поддерживающую сессию
+                return target_days, get_day_rule(target_days, target_days), True
+
+            if not force_session and plan.get("last_session_date") == today_str:
+                raise ProbeError(WARMUP_DAY_COOLDOWN)
+
+            next_day = completed + 1
+            return next_day, get_day_rule(next_day, target_days), False
+
+    def record_session(
+        self,
+        account_entry_id: str,
+        *,
+        device_id: str,
+        region: str,
+        target_days: int,
+        day: int,
+        phase: str,
+        already_completed: bool,
+        today: str | None = None,
+    ) -> dict:
+        today_str = today or date.today().isoformat()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with _PLAN_LOCK:
+            all_plans = self._read_all()
+            plan = all_plans.get(account_entry_id) or {
+                "account_entry_id": account_entry_id,
+                "region": region,
+                "device_id": device_id,
+                "target_days": target_days,
+                "completed_days": 0,
+                "history": [],
+            }
+            plan["region"] = region
+            plan["device_id"] = device_id
+            plan["target_days"] = target_days
+            if not already_completed:
+                plan["completed_days"] = max(int(plan.get("completed_days", 0)), day)
+            plan["last_session_date"] = today_str
+            plan["last_session_at"] = now_iso
+            plan["status"] = "completed" if plan["completed_days"] >= target_days else "active"
+            history = list(plan.get("history") or [])
+            history.append({"day": day, "date": today_str, "phase": phase, "at": now_iso})
+            plan["history"] = history[-60:]
+            all_plans[account_entry_id] = plan
+            self._write_all(all_plans)
+            return dict(plan)
+
+
+def _normalize_locale(value: str) -> str:
+    return value.strip().replace("_", "-").lower()
+
+
+def _read_device_env(
+    probe: USBReadinessProbe, device_id: str, transport: str,
+) -> tuple[str, str]:
+    """Читает (timezone, locale) телефона по USB."""
+    tz = probe.shell(
+        device_id, ["getprop", "persist.sys.timezone"], timeout=4.0, expected_transport_id=transport,
+    )
+    locale = probe.shell(
+        device_id, ["getprop", "persist.sys.locale"], timeout=4.0, expected_transport_id=transport,
+    )
+    if not isinstance(locale, str) or not locale.strip():
+        locale = probe.shell(
+            device_id, ["getprop", "ro.product.locale"], timeout=4.0, expected_transport_id=transport,
+        )
+    return (
+        tz.strip() if isinstance(tz, str) else "",
+        locale.strip() if isinstance(locale, str) else "",
+    )
+
+
+def _check_and_align_environment(
+    probe: USBReadinessProbe,
+    device_id: str,
+    transport: str,
+    profile: RegionProfile,
+    *,
+    strict_env: bool,
+) -> dict[str, object]:
+    """Проверяет и по возможности выравнивает часовой пояс и локаль телефона под регион."""
+    tz, locale = _read_device_env(probe, device_id, transport)
+    tz_ok = tz in profile.allowed_timezones
+
+    if not tz_ok:
+        # Пытаемся выровнять часовой пояс стандартными средствами Android
+        try:
+            probe.shell(
+                device_id,
+                ["settings", "put", "global", "auto_time_zone", "0"],
+                timeout=4.0,
+                expected_transport_id=transport,
+            )
+            probe.shell(
+                device_id,
+                ["cmd", "alarm", "set-timezone", profile.timezone],
+                timeout=4.0,
+                expected_transport_id=transport,
+            )
+            tz, locale = _read_device_env(probe, device_id, transport)
+            tz_ok = tz in profile.allowed_timezones
+        except ProbeError:
+            pass
+
+    norm_locale = _normalize_locale(locale)
+    expected_lang = profile.locale.split("-")[0].lower()
+    locale_ok = bool(norm_locale) and (
+        norm_locale == profile.locale.lower() or norm_locale.startswith(f"{expected_lang}-")
+    )
+
+    if strict_env and (not tz_ok or not locale_ok):
+        raise ProbeError(ENV_MISMATCH)
+
+    return {
+        "timezone": tz,
+        "timezone_ok": tz_ok,
+        "locale": locale,
+        "locale_ok": locale_ok,
+        "target_region": profile.code,
+    }
+
+
+def run_google_warmup(
+    probe: USBReadinessProbe,
+    device_id: str,
+    *,
+    account_entry_id: str,
+    region: str = "US",
+    target_days: int = 7,
+    strict_env: bool = True,
+    force_session: bool = False,
+    network_service: NetworkService | None = None,
+    plan_store: GoogleWarmupPlanStore | None = None,
+    cancelled: Callable[[], bool],
+    on_step: Callable[[dict], None] | None = None,
+) -> dict:
+    """Многодневный прогрев Google-аккаунта по правилам региона (US / BG) и отлеги."""
+    if cancelled():
+        return {"device_id": device_id, "route": "usb", "status": "cancelled", "safe_retry": True}
+
+    clean_region = (region or "US").strip().upper()
+    profile = REGION_PROFILES.get(clean_region)
+    if profile is None:
+        return {"device_id": device_id, "route": "usb", "status": "failed", "code": PROBE_FAILED, "safe_retry": True}
+
+    days_goal = max(1, min(30, int(target_days)))
+    plans = plan_store or GoogleWarmupPlanStore()
+    steps: list[dict] = []
+    result: dict = {"device_id": device_id, "route": "usb", "steps": steps, "safe_retry": True}
+
+    def evaluate(step: str, action: Callable[[], object]) -> object:
+        if cancelled():
+            result.update(step=step, status="cancelled")
+            return None
+        try:
+            value = action()
+            code = None
+        except ProbeError as exc:
+            value, code = None, exc.code
+        except Exception:
+            value, code = None, PROBE_FAILED
+
+        if cancelled():
+            result.update(step=step, status="cancelled")
+            return None
+
+        status = "failed" if (code or value is False) else "succeeded"
+        entry = {"id": step, "status": status}
+        if code:
+            entry["code"] = code
+        steps.append(entry)
+        if on_step is not None:
+            on_step(entry)
+        result.update(
+            step=step,
+            status=status,
+            code=code,
+            safe_retry=code not in {USB_SESSION_CHANGED, "INPUT_OUTCOME_UNKNOWN"},
+        )
+        if status == "succeeded":
+            result["last_ok_step"] = step
+        return value
+
+    # 1. Проверка USB-транспорта
+    def check_transport() -> str:
+        transport_id = probe.check_transport(device_id, timeout=3.0).transport_id
+        if not transport_id:
+            raise ProbeError(PROBE_FAILED)
+        return transport_id
+
+    transport = evaluate(STEP_TRANSPORT, check_transport)
+    if transport is None:
+        return result
+
+    # 2. Получение аккаунта из Хранилища
+    def load_vault_account() -> AccountCredentials:
+        try:
+            entry = VaultStore().get(account_entry_id)
+        except VaultError:
+            entry = None
+        if entry is None or entry.folder not in ACCOUNT_FOLDERS or not entry.login:
+            raise ProbeError(ACCOUNT_NOT_ASSIGNED)
+        return AccountCredentials(entry.login, entry.password)
+
+    account: AccountCredentials | None = evaluate(STEP_ACCOUNT_LOOKUP, load_vault_account)
+    if account is None:
+        return result
+
+    # 3. Проверка правил многодневной отлеги (план прогрева)
+    plan_info = evaluate(
+        STEP_PLAN_CHECK,
+        lambda: plans.prepare_session(
+            account_entry_id,
+            device_id=device_id,
+            region=profile.code,
+            target_days=days_goal,
+            force_session=force_session,
+        ),
+    )
+    if plan_info is None:
+        return result
+    current_day, rule, already_completed = plan_info
+
+    # 4. Проверка выходного IP и страны в модуле «Сеть»
+    def check_network() -> dict:
+        from desktop.network_service import NetworkService
+
+        svc = network_service or NetworkService()
+        adb_path = getattr(probe, "adb_path", None) or getattr(probe, "_adb_path", None)
+        adb = AdbClient(adb_path) if isinstance(adb_path, str) and adb_path else None
+        verdict = svc.check_scenario_network_preflight(device_id, profile.code, adb=adb)
+        if not verdict.ok:
+            raise ProbeError(NETWORK_COUNTRY_MISMATCH)
+        return {"country_code": verdict.country_code}
+
+    if evaluate(STEP_NETWORK_PREFLIGHT, check_network) is None:
+        return result
+
+    # 5. Проверка и выравнивание обстановки телефона (часовой пояс + язык)
+    env_info = evaluate(
+        STEP_ENV_CHECK,
+        lambda: _check_and_align_environment(
+            probe, device_id, transport, profile, strict_env=strict_env,
+        ),
+    )
+    if env_info is None:
+        return result
+
+    # 6. Запуск Chrome на странице Google
+    browser_pkg: str | None = None
+
+    def launch_browser() -> bool:
+        nonlocal browser_pkg
+        has_chrome = probe.package_installed(
+            device_id, package="com.android.chrome", timeout=5.0, expected_transport_id=transport,
+        )
+        browser_pkg = "com.android.chrome" if has_chrome else None
+        target_url = (
+            "https://accounts.google.com/AddSession"
+            if rule.require_login_flow
+            else f"https://www.google.com/?hl={profile.hl}&gl={profile.gl}"
+        )
+        probe.open_url(device_id, target_url, package=browser_pkg, timeout=6.0, expected_transport_id=transport)
+        return True
+
+    if not evaluate(STEP_APP_LAUNCH, launch_browser):
+        return result
+
+    if not _safe_sleep(3.0, cancelled):
+        return {**result, "status": "cancelled", "step": STEP_AUTH}
+
+    # 7. Авторизация в Google (на День 1 или при необходимости)
+    def auth_step() -> bool:
+        if not rule.require_login_flow:
+            return True
+        return _perform_auth(probe, device_id, transport, "browser", account, cancelled)
+
+    if not evaluate(STEP_AUTH, auth_step):
+        return result
+
+    # 8. Поведенческий прогрев по правилам текущего дня
+    def perform_day_warmup() -> bool:
+        screen_w, screen_h = _get_screen_dimensions(probe, device_id, transport)
+        topics = random.sample(profile.search_topics, min(rule.search_count, len(profile.search_topics)))
+
+        for query in topics:
+            if cancelled():
+                return False
+            search_url = f"https://www.google.com/search?hl={profile.hl}&gl={profile.gl}&q={query.replace(' ', '+')}"
+            probe.open_url(device_id, search_url, package=browser_pkg, timeout=6.0, expected_transport_id=transport)
+            if not _safe_sleep(random.uniform(2.5, 4.5), cancelled):
+                return False
+
+            for _ in range(max(1, rule.scroll_cycles // 2)):
+                if cancelled():
+                    return False
+                start_x = random.randint(int(screen_w * 0.4), int(screen_w * 0.65))
+                start_y = random.randint(int(screen_h * 0.72), int(screen_h * 0.86))
+                end_y = random.randint(int(screen_h * 0.25), int(screen_h * 0.40))
+                probe.input_swipe(
+                    device_id, start_x, start_y, start_x + random.randint(-30, 30), end_y,
+                    duration_ms=random.randint(250, 500), timeout=4.0, expected_transport_id=transport,
+                )
+                if not _safe_sleep(random.uniform(2.0, 4.0), cancelled):
+                    return False
+
+        if rule.visit_news:
+            if cancelled():
+                return False
+            news_url = f"https://news.google.com/?hl={profile.locale}&gl={profile.code}&ceid={profile.ceid}"
+            probe.open_url(device_id, news_url, package=browser_pkg, timeout=6.0, expected_transport_id=transport)
+            if not _safe_sleep(random.uniform(3.0, 5.0), cancelled):
+                return False
+
+        if rule.visit_youtube:
+            if cancelled():
+                return False
+            yt_url = f"https://www.youtube.com/?gl={profile.code}&hl={profile.hl}"
+            probe.open_url(device_id, yt_url, package=browser_pkg, timeout=6.0, expected_transport_id=transport)
+            if not _safe_sleep(random.uniform(3.5, 6.0), cancelled):
+                return False
+
+        if rule.visit_maps:
+            if cancelled():
+                return False
+            maps_url = f"https://www.google.com/maps/search/{profile.maps_query}/?hl={profile.hl}"
+            probe.open_url(device_id, maps_url, package=browser_pkg, timeout=6.0, expected_transport_id=transport)
+            if not _safe_sleep(random.uniform(3.0, 5.0), cancelled):
+                return False
+
+        plans.record_session(
+            account_entry_id,
+            device_id=device_id,
+            region=profile.code,
+            target_days=days_goal,
+            day=current_day,
+            phase=rule.phase,
+            already_completed=already_completed,
+        )
+        return True
+
+    warmup_ok = evaluate(STEP_WARMUP, perform_day_warmup)
+    if cancelled():
+        result["status"] = "cancelled"
+    elif warmup_ok:
+        result["status"] = "succeeded"
+    return result
