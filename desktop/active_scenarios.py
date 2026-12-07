@@ -26,6 +26,10 @@ class ActiveScenario:
     last_session_at: str = ''
     schedule_period: str = ''
     schedule_note: str = ''
+    account_entry_id: str | None = None
+    next_session_at: str = ''
+    paused: bool = False
+    auto_continue: bool = True
 
 
 @dataclass(frozen=True)
@@ -101,6 +105,8 @@ def load_activity(path: Path, *, today: date | None = None) -> ScenarioActivity:
         if run:
             status = run['status']
             included.add(run['run_id'])
+        elif plan.get('paused'):
+            status = 'paused'
         elif recent and recent['status'] in {'failed', 'partial'} and recent['code'] != 'WARMUP_DAY_COOLDOWN':
             status = 'attention'
         elif plan.get('last_session_date') == current_date:
@@ -110,6 +116,10 @@ def load_activity(path: Path, *, today: date | None = None) -> ScenarioActivity:
             created_at=recent['created_at'] if recent else None, run_id=recent['run_id'] if recent else None,
             completed_days=plan['completed_days'], target_days=plan['target_days'],
             last_session_at=plan.get('last_session_at') or '',
+            account_entry_id=account,
+            next_session_at=plan.get('next_session_at') or '',
+            paused=bool(plan.get('paused', False)),
+            auto_continue=bool(plan.get('auto_continue', True)),
         ))
     schedules, scheduled_runs, schedule_warning = _read_schedules(path.parent, today)
     activity_by_id = {run['run_id']: run for run in active}
@@ -131,6 +141,6 @@ def load_activity(path: Path, *, today: date | None = None) -> ScenarioActivity:
         targets_finished=run['targets_finished'],
     ) for run in active if run['run_id'] not in included)
     priority = {'running': 0, 'queued': 1, 'attention': 2, 'waiting': 3, 'waiting_day': 4,
-                'scheduled': 5, 'scheduled_future': 6, 'scheduler_off': 7}
+                'paused': 5, 'scheduled': 6, 'scheduled_future': 7, 'scheduler_off': 8}
     rows.sort(key=lambda row: (priority[row.status], -(row.created_at or 0), row.key))
     return ScenarioActivity(tuple(rows), ' '.join(filter(None, (warning, schedule_warning))))

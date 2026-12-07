@@ -14,6 +14,7 @@ from uuid import uuid4
 from desktop.active_scenarios import ScenarioActivity, load_activity
 from desktop.active_scenarios_view import ActiveScenariosView
 from desktop.diagnostic_phone_picker import DiagnosticPhonePicker
+from desktop.google_warmup import GoogleWarmupPlanStore, WarmupPlanStoreError, dispatch_due_warmup_plans
 from desktop.readiness_scenario import (
     FULL_DIAGNOSTICS,
     PHONE_DIAGNOSTICS,
@@ -44,6 +45,9 @@ class ScenarioSection:
         self._activity_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ScenarioActivity")
         self._activity_future: Future[ScenarioActivity] | None = None
         self._activity_timer: str | None = None
+        self._warmup_auto_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="WarmupAuto")
+        self._warmup_auto_future: Future[list[str]] | None = None
+        self._warmup_auto_timer: str | None = None
         self._confirmed_script_scope: tuple[dict[str, str], str | None] | None = None
         self._confirmed_script_exclusions: list[dict[str, str]] = []
         self._readiness_start: Future[str] | None = None
@@ -59,6 +63,9 @@ class ScenarioSection:
         self.active_scenarios_view = ActiveScenariosView(
             self.tab_scripts, on_open=self._open_active_run, on_catalog=self.show_script_catalog,
             on_refresh=self._refresh_activity_now,
+            on_run_plan_now=self._run_warmup_plan_now,
+            on_toggle_plan_pause=self._toggle_warmup_plan_pause,
+            on_cancel_plan=self._cancel_warmup_plan,
         )
         self.tab_scripts.add(self.active_scenarios_view, text="Активные")
 
@@ -87,6 +94,8 @@ class ScenarioSection:
         )
         self.tab_scripts.add(self.history_view, text="История запусков")
         self.tab_scripts.bind("<<NotebookTabChanged>>", self._on_script_tab_changed)
+        if getattr(self, "root", None) is not None:
+            self._schedule_warmup_auto_dispatch(3000)
 
     def _open_script_by_id(self, script_id: str) -> None:
         """Переход на нужный сценарий по его идентификатору из каталога."""
@@ -186,6 +195,131 @@ class ScenarioSection:
 
     def _open_active_run(self, run_id: str) -> None:
         self._open_saved_run(run_id, on_error=self.active_scenarios_view.set_error)
+
+    def _schedule_warmup_auto_dispatch(self, delay_ms: int = 60000) -> None:
+        self._stop_warmup_auto_poll()
+        if not self._is_closing and getattr(self, "root", None) is not None:
+            self._warmup_auto_timer = self.root.after(delay_ms, self._poll_warmup_auto_dispatch)
+
+    def _stop_warmup_auto_poll(self) -> None:
+        if self._warmup_auto_timer is not None:
+            self.root.after_cancel(self._warmup_auto_timer)
+            self._warmup_auto_timer = None
+
+    def _collect_ready_usb_devices(self) -> dict[str, tuple[str, str | None]]:
+        if self._usb_inventory_state != "ok" or not hasattr(self, "park_view"):
+            return {}
+        serials = [device.device_id for device in self.park_view.all_devices()]
+        if not serials:
+            return {}
+        connections = self._inspector_usb_connections(serials)
+        ready: dict[str, tuple[str, str | None]] = {}
+        for serial, (status, transport, instance) in connections.items():
+            if status == "ready" and transport is not None and self._scenario_usb_blocker(serial) is None:
+                ready[serial] = (transport, instance)
+        return ready
+
+    def _poll_warmup_auto_dispatch(self) -> None:
+        self._warmup_auto_timer = None
+        if self._is_closing:
+            return
+        future = self._warmup_auto_future
+        if future is None:
+            ready = self._collect_ready_usb_devices()
+            adb = self.controller.adb_info
+            if ready and adb.found:
+                self._warmup_auto_future = self._warmup_auto_worker.submit(
+                    dispatch_due_warmup_plans,
+                    self._readiness_journal_path(),
+                    adb_path=adb.path,
+                    ready_devices=ready,
+                )
+                self._warmup_auto_timer = self.root.after(200, self._poll_warmup_auto_dispatch)
+                return
+            self._schedule_warmup_auto_dispatch(60000)
+            return
+        if not future.done():
+            self._warmup_auto_timer = self.root.after(200, self._poll_warmup_auto_dispatch)
+            return
+        self._warmup_auto_future = None
+        try:
+            launched = future.result()
+        except Exception as exc:
+            logger.debug("Ошибка автозапуска дневного прогрева: %s", exc)
+        else:
+            if launched:
+                self._refresh_activity_now()
+        self._schedule_warmup_auto_dispatch(60000)
+
+    def _run_warmup_plan_now(self, account_id: str, _row) -> None:
+        if self._readiness_start is not None or self._readiness_poll_timer is not None:
+            self.active_scenarios_view.set_error("Дождитесь завершения текущего запуска сценария.")
+            return
+        try:
+            plan = GoogleWarmupPlanStore().get(account_id)
+        except WarmupPlanStoreError as exc:
+            self.active_scenarios_view.set_error(str(exc))
+            return
+        if not plan:
+            self.active_scenarios_view.set_error("План прогрева не найден.")
+            return
+        serial = str(plan["device_id"])
+        scope = self._current_script_scope([serial])
+        if scope is None:
+            reason = self._scenario_usb_blocker(serial)
+            self.active_scenarios_view.set_error(
+                f"{serial} — {reason}" if reason else f"Телефон {serial} сейчас не готов по USB."
+            )
+            return
+        bindings, instance = scope
+        exec_plan: dict[str, Any] = {"route": "usb", "excluded": []}
+        if instance is not None:
+            exec_plan["adb_server_instance"] = instance
+        adb = self.controller.adb_info
+        self._sync_script_targets([serial])
+        self._readiness_start = self._scenario_launch_worker.submit(
+            start_run,
+            self._readiness_journal_path(),
+            [serial],
+            scenario="google_warmup",
+            request_id=uuid4().hex,
+            adb_path=adb.path if adb.found else None,
+            transport_ids=bindings,
+            execution_plan=exec_plan,
+            account_entry_id=account_id,
+            region=str(plan.get("region") or "US"),
+            target_days=int(plan.get("target_days") or 7),
+            auth_route=str(plan.get("auth_route") or "android_settings"),
+            strict_env=bool(plan.get("strict_env", True)),
+            force_session=True,
+            tg_notify=bool(plan.get("tg_notify", True)),
+        )
+        self.scripts_view.select_scenario("google_warmup")
+        self._show_script_workspace(self.scripts_view, SCENARIOS["google_warmup"].title)
+        self.scripts_view.set_launch_pending(True)
+        self._finish_readiness_start()
+
+    def _toggle_warmup_plan_pause(self, account_id: str, row) -> None:
+        try:
+            GoogleWarmupPlanStore().set_paused(account_id, paused=not bool(row.paused))
+        except WarmupPlanStoreError as exc:
+            self.active_scenarios_view.set_error(str(exc))
+            return
+        self._refresh_activity_now()
+
+    def _cancel_warmup_plan(self, account_id: str, row) -> None:
+        if not messagebox.askyesno(
+            "Завершение плана",
+            f"Завершить многодневный прогрев ({row.completed_days} из {row.target_days} дн.)?",
+            parent=self.root,
+        ):
+            return
+        try:
+            GoogleWarmupPlanStore().cancel_plan(account_id)
+        except WarmupPlanStoreError as exc:
+            self.active_scenarios_view.set_error(str(exc))
+            return
+        self._refresh_activity_now()
 
     def _choose_diagnostic_phones(self) -> None:
         dialog = tk.Toplevel(self.root)

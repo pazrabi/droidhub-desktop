@@ -14,6 +14,7 @@ _STATUS = {
     'queued': ('В очереди', theme.MUTED),
     'waiting': ('Ожидает запуска', theme.MUTED),
     'waiting_day': ('Пауза до следующего дня', theme.MUTED),
+    'paused': ('План на паузе', theme.WARNING),
     'attention': ('Требует внимания', theme.WARNING),
     'scheduled': ('По расписанию', theme.INFO),
     'scheduled_future': ('Ожидает даты начала', theme.MUTED),
@@ -29,9 +30,22 @@ def _time(value: str) -> str:
 
 
 class ActiveScenariosView(ttk.Frame):
-    def __init__(self, parent, *, on_open, on_catalog, on_refresh):
+    def __init__(
+        self,
+        parent,
+        *,
+        on_open,
+        on_catalog,
+        on_refresh,
+        on_run_plan_now=None,
+        on_toggle_plan_pause=None,
+        on_cancel_plan=None,
+    ):
         super().__init__(parent, padding=(12, 12))
         self._on_open = on_open
+        self._on_run_plan_now = on_run_plan_now
+        self._on_toggle_plan_pause = on_toggle_plan_pause
+        self._on_cancel_plan = on_cancel_plan
         self._rows: dict[str, ActiveScenario] = {}
         self._names: dict[str, str] = {}
         self._activity = None
@@ -64,7 +78,16 @@ class ActiveScenariosView(ttk.Frame):
         footer.pack(fill=tk.X, pady=(8, 0))
         self._open = ttk.Button(footer, text='Открыть отчёт', command=self.open_selected)
         self._open.pack(side=tk.RIGHT)
-        self._details = ttk.Label(footer, style='Status.TLabel', wraplength=600)
+        self._cancel_plan_btn = ttk.Button(footer, text='Завершить план', command=self._cancel_plan_clicked)
+        if self._on_cancel_plan is not None:
+            self._cancel_plan_btn.pack(side=tk.RIGHT, padx=(0, 6))
+        self._pause_btn = ttk.Button(footer, text='Пауза', command=self._toggle_pause_clicked)
+        if self._on_toggle_plan_pause is not None:
+            self._pause_btn.pack(side=tk.RIGHT, padx=(0, 6))
+        self._run_now_btn = ttk.Button(footer, text='Запустить день', command=self._run_plan_now_clicked)
+        if self._on_run_plan_now is not None:
+            self._run_now_btn.pack(side=tk.RIGHT, padx=(0, 6))
+        self._details = ttk.Label(footer, style='Status.TLabel', wraplength=540)
         self._details.pack(side=tk.LEFT, fill=tk.X, expand=True)
         self._warning = ttk.Label(self, style='Danger.TLabel', wraplength=680)
         self._warning.pack(fill=tk.X)
@@ -110,22 +133,68 @@ class ActiveScenariosView(ttk.Frame):
         selected = self.tree.selection()
         return self._rows.get(selected[0]) if selected else None
 
+    @staticmethod
+    def _plan_account_id(row: ActiveScenario | None) -> str | None:
+        if row is None or row.target_days is None:
+            return None
+        if row.account_entry_id:
+            return row.account_entry_id
+        if row.key.startswith('plan:'):
+            return row.key.removeprefix('plan:')
+        return None
+
     def _sync_selection(self, _event=None) -> None:
         row = self._selected()
         self._open.configure(state='normal' if row and row.run_id else 'disabled')
+        is_plan = self._plan_account_id(row) is not None
+        self._run_now_btn.configure(
+            state='normal' if is_plan and row and row.status not in {'running', 'queued'} else 'disabled'
+        )
+        self._pause_btn.configure(
+            state='normal' if is_plan else 'disabled',
+            text='Возобновить' if (row and row.paused) else 'Пауза',
+        )
+        self._cancel_plan_btn.configure(state='normal' if is_plan else 'disabled')
         text = ''
         if row:
             if row.target_days is not None:
+                parts = []
                 last = _time(row.last_session_at)
                 if last:
-                    text = f'Последний завершённый сеанс · {last}'
-                if row.status in {'waiting', 'waiting_day'}:
-                    text = f'{text}   Следующий сеанс запускается вручную.'.strip()
+                    parts.append(f'Последний завершённый сеанс · {last}')
+                nxt = _time(row.next_session_at)
+                if row.paused or row.status == 'paused':
+                    parts.append('Автопродолжение на паузе.')
+                elif row.auto_continue and nxt:
+                    parts.append(f'Следующий сеанс авто · {nxt}')
+                elif row.auto_continue:
+                    parts.append('Автопродолжение включено.')
+                elif row.status in {'waiting', 'waiting_day'}:
+                    parts.append('Следующий сеанс запускается вручную.')
+                text = '   '.join(parts)
             elif row.schedule_note:
                 text = row.schedule_note
             elif row.created_at is not None:
                 text = 'Создан · ' + datetime.fromtimestamp(row.created_at / 1000).strftime('%d.%m.%Y %H:%M')
         self._details.configure(text=text)
+
+    def _run_plan_now_clicked(self) -> None:
+        row = self._selected()
+        account_id = self._plan_account_id(row)
+        if row and account_id and self._on_run_plan_now is not None:
+            self._on_run_plan_now(account_id, row)
+
+    def _toggle_pause_clicked(self) -> None:
+        row = self._selected()
+        account_id = self._plan_account_id(row)
+        if row and account_id and self._on_toggle_plan_pause is not None:
+            self._on_toggle_plan_pause(account_id, row)
+
+    def _cancel_plan_clicked(self) -> None:
+        row = self._selected()
+        account_id = self._plan_account_id(row)
+        if row and account_id and self._on_cancel_plan is not None:
+            self._on_cancel_plan(account_id, row)
 
     def open_selected(self) -> str:
         row = self._selected()

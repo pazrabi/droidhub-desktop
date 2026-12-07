@@ -381,6 +381,8 @@ class DesktopApp(
         self._scenario_launch_worker.shutdown(wait=False)
         self._stop_activity_poll()
         self._activity_worker.shutdown(wait=False, cancel_futures=True)
+        self._stop_warmup_auto_poll()
+        self._warmup_auto_worker.shutdown(wait=False, cancel_futures=True)
 
         # 2. Очистка очередей сообщений
         for q_attr in ("_hub_queue", "_device_queue"):

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
+import logging
 from pathlib import Path
 import random
 import re
+import sqlite3
 from tempfile import NamedTemporaryFile
 import time
 from time import monotonic
@@ -55,7 +57,50 @@ WARMUP_REGION_LOCKED = "WARMUP_REGION_LOCKED"
 WARMUP_DEVICE_MISMATCH = "WARMUP_DEVICE_MISMATCH"
 AUTH_NOT_CONFIRMED = "AUTH_NOT_CONFIRMED"
 AUTH_2FA_REQUIRED = "AUTH_2FA_REQUIRED"
+AUTH_CHALLENGE_REQUIRED = "AUTH_CHALLENGE_REQUIRED"
 ACCOUNT_MISMATCH = "ACCOUNT_MISMATCH"
+WARMUP_PLAN_PAUSED = "WARMUP_PLAN_PAUSED"
+
+_LOG = logging.getLogger(__name__)
+
+_LOADING_KEYWORDS = (
+    "checking info",
+    "проверка",
+    "one moment",
+    "подождите",
+    "just a sec",
+    "секунду",
+)
+
+_LOCK_SCREEN_KEYWORDS = (
+    "confirmdevicecredential",
+    "confirmlock",
+    "verify your pin",
+    "enter your pin",
+    "введите pin",
+    "графический ключ",
+)
+
+_CHALLENGE_KEYWORDS = (
+    "verify it's you",
+    "подтвердите, что это вы",
+    "captcha",
+    "enter a phone number",
+    "введите номер телефона",
+    "type the text you hear or see",
+    "введите текст с картинки",
+)
+
+_CHROME_FRE_BUTTONS = (
+    "Accept & continue",
+    "Принять и продолжить",
+    "Use without an account",
+    "Без аккаунта",
+    "No thanks",
+    "Нет, спасибо",
+    "Got it",
+    "Понятно",
+)
 
 
 _2FA_KEYWORDS = (
@@ -290,10 +335,13 @@ class DayWarmupRule:
     phase: str
     search_count: int
     scroll_cycles: int
+    session_minutes: int
     visit_news: bool
     visit_youtube: bool
     visit_maps: bool
     require_login_flow: bool
+    visit_gmail: bool = False
+    visit_play_store: bool = False
 
 
 def get_day_rule(day: int, target_days: int) -> DayWarmupRule:
@@ -305,6 +353,7 @@ def get_day_rule(day: int, target_days: int) -> DayWarmupRule:
             phase="day1_init",
             search_count=2,
             scroll_cycles=2,
+            session_minutes=4,
             visit_news=False,
             visit_youtube=False,
             visit_maps=False,
@@ -316,6 +365,7 @@ def get_day_rule(day: int, target_days: int) -> DayWarmupRule:
             phase="search_and_news",
             search_count=4,
             scroll_cycles=4,
+            session_minutes=7,
             visit_news=True,
             visit_youtube=False,
             visit_maps=False,
@@ -327,20 +377,37 @@ def get_day_rule(day: int, target_days: int) -> DayWarmupRule:
             phase="multi_service",
             search_count=4,
             scroll_cycles=5,
+            session_minutes=10,
             visit_news=True,
             visit_youtube=True,
             visit_maps=True,
             require_login_flow=False,
         )
+    if clamped_day <= 14:
+        return DayWarmupRule(
+            day=clamped_day,
+            phase="trust_building",
+            search_count=6,
+            scroll_cycles=6,
+            session_minutes=12,
+            visit_news=True,
+            visit_youtube=True,
+            visit_maps=True,
+            require_login_flow=False,
+            visit_gmail=True,
+        )
     return DayWarmupRule(
         day=clamped_day,
-        phase="trust_building",
+        phase="long_term_retention",
         search_count=6,
         scroll_cycles=6,
+        session_minutes=14,
         visit_news=True,
         visit_youtube=True,
         visit_maps=True,
         require_login_flow=False,
+        visit_gmail=True,
+        visit_play_store=True,
     )
 
 
@@ -403,7 +470,7 @@ class GoogleWarmupPlanStore:
     def unfinished(self) -> list[dict]:
         rows = []
         for account, plan in self._read_all().items():
-            if plan.get("status") == "completed":
+            if plan.get("status") in ("completed", "cancelled"):
                 continue
             completed, total = plan.get("completed_days"), plan.get("target_days")
             device = plan.get("device_id")
@@ -421,6 +488,10 @@ class GoogleWarmupPlanStore:
         device_id: str,
         region: str,
         target_days: int,
+        auth_route: str = "android_settings",
+        strict_env: bool = True,
+        tg_notify: bool = True,
+        auto_continue: bool = True,
         force_session: bool = False,
         today: str | None = None,
     ) -> tuple[int, DayWarmupRule, bool]:
@@ -434,6 +505,12 @@ class GoogleWarmupPlanStore:
                     "region": region,
                     "device_id": device_id,
                     "target_days": target_days,
+                    "auth_route": auth_route,
+                    "strict_env": strict_env,
+                    "tg_notify": tg_notify,
+                    "auto_continue": auto_continue,
+                    "paused": False,
+                    "next_session_at": "",
                     "completed_days": 0,
                     "last_session_date": "",
                     "last_session_at": "",
@@ -454,11 +531,34 @@ class GoogleWarmupPlanStore:
             if completed >= target_days:
                 return target_days, get_day_rule(target_days, target_days), True
 
+            if not force_session and plan.get("paused"):
+                raise ProbeError(WARMUP_PLAN_PAUSED)
+
             if not force_session and plan.get("last_session_date") == today_str:
                 raise ProbeError(WARMUP_DAY_COOLDOWN)
 
+            plan["auth_route"] = auth_route
+            plan["strict_env"] = strict_env
+            plan["tg_notify"] = tg_notify
+            all_plans[account_entry_id] = plan
+            self._write_all(all_plans)
             next_day = completed + 1
             return next_day, get_day_rule(next_day, target_days), False
+
+    @staticmethod
+    def _compute_next_session_at(now_utc: datetime) -> str:
+        """Планирует следующий сеанс на следующий календарный день (минимум +18ч, случайное время)."""
+        local_now = now_utc.astimezone()
+        tomorrow = local_now.date() + timedelta(days=1)
+        hour = random.randint(10, 16)
+        minute = random.randint(0, 59)
+        target_local = datetime(
+            tomorrow.year, tomorrow.month, tomorrow.day, hour, minute,
+            tzinfo=local_now.tzinfo,
+        )
+        min_next = local_now + timedelta(hours=18)
+        chosen = max(target_local, min_next)
+        return chosen.astimezone(timezone.utc).isoformat()
 
     def record_session(
         self,
@@ -470,10 +570,14 @@ class GoogleWarmupPlanStore:
         day: int,
         phase: str,
         already_completed: bool,
+        auth_route: str = "android_settings",
+        strict_env: bool = True,
+        tg_notify: bool = True,
         today: str | None = None,
     ) -> dict:
         today_str = today or date.today().isoformat()
-        now_iso = datetime.now(timezone.utc).isoformat()
+        now_utc = datetime.now(timezone.utc)
+        now_iso = now_utc.isoformat()
         with self._edit() as all_plans:
             plan = all_plans.get(account_entry_id) or {
                 "account_entry_id": account_entry_id,
@@ -481,22 +585,81 @@ class GoogleWarmupPlanStore:
                 "device_id": device_id,
                 "target_days": target_days,
                 "completed_days": 0,
+                "auto_continue": True,
+                "paused": False,
                 "history": [],
             }
             plan["region"] = region
             plan["device_id"] = device_id
             plan["target_days"] = target_days
+            plan["auth_route"] = auth_route
+            plan["strict_env"] = strict_env
+            plan["tg_notify"] = tg_notify
+            plan.setdefault("auto_continue", True)
+            plan["paused"] = False
             if not already_completed:
                 plan["completed_days"] = max(int(plan.get("completed_days", 0)), day)
             plan["last_session_date"] = today_str
             plan["last_session_at"] = now_iso
-            plan["status"] = "completed" if plan["completed_days"] >= target_days else "active"
+            done = plan["completed_days"] >= target_days
+            plan["status"] = "completed" if done else "active"
+            plan["next_session_at"] = "" if done else self._compute_next_session_at(now_utc)
             history = list(plan.get("history") or [])
             history.append({"day": day, "date": today_str, "phase": phase, "at": now_iso})
             plan["history"] = history[-60:]
             all_plans[account_entry_id] = plan
             self._write_all(all_plans)
             return dict(plan)
+
+    def set_paused(self, account_entry_id: str, paused: bool) -> dict | None:
+        with self._edit() as all_plans:
+            plan = all_plans.get(account_entry_id)
+            if plan is None or plan.get("status") in ("completed", "cancelled"):
+                return None
+            plan["paused"] = bool(paused)
+            if not paused and plan.get("status") == "paused":
+                plan["status"] = "active"
+            all_plans[account_entry_id] = plan
+            self._write_all(all_plans)
+            return dict(plan)
+
+    def cancel_plan(self, account_entry_id: str) -> dict | None:
+        with self._edit() as all_plans:
+            plan = all_plans.get(account_entry_id)
+            if plan is None:
+                return None
+            plan["status"] = "cancelled"
+            plan["auto_continue"] = False
+            plan["paused"] = False
+            plan["next_session_at"] = ""
+            all_plans[account_entry_id] = plan
+            self._write_all(all_plans)
+            return dict(plan)
+
+    def due_plans(self, *, now: datetime | None = None, today: str | None = None) -> list[dict]:
+        """Возвращает планы с автопродолжением, у которых наступило время следующего дня."""
+        current_utc = now if now is not None else datetime.now(timezone.utc)
+        if current_utc.tzinfo is None:
+            current_utc = current_utc.replace(tzinfo=timezone.utc)
+        today_str = today or current_utc.astimezone().date().isoformat()
+        due: list[dict] = []
+        for plan in self.unfinished():
+            if plan.get("paused") or plan.get("auto_continue") is False:
+                continue
+            if plan.get("last_session_date") == today_str:
+                continue
+            next_at_raw = plan.get("next_session_at") or ""
+            if next_at_raw:
+                try:
+                    next_at = datetime.fromisoformat(next_at_raw)
+                    if next_at.tzinfo is None:
+                        next_at = next_at.replace(tzinfo=timezone.utc)
+                    if current_utc < next_at:
+                        continue
+                except ValueError:
+                    pass
+            due.append(plan)
+        return due
 
 
 def _normalize_locale(value: str) -> str:
@@ -631,6 +794,98 @@ def _dump_ui(probe: USBReadinessProbe, device_id: str, transport: str) -> str:
         return ""
 
 
+def _wait_and_dump_ui(
+    probe: USBReadinessProbe,
+    device_id: str,
+    transport: str,
+    *,
+    cancelled: Callable[[], bool],
+    timeout: float = 12.0,
+) -> str:
+    """Ждёт завершения экранов загрузки Google ('Проверка...' / 'Checking info...') и возвращает UI-дамп."""
+    deadline = monotonic() + timeout
+    while True:
+        xml_text = _dump_ui(probe, device_id, transport)
+        lowered = xml_text.lower()
+        is_loading = any(kw in lowered for kw in _LOADING_KEYWORDS)
+        has_input_or_button = (
+            bool(_extract_content_edit_texts(xml_text))
+            or _find_action_button(xml_text, ("Далее", "Next", "Войти", "Sign in")) is not None
+        )
+        if (not is_loading or has_input_or_button) and xml_text:
+            return xml_text
+        if not xml_text and monotonic() >= deadline:
+            return xml_text
+        if monotonic() >= deadline or not _safe_sleep(1.2, cancelled):
+            return xml_text
+
+
+def _is_keyboard_active(probe: USBReadinessProbe, device_id: str, transport: str) -> bool:
+    """Проверяет по `dumpsys input_method`, открыта ли экранная клавиатура."""
+    try:
+        out = probe.shell(
+            device_id, ["dumpsys", "input_method"], timeout=4.0, expected_transport_id=transport,
+        )
+        if not isinstance(out, str):
+            return False
+        return "mInputShown=true" in out or "mServedInputConnectionWrapper" in out and "isActive=true" in out
+    except Exception:
+        return False
+
+
+def _tap_input_field(
+    probe: USBReadinessProbe,
+    device_id: str,
+    transport: str,
+    xml_text: str,
+    screen_w: int,
+    screen_h: int,
+    *,
+    default_y_ratio: float,
+    cancelled: Callable[[], bool],
+) -> None:
+    """Находит и фокусирует поле ввода (через XML-дамп или пробы WebView с проверкой клавиатуры)."""
+    fields = _extract_content_edit_texts(xml_text)
+    if fields:
+        probe.input_tap(device_id, fields[0][0], fields[0][1], timeout=4.0, expected_transport_id=transport)
+        return
+
+    if "com.google.android.gms" in xml_text or "WebView" in xml_text:
+        for ratio in (default_y_ratio, min(0.50, default_y_ratio + 0.06), max(0.24, default_y_ratio - 0.06)):
+            if cancelled():
+                return
+            probe.input_tap(
+                device_id, screen_w // 2, int(screen_h * ratio),
+                timeout=4.0, expected_transport_id=transport,
+            )
+            if not _safe_sleep(0.4, cancelled):
+                return
+            if _is_keyboard_active(probe, device_id, transport):
+                return
+        return
+
+    probe.input_key(device_id, 61, timeout=4.0, expected_transport_id=transport)
+
+
+def _handle_chrome_first_run(
+    probe: USBReadinessProbe,
+    device_id: str,
+    transport: str,
+    cancelled: Callable[[], bool],
+) -> None:
+    """Закрывает экраны приветствия Chrome (FRE), если браузер запускается впервые."""
+    for _ in range(3):
+        if cancelled():
+            return
+        xml_fre = _dump_ui(probe, device_id, transport)
+        btn = _find_action_button(xml_fre, _CHROME_FRE_BUTTONS)
+        if not btn:
+            return
+        probe.input_tap(device_id, btn[0], btn[1], timeout=4.0, expected_transport_id=transport)
+        if not _safe_sleep(1.5, cancelled):
+            return
+
+
 def _get_google_accounts(probe: USBReadinessProbe, device_id: str, transport: str) -> list[str]:
     try:
         out = probe.shell(
@@ -657,7 +912,7 @@ def _perform_google_sign_in(
     notifier: TelegramNotifier,
     cancelled: Callable[[], bool],
 ) -> bool:
-    """Выполняет вход в Google-аккаунт с поддержкой 2FA TOTP и проверкой результата."""
+    """Выполняет вход в Google-аккаунт с ожиданием прогрузки, 2FA TOTP и строгой проверкой."""
     if not account.login:
         return True
 
@@ -673,7 +928,6 @@ def _perform_google_sign_in(
 
     screen_w, screen_h = _get_screen_dimensions(probe, device_id, transport)
 
-    # Запуск экрана добавления Google-аккаунта
     if auth_route == "android_settings":
         probe.shell(
             device_id,
@@ -690,19 +944,44 @@ def _perform_google_sign_in(
             device_id, "https://accounts.google.com/AddSession", package=pkg, timeout=6.0, expected_transport_id=transport,
         )
 
-    if not _safe_sleep(3.5, cancelled):
+    if not _safe_sleep(3.0, cancelled):
         return False
 
-    # --- Этап 1: Ввод Email ---
-    xml_email = _dump_ui(probe, device_id, transport)
-    fields = _extract_content_edit_texts(xml_email)
-    if fields:
-        probe.input_tap(device_id, fields[0][0], fields[0][1], timeout=4.0, expected_transport_id=transport)
-    elif "com.google.android.gms" in xml_email or "WebView" in xml_email:
-        probe.input_tap(device_id, screen_w // 2, int(screen_h * 0.34), timeout=4.0, expected_transport_id=transport)
-    else:
-        probe.input_key(device_id, 61, timeout=4.0, expected_transport_id=transport)
+    if auth_route != "android_settings":
+        _handle_chrome_first_run(probe, device_id, transport, cancelled)
 
+    # Ждём прогрузки экрана входа (пропускаем спиннер "Проверка..." / PIN-блокировку)
+    xml_email = _wait_and_dump_ui(probe, device_id, transport, cancelled=cancelled, timeout=12.0)
+    if any(kw in xml_email.lower() for kw in _LOCK_SCREEN_KEYWORDS):
+        notifier.send(
+            f"🔒 [{device_id}] Телефон запросил PIN/разблокировку для добавления Google-аккаунта "
+            f"{account.login}. Жду 60 сек..."
+        )
+        deadline_pin = monotonic() + 60.0
+        while monotonic() < deadline_pin:
+            if cancelled():
+                return False
+            if not _safe_sleep(4.0, cancelled):
+                return False
+            xml_email = _wait_and_dump_ui(probe, device_id, transport, cancelled=cancelled, timeout=6.0)
+            if not any(kw in xml_email.lower() for kw in _LOCK_SCREEN_KEYWORDS):
+                break
+
+    # Если Chrome/Google показал выбор аккаунта — выбираем "Добавить аккаунт" / целевой аккаунт
+    use_another = _find_action_button(
+        xml_email, ("Use another account", "Добавить аккаунт", "Сменить аккаунт", account.login),
+    )
+    if use_another and not _extract_content_edit_texts(xml_email):
+        probe.input_tap(device_id, use_another[0], use_another[1], timeout=4.0, expected_transport_id=transport)
+        if not _safe_sleep(2.5, cancelled):
+            return False
+        xml_email = _wait_and_dump_ui(probe, device_id, transport, cancelled=cancelled, timeout=10.0)
+
+    # --- Этап 1: Ввод Email ---
+    _tap_input_field(
+        probe, device_id, transport, xml_email, screen_w, screen_h,
+        default_y_ratio=0.34, cancelled=cancelled,
+    )
     if not _safe_sleep(0.6, cancelled):
         return False
     probe.input_text(device_id, account.login, timeout=5.0, expected_transport_id=transport)
@@ -722,15 +1001,15 @@ def _perform_google_sign_in(
 
     # --- Этап 2: Ввод пароля ---
     if account.password:
-        xml_pass = _dump_ui(probe, device_id, transport)
-        pass_fields = _extract_content_edit_texts(xml_pass)
-        if pass_fields:
-            probe.input_tap(device_id, pass_fields[0][0], pass_fields[0][1], timeout=4.0, expected_transport_id=transport)
-        elif any(kw in xml_pass.lower() for kw in _PASSWORD_KEYWORDS) or "com.google.android.gms" in xml_pass:
-            probe.input_tap(device_id, screen_w // 2, int(screen_h * 0.36), timeout=4.0, expected_transport_id=transport)
-        else:
-            probe.input_key(device_id, 61, timeout=4.0, expected_transport_id=transport)
+        xml_pass = _wait_and_dump_ui(probe, device_id, transport, cancelled=cancelled, timeout=10.0)
+        if any(kw in xml_pass.lower() for kw in _CHALLENGE_KEYWORDS):
+            notifier.send(f"🧩 [{device_id}] На экране логина {account.login} появилась капча/проверка телефона.")
+            raise ProbeError(AUTH_CHALLENGE_REQUIRED)
 
+        _tap_input_field(
+            probe, device_id, transport, xml_pass, screen_w, screen_h,
+            default_y_ratio=0.36, cancelled=cancelled,
+        )
         if not _safe_sleep(0.6, cancelled):
             return False
         probe.input_text(device_id, account.password, timeout=5.0, expected_transport_id=transport)
@@ -748,16 +1027,15 @@ def _perform_google_sign_in(
         if not _safe_sleep(4.0, cancelled):
             return False
 
-    # --- Этап 3: Проверка 2FA (TOTP) ---
-    xml_after = _dump_ui(probe, device_id, transport)
+    # --- Этап 3: Проверка 2FA (TOTP) и челленджей ---
+    xml_after = _wait_and_dump_ui(probe, device_id, transport, cancelled=cancelled, timeout=10.0)
     if any(kw in xml_after.lower() for kw in _2FA_KEYWORDS):
         if totp_secret:
             code = generate_totp_code(totp_secret)
-            code_fields = _extract_content_edit_texts(xml_after)
-            if code_fields:
-                probe.input_tap(device_id, code_fields[0][0], code_fields[0][1], timeout=4.0, expected_transport_id=transport)
-            else:
-                probe.input_tap(device_id, screen_w // 2, int(screen_h * 0.38), timeout=4.0, expected_transport_id=transport)
+            _tap_input_field(
+                probe, device_id, transport, xml_after, screen_w, screen_h,
+                default_y_ratio=0.38, cancelled=cancelled,
+            )
             if not _safe_sleep(0.5, cancelled):
                 return False
             probe.input_text(device_id, code, timeout=4.0, expected_transport_id=transport)
@@ -775,9 +1053,9 @@ def _perform_google_sign_in(
                 f"🔐 [{device_id}] Запрошен код 2FA для {account.login}, но 32-символьный ключ "
                 "не найден в заметках Хранилища. Ожидаю 90 сек для ручного подтверждения..."
             )
-            deadline_2fa = time.monotonic() + 90.0
+            deadline_2fa = monotonic() + 90.0
             confirmed_2fa = False
-            while time.monotonic() < deadline_2fa:
+            while monotonic() < deadline_2fa:
                 if cancelled():
                     return False
                 if _has_google_account(_get_google_accounts(probe, device_id, transport), account.login):
@@ -787,6 +1065,22 @@ def _perform_google_sign_in(
                     return False
             if not confirmed_2fa:
                 raise ProbeError(AUTH_2FA_REQUIRED)
+    elif any(kw in xml_after.lower() for kw in _CHALLENGE_KEYWORDS):
+        notifier.send(
+            f"🧩 [{device_id}] Google запросил доп. подтверждение (капча/телефон) для {account.login}. Жду 90 сек..."
+        )
+        deadline_ch = monotonic() + 90.0
+        confirmed_ch = False
+        while monotonic() < deadline_ch:
+            if cancelled():
+                return False
+            if _has_google_account(_get_google_accounts(probe, device_id, transport), account.login):
+                confirmed_ch = True
+                break
+            if not _safe_sleep(5.0, cancelled):
+                return False
+        if not confirmed_ch:
+            raise ProbeError(AUTH_CHALLENGE_REQUIRED)
 
     # --- Этап 4: Принятие соглашений Google ---
     for _ in range(3):
@@ -926,18 +1220,18 @@ def run_google_warmup(
     account_entry_id: str,
     region: str = "US",
     target_days: int = 7,
-    session_minutes: int = 5,
+    session_minutes: int | None = None,
     auth_route: str = "android_settings",
     strict_env: bool = True,
     force_session: bool = False,
-    tg_notify: bool = False,
+    tg_notify: bool = True,
     network_service: NetworkService | None = None,
     plan_store: GoogleWarmupPlanStore | None = None,
     notifier: TelegramNotifier | None = None,
     cancelled: Callable[[], bool],
     on_step: Callable[[dict], None] | None = None,
 ) -> dict:
-    """Многодневный прогрев Google-аккаунта с контролем IP, аккаунта, 2FA и уведомлениями в Telegram."""
+    """Многодневный прогрев Google-аккаунта с автопродолжением, 2FA, контролем IP и алертами в Telegram."""
     if cancelled():
         return {"device_id": device_id, "route": "usb", "status": "cancelled", "safe_retry": True}
 
@@ -946,8 +1240,7 @@ def run_google_warmup(
     if profile is None:
         return {"device_id": device_id, "route": "usb", "status": "failed", "code": PROBE_FAILED, "safe_retry": True}
 
-    days_goal = max(1, min(30, int(target_days)))
-    minutes_goal = max(1, min(60, int(session_minutes)))
+    days_goal = max(1, min(365, int(target_days)))
     clean_auth_route = (auth_route or "android_settings").strip().lower()
     plans = plan_store or GoogleWarmupPlanStore()
     tg = notifier if notifier is not None else TelegramNotifier(enabled=tg_notify)
@@ -1024,12 +1317,16 @@ def run_google_warmup(
             device_id=device_id,
             region=profile.code,
             target_days=days_goal,
+            auth_route=clean_auth_route,
+            strict_env=strict_env,
+            tg_notify=tg_notify,
             force_session=force_session,
         ),
     )
     if plan_info is None:
         return result
     current_day, rule, already_completed = plan_info
+    minutes_goal = max(1, min(60, int(session_minutes))) if session_minutes is not None else rule.session_minutes
 
     # 4. Начальная проверка выходного IP и страны в модуле «Сеть»
     def check_network_once(*, max_age_seconds: int = 300) -> dict:
@@ -1062,7 +1359,7 @@ def run_google_warmup(
 
     tg.send(
         f"▶️ [{device_id}] Старт прогрева Google ({profile.code}) — "
-        f"День {current_day}/{days_goal} ({rule.phase}), ~{minutes_goal} мин."
+        f"День {current_day}/{days_goal} ({rule.phase}, ~{minutes_goal} мин)."
     )
 
     # 6. Запуск Chrome или Настроек и 7. Авторизация с подтверждением аккаунта
@@ -1098,7 +1395,7 @@ def run_google_warmup(
     def guard_ip_and_account() -> None:
         # 8.1 Контроль IP (с ситуативной паузой на восстановление при сбое)
         ip_ok = False
-        for attempt in range(3):
+        for attempt in range(4):
             if cancelled():
                 return
             try:
@@ -1134,7 +1431,7 @@ def run_google_warmup(
             )
             raise ProbeError(ACCOUNT_MISMATCH)
 
-    # 9. Длительный многофазный прогрев на session_minutes минут
+    # 9. Длительный многофазный прогрев на основе правил текущего дня
     def perform_heavy_day_warmup() -> bool:
         screen_w, screen_h = _get_screen_dimensions(probe, device_id, transport)
         session_deadline = time.monotonic() + minutes_goal * 60.0
@@ -1171,7 +1468,6 @@ def run_google_warmup(
                 if not _safe_sleep(random.uniform(2.5, 4.5), cancelled):
                     return False
 
-            # Тап по результату поиска в центральной области и чтение открытой страницы
             link_x = random.randint(int(screen_w * 0.25), int(screen_w * 0.68))
             link_y = random.randint(int(screen_h * 0.35), int(screen_h * 0.62))
             probe.input_tap(device_id, link_x, link_y, timeout=4.0, expected_transport_id=transport)
@@ -1229,10 +1525,42 @@ def run_google_warmup(
                 if not _safe_sleep(random.uniform(4.0, 6.5), cancelled):
                     return False
 
+            # Фаза Д: Gmail (начиная с 7-го дня)
+            if rule.visit_gmail and time.monotonic() < session_deadline:
+                if probe.package_installed(
+                    device_id, package="com.google.android.gm", timeout=5.0, expected_transport_id=transport,
+                ):
+                    probe.launch_app(device_id, "com.google.android.gm", timeout=6.0, expected_transport_id=transport)
+                    if not _safe_sleep(random.uniform(4.0, 6.5), cancelled):
+                        return False
+                    probe.input_swipe(
+                        device_id,
+                        screen_w // 2, int(screen_h * 0.70), screen_w // 2, int(screen_h * 0.30),
+                        duration_ms=380, timeout=4.0, expected_transport_id=transport,
+                    )
+                    if not _safe_sleep(random.uniform(2.5, 4.5), cancelled):
+                        return False
+
+            # Фаза Е: Google Play витрина (начиная с 15-го дня)
+            if rule.visit_play_store and time.monotonic() < session_deadline:
+                if probe.package_installed(
+                    device_id, package="com.android.vending", timeout=5.0, expected_transport_id=transport,
+                ):
+                    probe.launch_app(device_id, "com.android.vending", timeout=6.0, expected_transport_id=transport)
+                    if not _safe_sleep(random.uniform(4.0, 6.5), cancelled):
+                        return False
+                    probe.input_swipe(
+                        device_id,
+                        screen_w // 2, int(screen_h * 0.72), screen_w // 2, int(screen_h * 0.32),
+                        duration_ms=420, timeout=4.0, expected_transport_id=transport,
+                    )
+                    if not _safe_sleep(random.uniform(2.5, 4.5), cancelled):
+                        return False
+
             if time.monotonic() >= session_deadline:
                 break
 
-        plans.record_session(
+        saved_plan = plans.record_session(
             account_entry_id,
             device_id=device_id,
             region=profile.code,
@@ -1240,10 +1568,20 @@ def run_google_warmup(
             day=current_day,
             phase=rule.phase,
             already_completed=already_completed,
+            auth_route=clean_auth_route,
+            strict_env=strict_env,
+            tg_notify=tg_notify,
         )
-        tg.send(
-            f"✅ [{device_id}] День {current_day}/{days_goal} прогрева Google ({profile.code}) завершён!"
-        )
+        if saved_plan.get("status") == "completed":
+            tg.send(
+                f"🏁 [{device_id}] Прогрев Google ({profile.code}) полностью завершён: "
+                f"{days_goal}/{days_goal} дней!"
+            )
+        else:
+            tg.send(
+                f"✅ [{device_id}] День {current_day}/{days_goal} прогрева Google ({profile.code}) завершён! "
+                "Следующий день запустится автоматически."
+            )
         return True
 
     warmup_ok = evaluate(STEP_WARMUP, perform_heavy_day_warmup)
@@ -1252,3 +1590,86 @@ def run_google_warmup(
     elif warmup_ok:
         result["status"] = "succeeded"
     return result
+
+
+def dispatch_due_warmup_plans(
+    journal_path: str | Path,
+    *,
+    adb_path: str | None,
+    ready_devices: dict[str, tuple[str, str | None]],
+    busy_serials: set[str] | None = None,
+    plans_path: str | Path | None = None,
+    now: datetime | None = None,
+    starter: Callable[..., str] | None = None,
+) -> list[str]:
+    """Автоматически запускает очередной день для многодневных планов прогрева на готовых USB-телефонах."""
+    if not ready_devices:
+        return []
+    journal = Path(journal_path).expanduser().resolve()
+    store_path = Path(plans_path).expanduser() if plans_path is not None else journal.with_name("google_warmup_plans.json")
+    try:
+        due = GoogleWarmupPlanStore(store_path).due_plans(now=now)
+    except WarmupPlanStoreError as exc:
+        _LOG.warning("Не удалось прочитать планы прогрева: %s", exc)
+        return []
+    if not due:
+        return []
+
+    from desktop.run_history import RunHistoryError, list_scenario_activity
+    from desktop.scenario_worker import start_run
+
+    busy = set(busy_serials or ())
+    active_accounts: set[str] = set()
+    try:
+        active_runs, _ = list_scenario_activity(
+            journal, plan_accounts={str(plan["account_entry_id"]) for plan in due},
+        )
+        for run in active_runs:
+            for dev in run.get("devices", ()):
+                busy.add(dev)
+            if run.get("account_entry_id"):
+                active_accounts.add(str(run["account_entry_id"]))
+    except RunHistoryError:
+        pass
+
+    current_utc = now if now is not None else datetime.now(timezone.utc)
+    if current_utc.tzinfo is None:
+        current_utc = current_utc.replace(tzinfo=timezone.utc)
+    today_str = current_utc.astimezone().date().isoformat()
+
+    launch = starter or start_run
+    launched_ids: list[str] = []
+    for plan in due:
+        account_id = str(plan["account_entry_id"])
+        serial = str(plan["device_id"])
+        if account_id in active_accounts or serial in busy or serial not in ready_devices:
+            continue
+        transport_id, adb_instance = ready_devices[serial]
+        next_day = int(plan.get("completed_days", 0)) + 1
+        exec_plan: dict = {"route": "usb", "excluded": []}
+        if adb_instance is not None:
+            exec_plan["adb_server_instance"] = adb_instance
+        request_id = f"warmup-plan-{account_id}-d{next_day}-{today_str}"
+        try:
+            run_id = launch(
+                journal,
+                [serial],
+                scenario="google_warmup",
+                request_id=request_id,
+                adb_path=adb_path,
+                transport_ids={serial: transport_id},
+                execution_plan=exec_plan,
+                account_entry_id=account_id,
+                region=str(plan.get("region") or "US"),
+                target_days=int(plan.get("target_days") or 7),
+                auth_route=str(plan.get("auth_route") or "android_settings"),
+                strict_env=bool(plan.get("strict_env", True)),
+                tg_notify=bool(plan.get("tg_notify", True)),
+            )
+        except (OSError, RuntimeError, sqlite3.Error, ValueError) as exc:
+            _LOG.warning("Автозапуск дня %s для %s отложен: %s", next_day, serial, exc)
+            continue
+        launched_ids.append(run_id)
+        busy.add(serial)
+        active_accounts.add(account_id)
+    return launched_ids

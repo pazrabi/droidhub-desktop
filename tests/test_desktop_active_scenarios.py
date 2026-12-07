@@ -57,3 +57,69 @@ def test_open_ended_schedule_is_visible_with_an_honest_daemon_status(tmp_path):
     with claim_file_lock(tmp_path / 'autonomy.lock'):
         row, = load_activity(tmp_path / 'script-runs.sqlite3').rows
         assert row.status == 'scheduled'
+
+
+def test_paused_warmup_plan_exposes_pause_and_auto_schedule_fields(tmp_path):
+    journal = tmp_path / 'script-runs.sqlite3'
+    account = 'f' * 32
+    (tmp_path / 'google_warmup_plans.json').write_text(json.dumps({account: {
+        'device_id': 'A', 'status': 'active', 'paused': True, 'auto_continue': True,
+        'next_session_at': '2026-12-08T10:00:00+00:00',
+        'completed_days': 3, 'target_days': 14,
+    }}))
+    row, = load_activity(journal).rows
+    assert row.status == 'paused'
+    assert row.paused is True
+    assert row.auto_continue is True
+    assert row.account_entry_id == account
+    assert row.next_session_at == '2026-12-08T10:00:00+00:00'
+
+
+def test_active_scenarios_view_plan_controls_and_status_details():
+    import tkinter as tk
+    from desktop.active_scenarios import ActiveScenario, ScenarioActivity
+    from desktop.active_scenarios_view import ActiveScenariosView
+
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        return
+    root.withdraw()
+    try:
+        calls = []
+        view = ActiveScenariosView(
+            root,
+            on_open=lambda rid: calls.append(('open', rid)),
+            on_catalog=lambda: None,
+            on_refresh=lambda: None,
+            on_run_plan_now=lambda acc, row: calls.append(('run', acc, row.status)),
+            on_toggle_plan_pause=lambda acc, row: calls.append(('pause', acc, row.paused)),
+            on_cancel_plan=lambda acc, row: calls.append(('cancel', acc)),
+        )
+        row = ActiveScenario(
+            key='plan:' + 'f' * 32,
+            scenario='google_warmup',
+            status='waiting_day',
+            devices=('DEV1',),
+            run_id='run-1',
+            completed_days=3,
+            target_days=14,
+            last_session_at='2026-12-07T08:30:00+00:00',
+            account_entry_id='f' * 32,
+            next_session_at='2026-12-08T10:00:00+00:00',
+            paused=False,
+            auto_continue=True,
+        )
+        view.set_activity(ScenarioActivity(rows=(row,)), {'DEV1': 'Pixel 8'})
+        view.tree.selection_set(row.key)
+        view._sync_selection()
+        details = view._details.cget('text')
+        assert 'Следующий сеанс авто' in details
+        view._run_now_btn.invoke()
+        view._pause_btn.invoke()
+        view._cancel_plan_btn.invoke()
+        assert ('run', 'f' * 32, 'waiting_day') in calls
+        assert ('pause', 'f' * 32, False) in calls
+        assert ('cancel', 'f' * 32) in calls
+    finally:
+        root.destroy()

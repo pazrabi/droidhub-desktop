@@ -16,6 +16,7 @@ from desktop.autonomy_config import AutonomyConfig
 from desktop.binaries import find_adb
 from desktop.device_input import device_input_journal
 from desktop.file_lock import claim_file_lock
+from desktop.google_warmup import GoogleWarmupPlanStore, WarmupPlanStoreError, dispatch_due_warmup_plans
 from desktop.hub_client import HubClientError
 from desktop.hub_connection_settings import HubSettingsError
 from desktop.input_journal import InputJournalError
@@ -181,7 +182,39 @@ def _tick(config, state, database, adb_path, hub_check, persist) -> None:
         current_slot = job.slot(local, grace_seconds=max(180, 2 * config.poll_seconds))
         _advance_job(job, state['jobs'], current_slot, issues[job.serial], database, adb_path, now,
                      window_open=job.is_active(local), persist=persist)
+    _dispatch_due_warmups(database, adb_path, config, issues, networks, journal, local)
     state['checked_at'] = local.isoformat()
+
+
+def _dispatch_due_warmups(database, adb_path, config, issues, networks, journal, local) -> None:
+    if not database or not adb_path:
+        return
+    plans_path = Path(database).with_name('google_warmup_plans.json')
+    try:
+        due = GoogleWarmupPlanStore(plans_path).due_plans(now=local)
+    except WarmupPlanStoreError:
+        return
+    if not due:
+        return
+    probe = USBReadinessProbe(adb_path)
+    ready_devices: dict[str, tuple[str, str | None]] = {}
+    for plan in due:
+        serial = str(plan.get('device_id') or '').strip()
+        if not serial or serial in ready_devices:
+            continue
+        if serial in issues and (issues[serial] & _STOPS):
+            continue
+        try:
+            if journal.pending(serial) is not None:
+                continue
+            transport = probe.check_transport(serial, timeout=3).transport_id
+        except (ProbeError, InputJournalError, OSError):
+            continue
+        ready_devices[serial] = (transport, None)
+    if ready_devices:
+        dispatch_due_warmup_plans(
+            database, adb_path=adb_path, ready_devices=ready_devices, plans_path=plans_path, now=local,
+        )
 
 
 def main(argv=None, *, hub_check=None, default_adb: Path | None = None) -> int:

@@ -11,7 +11,7 @@ from desktop.readiness_scenario import FULL_DIAGNOSTICS, READINESS, USB_DIAGNOST
 from desktop.scenario_registry import SCENARIOS
 
 
-SCHEDULED_SCENARIOS = {READINESS, USB_DIAGNOSTICS, FULL_DIAGNOSTICS, 'package_check'}
+SCHEDULED_SCENARIOS = {READINESS, USB_DIAGNOSTICS, FULL_DIAGNOSTICS, 'package_check', 'google_warmup'}
 
 
 def _minute(value: str) -> int:

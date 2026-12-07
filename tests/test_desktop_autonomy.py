@@ -49,3 +49,42 @@ def test_calendar_dates_bound_schedule_only_when_configured():
     far_future = datetime(2099, 12, 8, tzinfo=zone)
     assert bounded.slot(far_future, grace_seconds=180) is None
     assert forever.slot(far_future, grace_seconds=180)
+
+
+def test_autonomy_tick_dispatches_due_google_warmup_plan(monkeypatch, tmp_path):
+    import json
+    from types import SimpleNamespace
+    from desktop.autonomy import _tick
+    from desktop.autonomy_config import AutonomyConfig
+
+    account = 'a' * 32
+    plans_file = tmp_path / 'google_warmup_plans.json'
+    plans_file.write_text(json.dumps({account: {
+        'device_id': 'USB_1',
+        'region': 'US',
+        'target_days': 7,
+        'completed_days': 1,
+        'last_session_date': '2026-12-01',
+        'next_session_at': '2026-12-02T09:00:00+00:00',
+        'auto_continue': True,
+        'paused': False,
+        'status': 'active',
+    }}))
+
+    fake_probe = Mock()
+    fake_probe.check_transport.return_value = SimpleNamespace(transport_id='t-11')
+    monkeypatch.setattr('desktop.autonomy.USBReadinessProbe', lambda _adb: fake_probe)
+    monkeypatch.setattr('desktop.autonomy.device_input_journal', lambda: SimpleNamespace(pending=lambda _s: None))
+    dispatched = Mock(return_value=['run-warmup-day2'])
+    monkeypatch.setattr('desktop.autonomy.dispatch_due_warmup_plans', dispatched)
+    monkeypatch.setattr('desktop.autonomy.time', lambda: datetime(2026, 12, 7, 12, 0, tzinfo=ZoneInfo('UTC')).timestamp())
+
+    config = AutonomyConfig(
+        schedules=(), devices=(), zone=ZoneInfo('UTC'), poll_seconds=30,
+        min_battery=15, max_temperature=45, check_hub=False, telegram=False,
+    )
+    state = {'alerts': [], 'jobs': {}}
+    _tick(config, state, tmp_path / 'script-runs.sqlite3', '/test/adb', None, lambda: None)
+
+    dispatched.assert_called_once()
+    assert dispatched.call_args.kwargs['ready_devices'] == {'USB_1': ('t-11', None)}

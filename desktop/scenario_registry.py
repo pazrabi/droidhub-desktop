@@ -160,7 +160,7 @@ SCENARIOS = MappingProxyType({
             max_targets=1,
         ),
         Scenario(
-            "google_warmup", "1.1.0", "Прогрев Google-аккаунта", run_google_warmup,
+            "google_warmup", "1.2.0", "Прогрев Google-аккаунта", run_google_warmup,
             MappingProxyType({
                 "account_entry_id": ScenarioParameter(
                     "", pattern=re.compile(r"[0-9a-f]{32}"), label="ID записи в Хранилище",
@@ -172,10 +172,7 @@ SCENARIOS = MappingProxyType({
                     label="Регион прогрева",
                 ),
                 "target_days": ScenarioParameter(
-                    7, minimum=1, maximum=30, label="Срок отлеги (дней)",
-                ),
-                "session_minutes": ScenarioParameter(
-                    5, minimum=1, maximum=60, label="Длительность сессии (мин)",
+                    7, minimum=1, maximum=365, label="Срок отлеги (дней)",
                 ),
                 "auth_route": ScenarioParameter(
                     "android_settings",
@@ -190,10 +187,10 @@ SCENARIOS = MappingProxyType({
                     False, label="Пропустить паузу дня (тестовый запуск)",
                 ),
                 "tg_notify": ScenarioParameter(
-                    False, label="Отправлять уведомления и алерты в Telegram",
+                    True, label="Отправлять уведомления и алерты в Telegram",
                 ),
             }),
-            catalog_description="Тяжёлый многодневный прогрев Google-аккаунта с 2FA, контролем IP, активного аккаунта и алертами в Telegram.",
+            catalog_description="Многодневный прогрев Google-аккаунта с автоматическим дневным графиком, 2FA, контролем IP, активного аккаунта и алертами в Telegram.",
             required_capabilities=("authorized_usb", "usb_input"),
             max_targets=1,
         ),

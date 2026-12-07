@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 from desktop.adb_client import DeviceInfo
 from desktop.google_warmup import (
     ACCOUNT_MISMATCH,
+    AUTH_CHALLENGE_REQUIRED,
     AUTH_NOT_CONFIRMED,
     ENV_MISMATCH,
     STEP_AUTH,
@@ -21,6 +22,9 @@ from desktop.google_warmup import (
     WARMUP_DEVICE_MISMATCH,
     WARMUP_REGION_LOCKED,
     GoogleWarmupPlanStore,
+    _is_keyboard_active,
+    _wait_and_dump_ui,
+    dispatch_due_warmup_plans,
     get_day_rule,
     run_google_warmup,
     run_phone_geo_setup,
@@ -338,8 +342,10 @@ class TestRunGoogleWarmup(unittest.TestCase):
             spinboxes = [w for w in view._custom_controls if isinstance(w, ttk.Spinbox)]
             checkbuttons = [w for w in view._custom_controls if isinstance(w, ttk.Checkbutton)]
             self.assertEqual(len(comboboxes), 2)
-            self.assertEqual(len(spinboxes), 2)
+            self.assertEqual(len(spinboxes), 1)
             self.assertEqual(len(checkbuttons), 3)
+            self.assertNotIn("session_minutes", SCENARIOS["google_warmup"].parameters)
+            self.assertEqual(SCENARIOS["google_warmup"].parameters["target_days"].maximum, 365)
         finally:
             root.destroy()
 
@@ -501,6 +507,151 @@ class TestWarmupHelpersAndGuards(unittest.TestCase):
             sent_messages = " ".join(c.args[0] for c in tg.send.call_args_list)
             self.assertIn("Сбой/смена IP", sent_messages)
             self.assertIn("восстановлен", sent_messages)
+
+    def test_day_rules_scale_automatically_through_day30_with_gmail_and_play_store(self) -> None:
+        r7 = get_day_rule(7, 14)
+        self.assertEqual(r7.session_minutes, 12)
+        self.assertTrue(r7.visit_gmail)
+        self.assertFalse(r7.visit_play_store)
+
+        r15 = get_day_rule(15, 30)
+        self.assertEqual(r15.phase, "long_term_retention")
+        self.assertEqual(r15.session_minutes, 14)
+        self.assertTrue(r15.visit_gmail)
+        self.assertTrue(r15.visit_play_store)
+
+    def test_plan_pause_cancel_and_auto_dispatch(self) -> None:
+        from datetime import timedelta
+
+        with TemporaryDirectory() as temp:
+            journal = Path(temp) / "script-runs.sqlite3"
+            plans_file = Path(temp) / "google_warmup_plans.json"
+            store = GoogleWarmupPlanStore(plans_file)
+            entry_id = "1" * 32
+            saved = store.record_session(
+                entry_id,
+                device_id="DEV_AUTO",
+                region="US",
+                target_days=14,
+                day=1,
+                phase="day1_init",
+                already_completed=False,
+                auth_route="android_settings",
+                strict_env=True,
+                tg_notify=True,
+                today="2026-12-01",
+            )
+            self.assertTrue(saved["auto_continue"])
+            self.assertFalse(saved["paused"])
+            self.assertTrue(saved["next_session_at"])
+
+            # До наступления next_session_at план не считается готовым к автозапуску
+            due_early = store.due_plans(now=datetime(2026, 12, 1, 15, 0, tzinfo=timezone.utc))
+            self.assertEqual(due_early, [])
+
+            # После next_session_at план готов
+            future_time = datetime.fromisoformat(saved["next_session_at"]) + timedelta(minutes=5)
+            due_ready = store.due_plans(now=future_time)
+            self.assertEqual(len(due_ready), 1)
+
+            # На паузе не запускается автоматически
+            store.set_paused(entry_id, paused=True)
+            self.assertEqual(store.due_plans(now=future_time), [])
+            store.set_paused(entry_id, paused=False)
+
+            launched = []
+
+            def fake_starter(j_path, serials, **kwargs):
+                launched.append((serials, kwargs))
+                return "run-auto-day-2"
+
+            ids = dispatch_due_warmup_plans(
+                journal,
+                adb_path="/tmp/adb",
+                ready_devices={"DEV_AUTO": ("t-99", "inst-1")},
+                plans_path=plans_file,
+                now=future_time,
+                starter=fake_starter,
+            )
+            self.assertEqual(ids, ["run-auto-day-2"])
+            self.assertEqual(launched[0][0], ["DEV_AUTO"])
+            self.assertEqual(launched[0][1]["scenario"], "google_warmup")
+            self.assertEqual(launched[0][1]["account_entry_id"], entry_id)
+            self.assertEqual(launched[0][1]["target_days"], 14)
+
+            # Отмена убирает план из незавершённых
+            store.cancel_plan(entry_id)
+            self.assertEqual(store.unfinished(), [])
+
+    def test_wait_and_dump_ui_skips_loading_spinner_and_detects_keyboard(self) -> None:
+        probe = MagicMock()
+        dumps = iter([
+            '<node text="Checking info..." />',
+            '<node class="android.widget.EditText" bounds="[100,400][900,500]" />',
+        ])
+
+        def fake_shell(_dev, args, **_kwargs):
+            if args[:2] == ["cat", "/data/local/tmp/window_dump.xml"]:
+                return next(dumps)
+            if args == ["dumpsys", "input_method"]:
+                return "mInputShown=true\n"
+            return ""
+
+        probe.shell.side_effect = fake_shell
+        with patch("desktop.google_warmup._safe_sleep", return_value=True):
+            xml = _wait_and_dump_ui(probe, "DEV1", "t-1", cancelled=lambda: False, timeout=5.0)
+        self.assertIn("EditText", xml)
+        self.assertTrue(_is_keyboard_active(probe, "DEV1", "t-1"))
+
+    def test_challenge_on_password_screen_raises_auth_challenge_required(self) -> None:
+        probe = MagicMock()
+        probe.adb_path = "/tmp/adb"
+        probe.check_transport.return_value = DeviceInfo(
+            serial="DEV_CAP", state="device", state_display="Готов",
+            is_network=False, connection_type="USB", is_ready=True,
+            usb_info="usb:1-1", transport_id="t-1",
+        )
+        probe.package_installed.return_value = True
+        dumps = iter([
+            '<node class="android.widget.EditText" bounds="[100,400][900,500]" />',
+            '<node text="Type the text you hear or see CAPTCHA" />',
+        ])
+
+        def fake_shell(_dev, args, **_kwargs):
+            if args == ["getprop", "persist.sys.timezone"]:
+                return "America/New_York\n"
+            if args == ["settings", "get", "system", "system_locales"]:
+                return "en-US\n"
+            if args == ["wm", "size"]:
+                return "Physical size: 1080x2400\n"
+            if args == ["dumpsys", "account"]:
+                return "  Accounts: 0\n"
+            if args[:2] == ["cat", "/data/local/tmp/window_dump.xml"]:
+                return next(dumps, "")
+            return ""
+
+        probe.shell.side_effect = fake_shell
+        entry_id = "2" * 32
+        with TemporaryDirectory() as temp:
+            net_svc = _make_network_service(temp, "DEV_CAP", "US")
+            plans = GoogleWarmupPlanStore(Path(temp) / "plans.json")
+            tg = MagicMock(spec=TelegramNotifier)
+            with (
+                patch("desktop.google_warmup.VaultStore") as vault,
+                patch("desktop.google_warmup._safe_sleep", return_value=True),
+                patch("desktop.account_warmup._safe_sleep", return_value=True),
+            ):
+                vault.return_value.get.return_value = VaultEntry(
+                    entry_id, 1, "google", "US Captcha", login="cap@gmail.com", password="secret",
+                )
+                res = run_google_warmup(
+                    probe, "DEV_CAP", account_entry_id=entry_id, region="US",
+                    target_days=7, strict_env=True, network_service=net_svc,
+                    plan_store=plans, notifier=tg, cancelled=lambda: False,
+                )
+            self.assertEqual(res["status"], "failed")
+            self.assertEqual(res["step"], STEP_AUTH)
+            self.assertEqual(res["code"], AUTH_CHALLENGE_REQUIRED)
 
 
 if __name__ == "__main__":
