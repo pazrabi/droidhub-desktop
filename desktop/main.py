@@ -77,6 +77,10 @@ def main() -> int:
         from desktop.scenario_worker import worker_main
 
         return worker_main(Path(sys.argv[2]))
+    if sys.argv[1:] in (["--provision-telegram"], ["--check-telegram"]):
+        from desktop.telegram_notifications import connection_command
+
+        return connection_command(provision=sys.argv[1] == "--provision-telegram")
     if sys.argv[1:2] == ["--autonomy"]:
         from desktop.autonomy import main as autonomy_main
 

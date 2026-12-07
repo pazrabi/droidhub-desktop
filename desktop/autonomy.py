@@ -8,12 +8,9 @@ import json
 import logging
 import os
 from pathlib import Path
-import re
 import sqlite3
 from tempfile import NamedTemporaryFile
 from time import sleep, time
-from urllib.parse import urlencode
-from urllib.request import Request, urlopen
 
 from desktop.autonomy_config import AutonomyConfig
 from desktop.binaries import find_adb
@@ -28,6 +25,7 @@ from desktop.network_store import NetworkStore
 from desktop.readiness_scenario import ProbeError, TIMEOUT
 from desktop.readiness_usb_probe import USBReadinessProbe
 from desktop.scenario_worker import read_run, start_run
+from desktop.telegram_notifications import TelegramError, load_destination
 from desktop.usb_proxy import validate_proxy_endpoint
 
 
@@ -79,16 +77,11 @@ def device_health(probe, serial: str, config: AutonomyConfig, networks: NetworkS
 
 
 def _notify_telegram(codes: set[str]) -> bool:
-    token = os.environ.get('DROIDHUB_TELEGRAM_BOT_TOKEN', '')
-    chat = os.environ.get('DROIDHUB_TELEGRAM_CHAT_ID', '')
-    if not re.fullmatch(r'[0-9]+:[A-Za-z0-9_-]+', token) or not re.fullmatch(r'-?[0-9]+', chat):
-        return False
-    body = urlencode({'chat_id': chat, 'text': 'DroidHub Watchdog\n' + '\n'.join(sorted(codes))}).encode()
     try:
-        with urlopen(Request(f'https://api.telegram.org/bot{token}/sendMessage', data=body), timeout=6) as result:
-            return json.loads(result.read(8192)).get('ok') is True
-    except (OSError, ValueError, AttributeError):
+        load_destination().send('Watchdog\n' + '\n'.join(sorted(codes)))
+    except TelegramError:
         return False
+    return True
 
 
 def _save_state(path: Path, state: dict) -> None:
