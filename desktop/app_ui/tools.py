@@ -8,7 +8,7 @@ import tkinter as tk
 from functools import partial
 from tkinter import filedialog, messagebox, ttk
 
-from desktop import __version__, theme
+from desktop import __version__, scrolling, theme
 from desktop.adb_client import AdbClient, DeviceInfo
 from desktop.android_network import inspect_android_network
 from desktop.gateway_lab_dialog import GatewayLabDialog
@@ -134,24 +134,25 @@ class ToolsSection:
         dialog = tk.Toplevel(parent)
         dialog.title("Предпросмотр диагностики")
         dialog.transient(parent)
-        dialog.minsize(480, 310)
+        dialog.minsize(500, 340)
+        dialog.configure(background=theme.BACKGROUND)
         self._open_dialogs.append(dialog)
         dialog.bind("<Destroy>", lambda event: self._on_dialog_destroy(event, dialog))
         dialog.bind("<Escape>", lambda _event: dialog.destroy())
-        content = ttk.Frame(dialog, padding=12)
+        content = ttk.Frame(dialog, padding=16)
         content.pack(fill=tk.BOTH, expand=True)
         buttons = ttk.Frame(content)
-        buttons.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0))
-        scrollbar = ttk.Scrollbar(content, orient=tk.VERTICAL)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        buttons.pack(side=tk.BOTTOM, fill=tk.X, pady=(12, 0))
+        text_panel = ttk.Frame(content, style="Panel.TFrame", padding=10)
+        text_panel.pack(fill=tk.BOTH, expand=True)
         preview = tk.Text(
-            content, width=64, height=18, font=theme.MONO_FONT,
-            background=theme.RECESS, foreground=theme.TEXT, yscrollcommand=scrollbar.set,
+            text_panel, width=64, height=18, font=theme.MONO_FONT,
+            background=theme.SURFACE, foreground=theme.TEXT, relief=tk.FLAT, highlightthickness=0,
         )
-        scrollbar.configure(command=preview.yview)
         preview.insert("1.0", json.dumps(report, ensure_ascii=False, indent=2))
         preview.configure(state=tk.DISABLED)
-        preview.pack(fill=tk.BOTH, expand=True)
+        preview.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrolling.attach_scrollbar(preview)
 
         def save() -> None:
             target = filedialog.asksaveasfilename(
@@ -169,7 +170,7 @@ class ToolsSection:
             self._set_feedback("Архив диагностики сохранён.")
 
         ttk.Button(buttons, text="Сохранить ZIP…", style="Primary.TButton", command=save).pack(side=tk.RIGHT)
-        ttk.Button(buttons, text="Закрыть", command=dialog.destroy).pack(side=tk.RIGHT, padx=8)
+        ttk.Button(buttons, text="Закрыть", style="Quiet.TButton", command=dialog.destroy).pack(side=tk.RIGHT, padx=8)
 
     def show_help_dialog(self) -> None:
         """Показывает диалоговое окно со справкой по установке и настройке."""
@@ -183,22 +184,28 @@ class ToolsSection:
         help_win.geometry("740x540")
         help_win.minsize(600, 400)
         help_win.transient(self.root)
+        help_win.configure(background=theme.BACKGROUND)
+        help_win.bind("<Escape>", lambda _event: help_win.destroy())
 
-        frame = ttk.Frame(help_win, padding="10")
+        frame = ttk.Frame(help_win, padding=16)
         frame.pack(fill=tk.BOTH, expand=True)
 
-        txt = tk.Text(frame, wrap=tk.WORD, font=theme.MONO_FONT, padx=14, pady=12, relief=tk.FLAT, highlightthickness=0)
-        scrollbar = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=txt.yview)
-        txt.configure(yscrollcommand=scrollbar.set)
+        text_panel = ttk.Frame(frame, style="Panel.TFrame", padding=10)
+        text_panel.pack(fill=tk.BOTH, expand=True)
 
+        txt = tk.Text(
+            text_panel, wrap=tk.WORD, font=theme.MONO_FONT, padx=8, pady=8,
+            bg=theme.SURFACE, fg=theme.TEXT, relief=tk.FLAT, highlightthickness=0,
+        )
         txt.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        scrolling.attach_scrollbar(txt)
 
         txt.insert("1.0", self.controller.get_instructions())
         txt.configure(state=tk.DISABLED)
 
-        close_btn = ttk.Button(help_win, text="Закрыть", command=help_win.destroy)
-        close_btn.pack(pady=8)
+        btn_row = ttk.Frame(frame)
+        btn_row.pack(fill=tk.X, pady=(12, 0))
+        ttk.Button(btn_row, text="Закрыть", style="Primary.TButton", command=help_win.destroy).pack(side=tk.RIGHT)
 
     def show_paths_dialog(self) -> None:
         """Диалог ручного указания путей к adb и scrcpy."""
@@ -212,19 +219,22 @@ class ToolsSection:
         paths_win.geometry("600x240")
         paths_win.resizable(False, False)
         paths_win.transient(self.root)
+        paths_win.configure(background=theme.BACKGROUND)
+        paths_win.bind("<Escape>", lambda _event: paths_win.destroy())
 
-        frame = ttk.Frame(paths_win, padding="14")
+        frame = ttk.Frame(paths_win, padding=16)
         frame.pack(fill=tk.BOTH, expand=True)
+        frame.columnconfigure(0, weight=1)
 
-        ttk.Label(frame, text="Путь к исполняемому файлу adb:").grid(row=0, column=0, sticky=tk.W, pady=4)
-        adb_entry = ttk.Entry(frame, width=54)
+        ttk.Label(frame, text="Путь к исполняемому файлу adb:", style="Header.TLabel").grid(row=0, column=0, sticky=tk.W, pady=(0, 4))
+        adb_entry = ttk.Entry(frame, width=54, style="Search.TEntry")
         adb_entry.insert(0, self.controller.adb_info.path or "")
-        adb_entry.grid(row=1, column=0, columnspan=2, sticky=tk.W, pady=(0, 10))
+        adb_entry.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(0, 12))
 
-        ttk.Label(frame, text="Путь к исполняемому файлу scrcpy:").grid(row=2, column=0, sticky=tk.W, pady=4)
-        scrcpy_entry = ttk.Entry(frame, width=54)
+        ttk.Label(frame, text="Путь к исполняемому файлу scrcpy:", style="Header.TLabel").grid(row=2, column=0, sticky=tk.W, pady=(0, 4))
+        scrcpy_entry = ttk.Entry(frame, width=54, style="Search.TEntry")
         scrcpy_entry.insert(0, self.controller.scrcpy_info.path or "")
-        scrcpy_entry.grid(row=3, column=0, columnspan=2, sticky=tk.W, pady=(0, 14))
+        scrcpy_entry.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(0, 16))
 
         def save_paths() -> None:
             adb_val = adb_entry.get().strip() or None
@@ -237,5 +247,5 @@ class ToolsSection:
         btn_box = ttk.Frame(frame)
         btn_box.grid(row=4, column=0, columnspan=2, sticky=tk.E)
 
-        ttk.Button(btn_box, text="Отмена", command=paths_win.destroy).pack(side=tk.RIGHT, padx=4)
-        ttk.Button(btn_box, text="Сохранить и проверить", style="Primary.TButton", command=save_paths).pack(side=tk.RIGHT, padx=4)
+        ttk.Button(btn_box, text="Отмена", style="Quiet.TButton", command=paths_win.destroy).pack(side=tk.RIGHT, padx=(8, 0))
+        ttk.Button(btn_box, text="Сохранить и проверить", style="Primary.TButton", command=save_paths).pack(side=tk.RIGHT)

@@ -101,21 +101,23 @@ class DesktopApp(
             self._cleanup()
 
     def _create_widgets(self) -> None:
-        header = ttk.Frame(self.root, padding=(16, 8))
-        header.pack(fill=tk.X)
-        header.columnconfigure(2, weight=1)
+        # 3-зонная компоновка в стиле Codex Dark:
+        # 1) Левый вертикальный сайдбар (216px, #1F1F1F)
+        # 2) Центральное рабочее пространство (#181818) + компактная строка статуса
+        self._sidebar = tk.Frame(self.root, bg=theme.SIDEBAR, width=216)
+        self._sidebar.pack_propagate(False)
+        self._sidebar.pack(side=tk.LEFT, fill=tk.Y)
+        tk.Frame(self.root, width=1, bg=theme.BORDER_SUBTLE).pack(side=tk.LEFT, fill=tk.Y)
 
-        brand = ttk.Frame(header)
-        brand.grid(row=0, column=0, sticky="w")
-        mark = tk.Canvas(brand, width=32, height=32, background=theme.BACKGROUND, highlightthickness=0)
+        brand_row = tk.Frame(self._sidebar, bg=theme.SIDEBAR)
+        brand_row.pack(fill=tk.X, padx=14, pady=(16, 14))
+        mark = tk.Canvas(brand_row, width=26, height=26, background=theme.SIDEBAR, highlightthickness=0)
         theme.draw_mark(mark)
-        mark.pack(side=tk.LEFT, padx=(0, 8))
-        ttk.Label(brand, text="DroidHub", style="Brand.TLabel").pack(side=tk.LEFT)
+        mark.pack(side=tk.LEFT, padx=(0, 9))
+        ttk.Label(brand_row, text="DroidHub", style="Sidebar.TLabel", font=theme.BRAND_FONT).pack(side=tk.LEFT)
 
-        navigation = ttk.Frame(header)
-        navigation.grid(row=0, column=1, sticky="w", padx=(14, 0))
-        self.extra_menu_btn = ttk.Menubutton(header, text="Дополнительно", style="Toolbar.TMenubutton")
-        self.extra_menu_btn.grid(row=0, column=2, sticky="e")
+        self.extra_menu_btn = ttk.Menubutton(brand_row, text="•••", style="Toolbar.TMenubutton")
+        self.extra_menu_btn.pack(side=tk.RIGHT)
         self.extra_menu = tk.Menu(self.extra_menu_btn, tearoff=0)
         self.extra_menu_btn["menu"] = self.extra_menu
 
@@ -135,27 +137,68 @@ class DesktopApp(
             label="Справка",
             command=self.show_help_dialog,
         )
+        self.extra_menu.add_separator()
+        self.extra_menu.add_command(
+            label="Список устройств (USB)…",
+            command=lambda: self.open_extra_screen(self.tab_usb),
+        )
+        self.extra_menu.add_command(
+            label="Удалённый сервер (Hub)…",
+            command=lambda: self.open_extra_screen(self.tab_hub),
+        )
+        self.extra_menu.add_command(
+            label="Привязки USB и Hub…",
+            command=lambda: self.open_extra_screen(self.link_panel),
+        )
 
-        tk.Frame(self.root, height=1, bg=theme.BORDER_SUBTLE).pack(fill=tk.X)
+        navigation = tk.Frame(self._sidebar, bg=theme.SIDEBAR)
+        navigation.pack(fill=tk.X, padx=10)
 
-        bottom_frame = ttk.Frame(self.root, padding=(18, 6))
+        tools_section = tk.Frame(self._sidebar, bg=theme.SIDEBAR)
+        tools_section.pack(side=tk.BOTTOM, fill=tk.X, padx=10, pady=(0, 12))
+        tk.Frame(tools_section, height=1, bg=theme.BORDER_SUBTLE).pack(fill=tk.X, padx=4, pady=(0, 10))
+        ttk.Label(tools_section, text="Инструменты", style="Sidebar.Dim.TLabel").pack(anchor=tk.W, padx=8, pady=(0, 4))
+
+        self._sidebar_icons: dict[str, tk.PhotoImage] = {}
+        for icon_name, label, cmd in (
+            ("usb", "Настройка USB", self.show_usb_setup),
+            ("paths", "Пути к утилитам", self.show_paths_dialog),
+            ("gateway", "Шлюз стенда", self._open_gateway_lab),
+            ("help", "Справка", self.show_help_dialog),
+        ):
+            icon = theme.draw_nav_icon(self.root, icon_name, theme.MUTED, size=15)
+            self._sidebar_icons[f"tool_{icon_name}"] = icon
+            btn = ttk.Button(
+                tools_section,
+                text=f"  {label}",
+                image=icon,
+                compound=tk.LEFT,
+                style="Sidebar.Quiet.TButton",
+                command=cmd,
+            )
+            btn.pack(fill=tk.X, pady=1)
+
+        self._workspace = tk.Frame(self.root, bg=theme.BACKGROUND)
+        self._workspace.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        bottom_frame = ttk.Frame(self._workspace, padding=(16, 5))
         bottom_frame.pack(fill=tk.X, side=tk.BOTTOM)
-        tk.Frame(self.root, height=1, bg=theme.BORDER_SUBTLE).pack(fill=tk.X, side=tk.BOTTOM)
+        tk.Frame(self._workspace, height=1, bg=theme.BORDER_SUBTLE).pack(fill=tk.X, side=tk.BOTTOM)
 
-        self.version_label = ttk.Label(bottom_frame, text=__version__, style="Status.TLabel")
+        self.version_label = ttk.Label(bottom_frame, text=__version__, style="Dim.TLabel")
         self.version_label.pack(side=tk.RIGHT)
         self.summary_label = ttk.Label(bottom_frame, text="Поиск устройств…", style="Status.TLabel")
         self.summary_label.pack(side=tk.LEFT)
         self.scrcpy_status_label = ttk.Label(bottom_frame, style="Status.TLabel")
-        self.scrcpy_status_label.pack(side=tk.RIGHT, padx=(0, 16))
+        self.scrcpy_status_label.pack(side=tk.RIGHT, padx=(0, 14))
         self.adb_status_label = ttk.Label(bottom_frame, style="Status.TLabel")
-        self.adb_status_label.pack(side=tk.RIGHT, padx=16)
+        self.adb_status_label.pack(side=tk.RIGHT, padx=(0, 14))
         self.hub_indicator = ttk.Label(bottom_frame, text="○ Hub: отключён", style="Status.TLabel")
         self.status_msg_label = ttk.Label(bottom_frame, style="Status.TLabel")
-        self.status_msg_label.pack(side=tk.RIGHT, padx=(8, 4))
+        self.status_msg_label.pack(side=tk.RIGHT, padx=(8, 12))
         self._update_binary_status_labels()
 
-        self.notebook = ttk.Notebook(self.root, style="Workspace.TNotebook")
+        self.notebook = ttk.Notebook(self._workspace, style="Workspace.TNotebook")
         self.notebook.pack(fill=tk.BOTH, expand=True)
 
         # Основной путь: строго «Парк» → «Скрипты» → «Экран телефона»
@@ -189,21 +232,41 @@ class DesktopApp(
         self._create_inspector_widgets()
 
         self._navigation_buttons = {}
-        for page, label in (
-            (self.park_view, "Парк"),
-            (self.network_view, "Сеть"),
-            (self.tab_scripts, "Скрипты"),
-            (self.vault_view, "Хранилище"),
-            (self.inspector_panel, "Экран телефона"),
+        self._nav_badges: dict[str, tk.Label] = {}
+        for page, label, icon_name in (
+            (self.park_view, "Парк", "park"),
+            (self.tab_scripts, "Скрипты", "scripts"),
+            (self.network_view, "Сеть", "network"),
+            (self.vault_view, "Хранилище", "vault"),
+            (self.inspector_panel, "Экран телефона", "phone"),
         ):
+            icon_muted = theme.draw_nav_icon(self.root, icon_name, theme.MUTED, size=16)
+            icon_active = theme.draw_nav_icon(self.root, icon_name, theme.TEXT, size=16)
+            self._sidebar_icons[f"nav_{icon_name}_muted"] = icon_muted
+            self._sidebar_icons[f"nav_{icon_name}_active"] = icon_active
+
+            row = tk.Frame(navigation, bg=theme.SIDEBAR)
+            row.pack(fill=tk.X, pady=2)
             button = ttk.Button(
-                navigation, text=label, style="Nav.TButton",
+                row,
+                text=f"  {label}",
+                image=icon_muted,
+                compound=tk.LEFT,
+                style="Sidebar.Nav.TButton",
                 command=self._show_active_scenarios if page is self.tab_scripts else lambda tab=page: self.notebook.select(tab),
             )
-            button.pack(side=tk.LEFT, padx=2)
+            button._nav_icons = (icon_muted, icon_active)  # type: ignore[attr-defined]
+            button.pack(fill=tk.X)
             button.bind("<Return>", lambda _event, control=button: control.invoke())
             self._navigation_buttons[str(page)] = button
-        self._navigation_buttons[str(self.park_view)].configure(style="Current.Nav.TButton")
+
+            badge = tk.Label(
+                row, text="", bg=theme.SIDEBAR, fg=theme.MUTED,
+                font=theme.BADGE_FONT, padx=4, pady=0,
+            )
+            self._nav_badges[str(page)] = badge
+
+        self._set_nav_active(str(self.park_view))
 
         # Внутренние скрытые вкладки (для совместимости со старыми хранилищами и тестами)
         self.tab_usb = ttk.Frame(self.notebook, padding=(0, 12, 0, 0))
@@ -228,6 +291,50 @@ class DesktopApp(
         self.notebook.bind("<<NotebookTabChanged>>", self._on_preview_tab_changed, add="+")
         self.notebook.enable_traversal()
         self.root.bind("<Escape>", self._on_navigation_escape, add="+")
+
+    def _set_nav_active(self, selected_tab: str) -> None:
+        for page, button in self._navigation_buttons.items():
+            active = page == selected_tab
+            button.configure(style="Sidebar.Current.Nav.TButton" if active else "Sidebar.Nav.TButton")
+            icons = getattr(button, "_nav_icons", None)
+            if icons:
+                button.configure(image=icons[1] if active else icons[0])
+            badge = self._nav_badges.get(page)
+            if badge is not None:
+                badge.configure(bg=theme.SURFACE_HOVER if active else theme.SIDEBAR)
+
+    def _update_sidebar_badges(self) -> None:
+        """Обновляет компактные счётчики и точки-индикаторы в левом сайдбаре."""
+        if not hasattr(self, "_nav_badges"):
+            return
+        # 1. Парк: число готовых USB-устройств
+        park_badge = self._nav_badges.get(str(self.park_view))
+        if park_badge is not None:
+            try:
+                ready_count = sum(
+                    1 for d in self.preview_grid.all_devices()
+                    if getattr(d, "ready", False) or getattr(d, "status", "") == "device"
+                )
+            except Exception:
+                ready_count = 0
+            if ready_count > 0:
+                park_badge.configure(text=str(ready_count), fg=theme.MUTED)
+                park_badge.place(relx=1.0, x=-10, rely=0.5, anchor="e")
+            else:
+                park_badge.place_forget()
+
+        # 2. Экран телефона: число открытых слотов
+        insp_badge = self._nav_badges.get(str(self.inspector_panel))
+        if insp_badge is not None:
+            try:
+                slot_count = len(getattr(self.inspector_panel, "_slots", {}))
+            except Exception:
+                slot_count = 0
+            if slot_count > 0:
+                insp_badge.configure(text=str(slot_count), fg=theme.ACCENT)
+                insp_badge.place(relx=1.0, x=-10, rely=0.5, anchor="e")
+            else:
+                insp_badge.place_forget()
 
     def _create_link_panel(self) -> None:
         self.link_panel = DeviceLinkPanel(
@@ -266,8 +373,8 @@ class DesktopApp(
         if selected_tab == previous_tab:
             return
         self._active_notebook_tab = selected_tab
-        for page, button in self._navigation_buttons.items():
-            button.configure(style="Current.Nav.TButton" if page == selected_tab else "Nav.TButton")
+        self._set_nav_active(selected_tab)
+        self._update_sidebar_badges()
         if previous_tab == str(self.inspector_panel):
             self._inspector_handoff = frozenset()
         if previous_tab == str(self.tab_scripts):

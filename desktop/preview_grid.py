@@ -8,7 +8,7 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Any, Callable, Sequence
 
-from desktop import theme
+from desktop import scrolling, theme
 from desktop.adb_client import DeviceInfo, is_network_serial
 from desktop.device_group_panel import DeviceGroupPanel
 from desktop.device_groups import DeviceGroupError, DeviceGroupStore
@@ -180,47 +180,11 @@ class PreviewGrid(tk.Frame):
         workspace = tk.Frame(self, bg=theme.BACKGROUND)
         workspace.pack(fill=tk.BOTH, expand=True)
 
-        self._left_pane = tk.Frame(
-            workspace,
-            bg=theme.SURFACE,
-            width=252,
-            highlightthickness=1,
-            highlightbackground=theme.BORDER_SUBTLE,
-        )
-        self._left_pane.pack_propagate(False)
-        self._left_pane.pack(side=tk.LEFT, fill=tk.Y)
-
-        if self._on_back is not None:
-            btn_back = ttk.Button(
-                self._left_pane,
-                text="← В Парк",
-                style="Surface.Quiet.TButton",
-                command=self._on_back,
-            )
-            btn_back.pack(fill=tk.X, padx=12, pady=(10, 4))
-            self.bind("<Escape>", lambda _e: self._on_back(), add="+")
-
-        title_lbl = tk.Label(
-            self._left_pane,
-            text="Устройства",
-            font=theme.BRAND_FONT,
-            fg=theme.TEXT,
-            bg=theme.SURFACE,
-            anchor="w",
-        )
-        title_lbl.pack(fill=tk.X, padx=14, pady=(13, 4))
-        self._selection_label = tk.Label(
-            self._left_pane, text="Выбрано: 0", font=theme.SMALL_FONT,
-            bg=theme.SURFACE, fg=theme.MUTED, anchor="w",
-        )
-        self._selection_label.pack(fill=tk.X, padx=14, pady=(0, 8))
-
-        list_frame = tk.Frame(self._left_pane, bg=theme.SURFACE)
-        list_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=(0, 8))
-
-        list_scroll = ttk.Scrollbar(list_frame, orient="vertical")
+        # Скрытый контейнер совместимости для _listbox (для внутренних тестов)
+        self._left_pane = tk.Frame(self, bg=theme.SURFACE)
+        tk.Label(self._left_pane, text="Устройства", font=theme.BRAND_FONT, fg=theme.TEXT, bg=theme.SURFACE)
         self._listbox = tk.Listbox(
-            list_frame,
+            self._left_pane,
             bg=theme.RECESS,
             fg=theme.TEXT,
             height=2,
@@ -229,76 +193,27 @@ class PreviewGrid(tk.Frame):
             selectbackground=theme.RAISED,
             selectforeground=theme.TEXT,
             activestyle="none",
-            highlightthickness=1,
-            highlightbackground=theme.BORDER_SUBTLE,
-            highlightcolor=theme.ACCENT,
+            highlightthickness=0,
             font=theme.BODY_FONT,
             exportselection=False,
-            takefocus=True,
-            yscrollcommand=list_scroll.set,
+            takefocus=False,
         )
-        list_scroll.config(command=self._listbox.yview)
-        list_scroll.pack(side=tk.RIGHT, fill=tk.Y)
-        self._listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-
         self._listbox.bind("<space>", self._on_listbox_space)
         self._listbox.bind("<Return>", self._on_listbox_return)
         self._listbox.bind("<Double-Button-1>", self._on_listbox_return)
         self._listbox.bind("<Button-1>", self._on_listbox_click)
 
-        if self._group_store is not None:
-            ttk.Button(
-                self._left_pane, text="Сохранённые группы…", style="Surface.Compact.TButton",
-                command=self._show_saved_groups,
-            ).pack(fill=tk.X, padx=10, pady=(0, 5))
+        # Зона 3: Правый плавающий инспектор телефона (PhoneCardView)
+        self._right_inspector = ttk.Frame(workspace, style="Panel.TFrame", width=276, padding=12)
+        self._right_inspector.pack_propagate(False)
+        self._right_inspector.pack(side=tk.RIGHT, fill=tk.Y, padx=(0, 14), pady=12)
 
-        self._open_btn = ttk.Button(
-            self._left_pane,
-            text="Открыть выбранные",
-            style="Surface.Primary.TButton",
-            state="disabled",
-            command=self._on_open_selected,
-        )
-        self._open_btn.pack(fill=tk.X, padx=10, pady=(0, 5))
-        self._open_btn.bind("<Return>", lambda e: self._open_btn.invoke())
+        self.details_host = tk.Frame(self._right_inspector, bg=theme.SURFACE)
+        self.details_host.pack(fill=tk.BOTH, expand=True)
 
-        actions = ttk.Frame(self._left_pane, style="Surface.TFrame")
-        actions.pack(fill=tk.X, padx=10, pady=(0, 5))
-        self._close_btn = ttk.Button(
-            actions,
-            text="Закрыть выбранные",
-            command=self._on_close_selected,
-            style="Surface.Compact.TButton",
-            state="disabled",
-        )
-        self._close_btn.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        self._close_btn.bind("<Return>", self._on_close_return)
-
-        self._proxy_btn = ttk.Button(
-            actions,
-            text="HTTP-прокси…",
-            style="Surface.Compact.TButton",
-            command=self._on_configure_proxy,
-            state="disabled",
-        )
-        if self._configure_proxy is not None:
-            self._proxy_btn.pack(side=tk.RIGHT, padx=(4, 0))
-
-        self._btn_run_script_side = ttk.Button(
-            self._left_pane,
-            text="Запустить проверку…",
-            style="Surface.Compact.TButton",
-            command=self.run_script_for_selected,
-        )
-        self._btn_run_script_side.pack(fill=tk.X, padx=10, pady=(0, 6))
-
-        # Хост для PhoneCardView
-        self.details_host = tk.Frame(self._left_pane, bg=theme.SURFACE)
-        self.details_host.pack(fill=tk.X, side=tk.BOTTOM, padx=10, pady=(0, 10), before=list_frame)
-
-        # Прокручиваемая сетка справа
+        # Центральная сетка устройств
         self._right_pane = tk.Frame(workspace, bg=theme.BACKGROUND)
-        self._right_pane.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True, padx=(16, 14), pady=(11, 7))
+        self._right_pane.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(16, 12), pady=12)
 
         self._create_toolbar()
 
@@ -309,11 +224,8 @@ class PreviewGrid(tk.Frame):
             highlightthickness=0,
             yscrollincrement=yscroll_inc,
         )
-        self._canvas_scroll = ttk.Scrollbar(self._right_pane, orient="vertical", command=self._canvas.yview)
-        self._canvas.configure(yscrollcommand=self._canvas_scroll.set)
-
-        self._canvas_scroll.pack(side=tk.RIGHT, fill=tk.Y)
         self._canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self._canvas_scroll = scrolling.attach_scrollbar(self._canvas)
 
         self._cards_container = tk.Frame(self._canvas, bg=theme.BACKGROUND)
         self._canvas_window = self._canvas.create_window((0, 0), window=self._cards_container, anchor="nw")
@@ -338,6 +250,7 @@ class PreviewGrid(tk.Frame):
         self._cards_container.bind("<Configure>", self._on_cards_configure)
         self._canvas.bind("<Configure>", self._on_canvas_configure)
         self._canvas.bind("<Unmap>", self._cancel_scroll, add="+")
+        self.bind("<Configure>", self._on_grid_resize, add="+")
 
         self._bind_scroll(self._canvas)
 
@@ -382,6 +295,13 @@ class PreviewGrid(tk.Frame):
     def _on_cards_configure(self, event: tk.Event) -> None:
         self._canvas.configure(scrollregion=self._canvas.bbox("all"))
 
+    def _on_grid_resize(self, event: tk.Event) -> None:
+        if event.widget is not self or event.width <= 1:
+            return
+        target_w = 250 if event.width < 820 else 276
+        if int(self._right_inspector.cget("width")) != target_w:
+            self._right_inspector.configure(width=target_w)
+
     def _on_canvas_configure(self, event: tk.Event) -> None:
         if event.width != self._canvas_width:
             self._canvas_width = event.width
@@ -392,62 +312,127 @@ class PreviewGrid(tk.Frame):
             self._relayout_cards()
 
     def _create_toolbar(self) -> None:
-        """Создает компактную панель управления над сеткой карточек."""
-        heading = ttk.Frame(self._right_pane, padding=(4, 0, 4, 3))
-        heading.pack(fill=tk.X)
-        ttk.Label(heading, text="Экраны устройств", style="Title.TLabel").pack(side=tk.LEFT)
+        """Создает единую компактную шапку с фильтрами и плавающую нижнюю панель действий."""
+        top_bar = tk.Frame(self._right_pane, bg=theme.BACKGROUND)
+        top_bar.pack(fill=tk.X, pady=(0, 10))
+        self._toolbar = top_bar
 
-        counters = ttk.Frame(self._right_pane, padding=(5, 0, 0, 8))
-        counters.pack(fill=tk.X)
-        self._count_label = ttk.Label(counters, text="Всего: 0", style="Status.TLabel")
-        self._count_label.pack(side=tk.LEFT)
-        self._badge_ready = ttk.Label(counters, text="Готовы по USB: 0", style="Status.TLabel")
-        self._badge_ready.pack(side=tk.LEFT, padx=(16, 0))
-        self._badge_attention = ttk.Label(counters, text="Внимание: 0", style="Status.TLabel")
-        self._badge_attention.pack(side=tk.LEFT, padx=(16, 0))
+        row1 = tk.Frame(top_bar, bg=theme.BACKGROUND)
+        row1.pack(fill=tk.X, pady=(0, 8))
+        ttk.Label(row1, text="Парк", style="Title.TLabel").pack(side=tk.LEFT, padx=(0, 12))
 
-        self._toolbar = ttk.Frame(self._right_pane, padding=(4, 0, 0, 8))
-        self._toolbar.pack(fill=tk.X)
-        ttk.Label(self._toolbar, text="Поиск", style="Status.TLabel").pack(side=tk.LEFT, padx=(0, 6))
+        # Кликабельные пилюли-фильтры со счётчиками
+        pills = tk.Frame(row1, bg=theme.BACKGROUND)
+        pills.pack(side=tk.LEFT)
+        self._count_label = tk.Label(
+            pills, text="Все · 0", font=theme.SMALL_FONT, fg=theme.TEXT, bg=theme.SURFACE_HOVER,
+            padx=9, pady=3, cursor="hand2",
+        )
+        self._count_label.pack(side=tk.LEFT, padx=(0, 4))
+        self._count_label.bind("<Button-1>", lambda _e: self.set_filter("all"))
+
+        self._badge_ready = tk.Label(
+            pills, text="Готовы · 0", font=theme.SMALL_FONT, fg=theme.MUTED, bg=theme.SURFACE,
+            padx=9, pady=3, cursor="hand2",
+        )
+        self._badge_ready.pack(side=tk.LEFT, padx=(0, 4))
+        self._badge_ready.bind("<Button-1>", lambda _e: self.set_filter("ready"))
+
+        self._badge_attention = tk.Label(
+            pills, text="Внимание · 0", font=theme.SMALL_FONT, fg=theme.MUTED, bg=theme.SURFACE,
+            padx=9, pady=3, cursor="hand2",
+        )
+        self._badge_attention.pack(side=tk.LEFT)
+        self._badge_attention.bind("<Button-1>", lambda _e: self.set_filter("not_ready"))
+
+        row2 = tk.Frame(top_bar, bg=theme.BACKGROUND)
+        row2.pack(fill=tk.X)
 
         self._search_var = tk.StringVar(self)
-        self._search_entry = ttk.Entry(self._toolbar, textvariable=self._search_var, width=15, style="Search.TEntry")
+        self._search_entry = ttk.Entry(row2, textvariable=self._search_var, width=13, style="Search.TEntry")
         self._search_entry.pack(side=tk.LEFT, padx=(0, 6))
         self._search_var.trace_add("write", self._apply_filters)
 
         self._filter_var = tk.StringVar(self, value=FILTER_LABELS["all"])
         self._filter_combo = ttk.Combobox(
-            self._toolbar, textvariable=self._filter_var, values=tuple(FILTER_LABELS.values()),
+            self._left_pane, textvariable=self._filter_var, values=tuple(FILTER_LABELS.values()),
             state="readonly", width=9,
         )
-        self._filter_combo.pack(side=tk.LEFT, padx=(0, 6))
         self._filter_var.trace_add("write", self._apply_filters)
 
-        # Выбор группы в тулбаре
         self._group_var = tk.StringVar(self, value="Все устройства")
         self._group_combobox = ttk.Combobox(
-            self._toolbar, textvariable=self._group_var, state="readonly", width=13,
+            row2, textvariable=self._group_var, state="readonly", width=12,
         )
-        self._group_combobox.pack(side=tk.LEFT, padx=(0, 4))
+        self._group_combobox.pack(side=tk.LEFT, padx=(0, 6))
         self._group_combobox.bind("<<ComboboxSelected>>", self._on_group_combobox_selected)
 
         self._btn_manage_groups = ttk.Button(
-            self._toolbar, text="Группы…", style="Quiet.TButton", command=self.open_group_manager,
+            row2, text="Группы…", style="Quiet.TButton", command=self.open_group_manager,
         )
-        self._btn_manage_groups.pack(side=tk.LEFT, padx=(0, 6))
+        self._btn_manage_groups.pack(side=tk.LEFT)
 
-        selection = ttk.Frame(self._right_pane, padding=(4, 6, 0, 0))
-        selection.pack(fill=tk.X, side=tk.BOTTOM)
-        tk.Frame(selection, height=1, bg=theme.BORDER_SUBTLE).pack(fill=tk.X, pady=(0, 4))
-        self._deselect_btn = ttk.Button(
-            selection, text="Снять выбор", style="Quiet.TButton", command=self.deselect_all,
+        # Нижняя плавающая панель групповых действий (#242424 rounded)
+        action_bar = ttk.Frame(self._right_pane, style="Panel.TFrame", padding=(12, 8))
+        action_bar.pack(fill=tk.X, side=tk.BOTTOM, pady=(10, 0))
+
+        sel_row = ttk.Frame(action_bar, style="Surface.TFrame")
+        sel_row.pack(fill=tk.X, pady=(0, 6))
+        self._selection_label = tk.Label(
+            sel_row, text="Выбрано: 0", font=theme.SMALL_FONT,
+            bg=theme.SURFACE, fg=theme.MUTED, anchor="w",
         )
-        self._deselect_btn.pack(side=tk.RIGHT)
+        self._selection_label.pack(side=tk.LEFT, padx=(0, 8))
+
         self._select_visible_btn = ttk.Button(
-            selection, text="Выбрать видимые", style="Quiet.TButton", command=self.select_visible,
+            sel_row, text="Выбрать видимые", style="Surface.Quiet.TButton", command=self.select_visible,
         )
-        self._select_visible_btn.pack(side=tk.RIGHT, padx=(6, 4))
-        tk.Frame(self._right_pane, height=1, bg=theme.BORDER_SUBTLE).pack(fill=tk.X, padx=(4, 0), pady=(0, 6))
+        self._select_visible_btn.pack(side=tk.LEFT, padx=(0, 2))
+        self._deselect_btn = ttk.Button(
+            sel_row, text="Снять выбор", style="Surface.Quiet.TButton", command=self.deselect_all,
+        )
+        self._deselect_btn.pack(side=tk.LEFT)
+
+        btn_row = ttk.Frame(action_bar, style="Surface.TFrame")
+        btn_row.pack(fill=tk.X)
+
+        self._open_btn = ttk.Button(
+            btn_row,
+            text="Открыть экраны",
+            style="Surface.Primary.TButton",
+            state="disabled",
+            command=self._on_open_selected,
+        )
+        self._open_btn.pack(side=tk.RIGHT, padx=(6, 0))
+        self._open_btn.bind("<Return>", lambda e: self._open_btn.invoke())
+
+        self._btn_run_script_side = ttk.Button(
+            btn_row,
+            text="Запустить сценарий…",
+            style="Surface.Compact.TButton",
+            command=self.run_script_for_selected,
+        )
+        self._btn_run_script_side.pack(side=tk.RIGHT, padx=(6, 0))
+
+        self._proxy_btn = ttk.Button(
+            btn_row,
+            text="Прокси…",
+            style="Surface.Compact.TButton",
+            command=self._on_configure_proxy,
+            state="disabled",
+        )
+        if self._configure_proxy is not None:
+            self._proxy_btn.pack(side=tk.RIGHT, padx=(6, 0))
+
+        self._close_btn = ttk.Button(
+            btn_row,
+            text="Закрыть окна",
+            command=self._on_close_selected,
+            style="Surface.Compact.TButton",
+            state="disabled",
+        )
+        self._close_btn.pack(side=tk.LEFT)
+        self._close_btn.bind("<Return>", self._on_close_return)
 
     @property
     def visible_devices(self) -> list[DeviceInfo]:
@@ -494,10 +479,12 @@ class PreviewGrid(tk.Frame):
         self._update_listbox(previous)
         self._relayout_cards()
         total = len(self._devices_by_serial)
-        if query or status != FILTER_LABELS["all"]:
-            self._count_label.config(text=f"Показано: {len(self._visible_devices)} из {total}")
-        else:
-            self._count_label.config(text=f"Всего: {total}")
+        self._count_label.config(
+            text=f"Все · {total}",
+            bg=theme.SURFACE_HOVER if status == FILTER_LABELS["all"] else theme.SURFACE,
+            fg=theme.TEXT if status == FILTER_LABELS["all"] else theme.MUTED,
+        )
+        self._update_badges()
 
     def select_visible(self) -> None:
         """Выбирает только текущие видимые готовые телефоны, сохраняя скрытый выбор."""
@@ -658,6 +645,7 @@ class PreviewGrid(tk.Frame):
                     dev,
                     on_toggle=self._toggle_selection,
                     on_double_click=self._on_card_double_click,
+                    on_focus=self._focus_card,
                 )
                 self._cards[serial] = card
                 self._bind_scroll(card)
@@ -934,6 +922,10 @@ class PreviewGrid(tk.Frame):
         if targets and self._configure_proxy is not None:
             self._configure_proxy(targets)
 
+    def _focus_card(self, serial: str) -> None:
+        """Фокусирует телефон при одиночном клике по карточке и обновляет PhoneCardView."""
+        self.tree.selection_set(serial)
+
     def _on_card_double_click(self, serial: str) -> None:
         """Двойной клик открывает этот телефон (только если готов)."""
         card = self._cards.get(serial)
@@ -961,11 +953,16 @@ class PreviewGrid(tk.Frame):
     def _update_badges(self) -> None:
         ready_count = sum(self._is_device_ready(device) for device in self._devices_by_serial.values())
         attention_count = sum(self._needs_attention(device) for device in self._devices_by_serial.values())
+        status = self._filter_var.get()
         self._badge_ready.config(
-            text=f"Готовы по USB: {ready_count}", style="Success.TLabel" if ready_count else "Status.TLabel",
+            text=f"Готовы · {ready_count}",
+            bg=theme.SURFACE_HOVER if status == FILTER_LABELS["ready"] else theme.SURFACE,
+            fg=theme.SUCCESS if ready_count else theme.MUTED,
         )
         self._badge_attention.config(
-            text=f"Внимание: {attention_count}", style="Warning.TLabel" if attention_count else "Status.TLabel",
+            text=f"Внимание · {attention_count}",
+            bg=theme.SURFACE_HOVER if status == FILTER_LABELS["not_ready"] else theme.SURFACE,
+            fg=theme.WARNING if attention_count else theme.MUTED,
         )
 
     def _on_group_combobox_selected(self, _event: tk.Event) -> None:

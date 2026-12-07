@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import tkinter as tk
 from collections.abc import Callable
-from tkinter import messagebox, simpledialog, ttk
+from tkinter import messagebox, ttk
 
-from desktop import theme
+from desktop import scrolling, theme
 from desktop.edit_shortcuts import bind_edit_shortcuts
 from desktop.vault_store import (
     ACCOUNT_FOLDERS,
@@ -36,21 +36,26 @@ class VaultView(ttk.Frame):
         self._revealed = True
 
         top = ttk.Frame(self)
-        top.pack(fill=tk.X, pady=(0, 10))
+        top.pack(fill=tk.X, pady=(0, 12))
         ttk.Label(top, text="Хранилище", style="Title.TLabel").pack(side=tk.LEFT)
         self.new_button = ttk.Button(top, text="Новая запись", style="Primary.TButton", command=self._new)
         self.new_button.pack(side=tk.RIGHT)
 
-        columns = ttk.Panedwindow(self, orient=tk.HORIZONTAL)
+        columns = tk.Frame(self, bg=theme.BACKGROUND)
         columns.pack(fill=tk.BOTH, expand=True)
-        folders = ttk.Frame(columns, padding=(8, 6, 10, 8), width=150)
-        items = ttk.Frame(columns, padding=(10, 6), width=220)
-        detail = ttk.Frame(columns, padding=(12, 6))
-        columns.add(folders, weight=0)
-        columns.add(items, weight=1)
-        columns.add(detail, weight=2)
 
-        ttk.Label(folders, text="Папки", style="Header.TLabel").pack(anchor=tk.W, pady=(0, 8))
+        folders = ttk.Frame(columns, style="Panel.TFrame", padding=10, width=170)
+        folders.pack_propagate(False)
+        folders.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 10))
+
+        items = ttk.Frame(columns, style="Panel.TFrame", padding=10, width=230)
+        items.pack_propagate(False)
+        items.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 10))
+
+        detail = ttk.Frame(columns, style="Panel.TFrame", padding=14)
+        detail.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        ttk.Label(folders, text="Папки", style="Header.Surface.TLabel").pack(anchor=tk.W, pady=(0, 8))
         self.folders = ttk.Treeview(folders, show="tree", selectmode="browse", height=8)
         self.folders.column("#0", width=145, minwidth=90)
         self.folders.insert("", "end", iid=PROXY, text=FOLDERS[PROXY])
@@ -61,38 +66,45 @@ class VaultView(ttk.Frame):
         self.folders.selection_set(PROXY)
         self.folders.bind("<<TreeviewSelect>>", self._folder_selected)
 
-        self.folder_title = ttk.Label(items, text=FOLDERS[PROXY], style="Header.TLabel")
-        self.folder_title.pack(anchor=tk.W, pady=(0, 8))
-        list_frame = ttk.Frame(items)
+        self.folder_title = ttk.Label(items, text=FOLDERS[PROXY], style="Header.Surface.TLabel")
+        self.folder_title.pack(anchor=tk.W, pady=(0, 6))
+        self._search_var = tk.StringVar(self)
+        self._search_entry = ttk.Entry(items, textvariable=self._search_var, style="Surface.Search.TEntry")
+        self._search_entry.pack(fill=tk.X, pady=(0, 8))
+        self._search_var.trace_add("write", lambda *_: self._apply_record_filter())
+
+        list_frame = ttk.Frame(items, style="Surface.TFrame")
         list_frame.pack(fill=tk.BOTH, expand=True)
         self.records = ttk.Treeview(list_frame, show="tree", selectmode="browse")
         self.records.column("#0", width=195, minwidth=95)
-        scroll = ttk.Scrollbar(list_frame, orient=tk.VERTICAL, command=self.records.yview)
-        self.records.configure(yscrollcommand=scroll.set)
-        scroll.pack(side=tk.RIGHT, fill=tk.Y)
         self.records.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrolling.attach_scrollbar(self.records)
         self.records.bind("<<TreeviewSelect>>", self._record_selected)
         self.records.bind("<Double-1>", self._edit_clicked)
         self.records.bind("<Return>", self._edit_clicked)
 
-        self.entry_title = ttk.Label(detail, text="Выберите запись", style="Header.TLabel", wraplength=350)
-        self.entry_title.pack(fill=tk.X, pady=(0, 8))
+        self.entry_title = ttk.Label(detail, text="Выберите запись", style="Title.Surface.TLabel", wraplength=350)
+        self.entry_title.pack(fill=tk.X, pady=(0, 10))
+        details_well = ttk.Frame(detail, style="Recess.Panel.TFrame", padding=6)
+        details_well.pack(fill=tk.BOTH, expand=True)
         self.details = tk.Text(
-            detail, height=8, width=25, wrap="word", bg=theme.RECESS, fg=theme.TEXT, relief=tk.FLAT,
-            padx=12, pady=12, highlightthickness=1, highlightbackground=theme.BORDER_SUBTLE, state="disabled",
+            details_well, height=8, width=25, wrap="word", bg=theme.RECESS, fg=theme.TEXT, relief=tk.FLAT,
+            padx=8, pady=8, highlightthickness=0, state="disabled",
         )
         self.details.tag_configure("label", foreground=theme.MUTED)
         bind_edit_shortcuts(self.details)
-        self.details.pack(fill=tk.BOTH, expand=True)
-        actions = ttk.Frame(detail)
-        actions.pack(fill=tk.X, pady=(10, 0))
-        self.reveal_button = ttk.Button(actions, text="Скрыть", command=self._toggle_reveal)
+        self.details.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrolling.attach_scrollbar(self.details)
+
+        actions = ttk.Frame(detail, style="Surface.TFrame")
+        actions.pack(fill=tk.X, pady=(12, 0))
+        self.reveal_button = ttk.Button(actions, text="Скрыть", style="Surface.TButton", command=self._toggle_reveal)
         self.reveal_button.pack(side=tk.LEFT)
-        self.edit_button = ttk.Button(actions, text="Изменить", command=self._edit)
+        self.edit_button = ttk.Button(actions, text="Изменить", style="Surface.TButton", command=self._edit)
         self.edit_button.pack(side=tk.LEFT, padx=6)
-        self.copy_id_button = ttk.Button(actions, text="Копировать ID", command=self._copy_account_id)
+        self.copy_id_button = ttk.Button(actions, text="Копировать ID", style="Surface.TButton", command=self._copy_account_id)
         self.copy_id_button.pack(side=tk.LEFT)
-        self.delete_button = ttk.Button(actions, text="Удалить", command=self._delete, style="Danger.TButton")
+        self.delete_button = ttk.Button(actions, text="Удалить", command=self._delete, style="Surface.Danger.TButton")
         self.delete_button.pack(side=tk.RIGHT)
         status_bar = ttk.Frame(self)
         status_bar.pack(fill=tk.X, pady=(8, 0))
@@ -135,6 +147,19 @@ class VaultView(ttk.Frame):
             else:
                 self.status.configure(text="ID скопирован.", style="Status.TLabel")
 
+    def _apply_record_filter(self, select: str | None = None) -> None:
+        selected = select or (self.records.selection()[0] if self.records.selection() else None)
+        query = self._search_var.get().strip().casefold() if hasattr(self, "_search_var") else ""
+        self.records.delete(*self.records.get_children())
+        for entry in self._entries.values():
+            if query and query not in entry.title.casefold():
+                continue
+            self.records.insert("", "end", iid=entry.id, text=entry.title)
+        if selected and self.records.exists(selected):
+            self.records.selection_set(selected)
+            self.records.see(selected)
+        self._show_entry()
+
     def _record_selected(self, _event: tk.Event) -> None:
         self._show_entry()
 
@@ -154,11 +179,7 @@ class VaultView(ttk.Frame):
             self.folders.item("accounts", text=f"Аккаунты ({account_count})")
             if folder in FOLDERS:
                 self._entries = {entry.id: entry for entry in entries_by_folder[folder]}
-                for entry in self._entries.values():
-                    self.records.insert("", "end", iid=entry.id, text=entry.title)
-                if select in self._entries:
-                    self.records.selection_set(select)
-                    self.records.see(select)
+                self._apply_record_filter(select=select)
                 text = "" if self._entries else "В этой папке пока нет записей."
         except VaultError as exc:
             text, style = str(exc), "Danger.TLabel"
@@ -260,7 +281,8 @@ class _EntryDialog(tk.Toplevel):
         ttk.Label(body, text="Заметки").grid(row=row + 1, column=0, sticky=tk.NW, pady=4)
         self._notes = tk.Text(
             body, height=4, width=35, wrap="word", bg=theme.RECESS, fg=theme.TEXT,
-            relief=tk.FLAT, padx=6, pady=6, insertbackground=theme.TEXT,
+            relief=tk.FLAT, padx=8, pady=8, insertbackground=theme.TEXT,
+            highlightthickness=1, highlightbackground=theme.BORDER_SUBTLE,
         )
         self._notes.insert("1.0", getattr(previous, "notes", ""))
         bind_edit_shortcuts(self._notes)
@@ -300,33 +322,70 @@ class _EntryDialog(tk.Toplevel):
         self._on_saved(entry.id)
 
 
-class _VaultPicker(simpledialog.Dialog):
+class _VaultPicker(tk.Toplevel):
     def __init__(self, parent: tk.Misc, entries: list[VaultEntry], *, title: str) -> None:
-        self._entries = entries
-        super().__init__(parent, title)
+        super().__init__(parent)
+        self._all_entries = entries
+        self._filtered = list(entries)
+        self.result: str | None = None
+        self.title(title)
+        self.transient(parent.winfo_toplevel())
+        self.minsize(420, 320)
+        self.configure(background=theme.BACKGROUND)
+        self.bind("<Escape>", lambda _e: self.destroy())
+        self.protocol("WM_DELETE_WINDOW", self.destroy)
 
-    def body(self, master: tk.Misc) -> tk.Listbox:
-        body = ttk.Frame(master, padding=(12, 10))
+        body = ttk.Frame(self, padding=16)
         body.pack(fill=tk.BOTH, expand=True)
-        self._list = tk.Listbox(
-            body, bg=theme.RECESS, fg=theme.TEXT, selectbackground=theme.SELECTED, exportselection=False,
-            height=min(len(self._entries), 8), width=48,
-        )
-        scroll = ttk.Scrollbar(body, orient=tk.VERTICAL, command=self._list.yview)
-        scroll.pack(side=tk.RIGHT, fill=tk.Y)
-        self._list.configure(yscrollcommand=scroll.set)
-        for entry in self._entries:
-            label = entry.title if entry.folder == PROXY else f"{FOLDERS[entry.folder]} · {entry.title}"
-            self._list.insert("end", label)
-        self._list.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        self._list.selection_set(0)
-        self._list.bind("<Double-1>", self.ok)
-        return self._list
 
-    def apply(self) -> None:
+        ttk.Label(body, text=title, style="Header.TLabel").pack(anchor=tk.W, pady=(0, 8))
+
+        self._search_var = tk.StringVar(self)
+        search = ttk.Entry(body, textvariable=self._search_var, style="Search.TEntry")
+        search.pack(fill=tk.X, pady=(0, 8))
+        self._search_var.trace_add("write", lambda *_: self._refill())
+
+        panel = ttk.Frame(body, style="Panel.TFrame", padding=8)
+        panel.pack(fill=tk.BOTH, expand=True)
+
+        self._list = tk.Listbox(
+            panel, bg=theme.SURFACE, fg=theme.TEXT, selectbackground=theme.SELECTED,
+            selectforeground=theme.TEXT, exportselection=False, bd=0, highlightthickness=0,
+            height=min(max(len(entries), 4), 10), width=48, font=theme.BODY_FONT,
+        )
+        self._list.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrolling.attach_scrollbar(self._list)
+        self._list.bind("<Double-1>", lambda _e: self._confirm())
+        self._list.bind("<Return>", lambda _e: self._confirm())
+
+        btns = ttk.Frame(body)
+        btns.pack(fill=tk.X, pady=(12, 0))
+        ttk.Button(btns, text="Отмена", style="Quiet.TButton", command=self.destroy).pack(side=tk.RIGHT, padx=(8, 0))
+        ttk.Button(btns, text="Выбрать", style="Primary.TButton", command=self._confirm).pack(side=tk.RIGHT)
+
+        self._refill()
+        self.grab_set()
+        search.focus_set()
+        self.wait_window()
+
+    def _refill(self) -> None:
+        query = self._search_var.get().strip().casefold()
+        self._list.delete(0, "end")
+        self._filtered = []
+        for entry in self._all_entries:
+            label = entry.title if entry.folder == PROXY else f"{FOLDERS[entry.folder]} · {entry.title}"
+            if query and query not in label.casefold():
+                continue
+            self._filtered.append(entry)
+            self._list.insert("end", label)
+        if self._filtered:
+            self._list.selection_set(0)
+
+    def _confirm(self) -> None:
         selected = self._list.curselection()
-        if selected:
-            self.result = self._entries[selected[0]].id
+        if selected and 0 <= selected[0] < len(self._filtered):
+            self.result = self._filtered[selected[0]].id
+        self.destroy()
 
 
 def _choose_value(

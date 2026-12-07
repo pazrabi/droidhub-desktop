@@ -5,6 +5,7 @@ from __future__ import annotations
 import tkinter as tk
 from tkinter import messagebox, ttk
 
+from desktop import scrolling, theme
 from desktop.network_gateway import DevicePolicy, GatewayError, SimulatedLabGateway, TelemetrySnapshot
 
 
@@ -13,16 +14,19 @@ class GatewayLabDialog(tk.Toplevel):
         super().__init__(parent)
         self.title("Шлюз стенда · Симуляция")
         self.transient(parent)
-        self.minsize(720, 455)
+        self.minsize(720, 470)
+        self.configure(background=theme.BACKGROUND)
+        self.bind("<Escape>", lambda _e: self.destroy())
         self._gateway = SimulatedLabGateway()
         self._bindings: dict[str, str] = {}
         self._last_telemetry: dict[str, TelemetrySnapshot] = {}
         self._last_policy: dict[str, tuple[DevicePolicy, float]] = {}
         self._policy_version: int | None = None
 
-        body = ttk.Frame(self, padding=14)
+        body = ttk.Frame(self, padding=16)
         body.pack(fill=tk.BOTH, expand=True)
-        ttk.Label(body, text="Симуляция · Только тестовые телефоны и трафик").pack(anchor=tk.W)
+        ttk.Label(body, text="Шлюз стенда · Симуляция", style="Title.TLabel").pack(anchor=tk.W)
+        ttk.Label(body, text="Симуляция · Только тестовые телефоны и трафик", style="Status.TLabel").pack(anchor=tk.W, pady=(2, 0))
 
         size_row = ttk.Frame(body)
         size_row.pack(fill=tk.X, pady=(12, 8))
@@ -31,9 +35,9 @@ class GatewayLabDialog(tk.Toplevel):
         self._size.set("2")
         self._size.pack(side=tk.LEFT, padx=6)
         self._size.bind("<<ComboboxSelected>>", self._reset_lab)
-        ttk.Label(size_row, text=f"Сеть · {self._gateway.authorized_network_id}").pack(side=tk.RIGHT)
+        ttk.Label(size_row, text=f"Сеть · {self._gateway.authorized_network_id}", style="Status.TLabel").pack(side=tk.RIGHT)
 
-        table = ttk.Frame(body)
+        table = ttk.Frame(body, style="Panel.TFrame", padding=10)
         table.pack(fill=tk.BOTH, expand=True)
         self._phones = ttk.Treeview(
             table, columns=("client", "policy", "version"), show="tree headings", height=5, selectmode="browse",
@@ -47,38 +51,36 @@ class GatewayLabDialog(tk.Toplevel):
             self._phones.column(field, width=width)
         self._phones.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self._phones.bind("<<TreeviewSelect>>", self._select_phone)
-        scroll = ttk.Scrollbar(table, orient=tk.VERTICAL, command=self._phones.yview)
-        scroll.pack(side=tk.RIGHT, fill=tk.Y)
-        self._phones.configure(yscrollcommand=scroll.set)
+        scrolling.attach_scrollbar(self._phones)
 
         association = ttk.Frame(body)
         association.pack(fill=tk.X, pady=(10, 5))
         ttk.Label(association, text="Клиент Wi-Fi").pack(side=tk.LEFT, padx=(0, 5))
         self._client = ttk.Combobox(association, state="readonly", width=15)
         self._client.pack(side=tk.LEFT, padx=(0, 5))
-        self._bind_button = ttk.Button(association, text="Подтвердить привязку", command=self._bind_selected)
+        self._bind_button = ttk.Button(association, text="Подтвердить привязку", style="Primary.TButton", command=self._bind_selected)
         self._bind_button.pack(side=tk.LEFT)
         self._leave_button = ttk.Button(association, text="Уйти из сети", command=self._leave)
         self._leave_button.pack(side=tk.LEFT, padx=5)
 
-        self._telemetry = ttk.Label(body, justify=tk.LEFT)
+        self._telemetry = ttk.Label(body, style="Status.TLabel", justify=tk.LEFT)
         self._telemetry.pack(fill=tk.X, pady=(4, 4))
-        self._status = ttk.Label(body, wraplength=650)
+        self._status = ttk.Label(body, style="Status.TLabel", wraplength=650)
         self._status.pack(fill=tk.X, pady=(2, 8))
 
         actions = ttk.Frame(body)
         actions.pack(fill=tk.X)
-        self._block = ttk.Button(actions, text="Заблокировать интернет", command=lambda: self._change_policy(False))
-        self._resume = ttk.Button(actions, text="Вернуть доступ", command=lambda: self._change_policy(True))
+        self._block = ttk.Button(actions, text="Заблокировать интернет", style="Danger.TButton", command=lambda: self._change_policy(False))
+        self._resume = ttk.Button(actions, text="Вернуть доступ", style="Primary.TButton", command=lambda: self._change_policy(True))
         self._block.pack(side=tk.LEFT, padx=(0, 5))
         self._resume.pack(side=tk.LEFT, padx=(0, 5))
         ttk.Button(actions, text="Тестовый трафик", command=self._generate).pack(side=tk.LEFT, padx=(0, 5))
-        ttk.Button(actions, text="Закрыть", command=self.destroy).pack(side=tk.RIGHT)
 
         simulation = ttk.Frame(body)
-        simulation.pack(fill=tk.X, pady=(6, 0))
+        simulation.pack(fill=tk.X, pady=(8, 0))
         ttk.Button(simulation, text="Пропустить 31 с", command=self._advance).pack(side=tk.LEFT, padx=(0, 5))
         ttk.Button(simulation, text="Перезапустить шлюз", command=self._restart_gateway).pack(side=tk.LEFT)
+        ttk.Button(simulation, text="Закрыть", style="Quiet.TButton", command=self.destroy).pack(side=tk.RIGHT)
 
         self._reset_lab()
 

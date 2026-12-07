@@ -14,7 +14,7 @@ from typing import Any, Callable
 
 from PIL import Image
 
-from desktop import theme
+from desktop import scrolling, theme
 from desktop.adb_client import AdbClient
 from desktop.device_input import claim_device_input, retain_device_input
 from desktop.device_screen_slot import DeviceScreenSlot, InspectorUSBConnection
@@ -60,135 +60,149 @@ class DeviceInspectorPanel(ttk.Frame):
         self._create_widgets()
 
     def _create_widgets(self) -> None:
-        # Верхняя панель действий (Header Toolbar)
-        header = ttk.Frame(self, padding=(12, 10))
+        # Верхняя панель (Header Toolbar)
+        header = ttk.Frame(self, padding=(16, 12, 16, 8))
         header.pack(fill=tk.X, side=tk.TOP)
-
-        back_btn = ttk.Button(header, text="Закрыть экраны", command=self._on_back_clicked)
-        back_btn.pack(side=tk.LEFT, padx=(0, 15))
 
         self.lbl_title = ttk.Label(
             header,
-            text="Выберите телефоны для управления",
-            style="Brand.TLabel",
+            text="Экран телефона",
+            style="Title.TLabel",
         )
         self.lbl_title.pack(side=tk.LEFT)
-
-        self.btn_mode = ttk.Button(
-            header,
-            text="⧉ Открыть в отдельных окнах",
-            command=self._toggle_mode,
-        )
-        self.btn_mode.pack(side=tk.RIGHT, padx=5)
 
         self.lbl_status = ttk.Label(
             header,
             text="",
-            font=("Helvetica", 11),
-            foreground=MUTED,
+            style="Status.TLabel",
         )
-        self.lbl_status.pack(side=tk.RIGHT, padx=10)
+        self.lbl_status.pack(side=tk.LEFT, padx=(12, 0))
 
-        # Разделитель
-        tk.Frame(self, height=1, bg=theme.BORDER_SUBTLE).pack(fill=tk.X, padx=10, pady=(0, 10))
+        self._btn_close_screens = ttk.Button(
+            header, text="Закрыть экраны", style="TButton",
+            command=self._on_back_clicked, state=tk.DISABLED,
+        )
+        self._btn_close_screens.pack(side=tk.RIGHT, padx=(6, 0))
+
+        self.btn_mode = ttk.Button(
+            header,
+            text="Отдельные окна",
+            style="Quiet.TButton",
+            command=self._toggle_mode,
+            state=tk.DISABLED,
+        )
+        self.btn_mode.pack(side=tk.RIGHT)
 
         # Главная рабочая область
-        workspace = ttk.Frame(self, padding=(12, 0, 12, 12))
-        workspace.pack(fill=tk.BOTH, expand=True)
+        workspace = tk.Frame(self, bg=BACKGROUND)
+        workspace.pack(fill=tk.BOTH, expand=True, padx=16, pady=(2, 12))
 
-        # Контейнер для экранов устройств (бок о бок)
-        self.screens_container = tk.Frame(workspace, bg=BACKGROUND)
-        self.screens_container.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 15))
+        # Правая плавающая панель инструментов (width=256, с вертикальным overlay-скроллом)
+        ctrl_shell = ttk.Frame(workspace, style="Panel.TFrame", width=256, padding=10)
+        ctrl_shell.pack_propagate(False)
+        ctrl_shell.pack(side=tk.RIGHT, fill=tk.Y, padx=(12, 0))
 
-        self._empty_screen_placeholder = tk.Frame(self.screens_container, bg=BACKGROUND)
-        glyph = tk.Canvas(self._empty_screen_placeholder, width=48, height=48, bg=BACKGROUND, highlightthickness=0)
+        ctrl_canvas = tk.Canvas(ctrl_shell, bg=theme.SURFACE, highlightthickness=0)
+        ctrl_canvas.pack(fill=tk.BOTH, expand=True)
+        scrolling.attach_scrollbar(ctrl_canvas)
+        scrolling.enable_canvas_scroll(ctrl_canvas)
+
+        ctrl_frame = ttk.Frame(ctrl_canvas, style="Surface.TFrame", padding=2)
+        ctrl_win = ctrl_canvas.create_window((0, 0), window=ctrl_frame, anchor="nw")
+        ctrl_frame.bind("<Configure>", lambda _e: ctrl_canvas.configure(scrollregion=ctrl_canvas.bbox("all")))
+        ctrl_canvas.bind("<Configure>", lambda e: ctrl_canvas.itemconfig(ctrl_win, width=e.width))
+
+        # Сцена экранов (углублённый медиа-контейнер #141414)
+        stage_panel = ttk.Frame(workspace, style="BgRecess.Panel.TFrame", padding=10)
+        stage_panel.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        self.screens_container = tk.Frame(stage_panel, bg=theme.RECESS)
+        self.screens_container.pack(fill=tk.BOTH, expand=True)
+
+        self._empty_screen_placeholder = tk.Frame(self.screens_container, bg=theme.RECESS)
+        glyph = tk.Canvas(self._empty_screen_placeholder, width=48, height=48, bg=theme.RECESS, highlightthickness=0)
         theme.draw_phone(glyph)
         glyph.pack(pady=(0, 12))
-        ttk.Label(self._empty_screen_placeholder, text="Нет активного экрана", style="Brand.TLabel").pack()
-        ttk.Label(
+        tk.Label(
+            self._empty_screen_placeholder, text="Нет активного экрана",
+            font=theme.BRAND_FONT, fg=theme.TEXT, bg=theme.RECESS,
+        ).pack()
+        tk.Label(
             self._empty_screen_placeholder,
             text="Дважды нажмите на карточку телефона в Парке.",
-            style="Status.TLabel", justify=tk.CENTER,
+            font=theme.SMALL_FONT, fg=theme.MUTED, bg=theme.RECESS, justify=tk.CENTER,
         ).pack(pady=(6, 0))
         self._empty_screen_placeholder.place(relx=0.5, rely=0.5, anchor="center")
 
         # Для обратной совместимости с тестами
         self.screen_container = self.screens_container
 
-        # Правая панель инструментов
-        ctrl_frame = ttk.Frame(workspace)
-        ctrl_frame.pack(side=tk.RIGHT, fill=tk.Y, padx=(5, 0), before=self.screens_container)
-
         # Индикатор активного устройства
         self.lbl_active_device = ttk.Label(
             ctrl_frame,
             text="Активное: не выбрано",
-            style="Status.TLabel",
-            foreground=ACCENT,
+            style="Badge.TLabel",
         )
-        self.lbl_active_device.pack(anchor=tk.W, pady=(0, 4))
+        self.lbl_active_device.pack(anchor=tk.W, pady=(0, 8))
 
         chk_broadcast = ttk.Checkbutton(
             ctrl_frame,
-            text="Отправлять ввод на все экраны",
+            text="На все экраны",
+            style="Surface.TCheckbutton",
             variable=self.var_broadcast_all,
         )
-        chk_broadcast.pack(anchor=tk.W, pady=(0, 4))
+        chk_broadcast.pack(anchor=tk.W, pady=(0, 10))
 
         # Секция системных клавиш
-        lbl_nav = ttk.Label(ctrl_frame, text="Аппаратные клавиши", style="Header.TLabel")
-        lbl_nav.pack(anchor=tk.W, pady=(0, 4))
+        ttk.Label(ctrl_frame, text="Аппаратные клавиши", style="Header.Surface.TLabel").pack(anchor=tk.W, pady=(0, 6))
 
-        key_grid = ttk.Frame(ctrl_frame)
-        key_grid.pack(fill=tk.X, pady=2)
+        key_grid = ttk.Frame(ctrl_frame, style="Surface.TFrame")
+        key_grid.pack(fill=tk.X, pady=(0, 8))
         key_grid.columnconfigure((0, 1, 2), weight=1, uniform="hardware_keys")
         keys = (("Назад", 4), ("Домой", 3), ("Недавние", 187),
                 ("Питание", 26), ("Громк. +", 24), ("Громк. −", 25))
         for index, (label, keycode) in enumerate(keys):
             row, column = divmod(index, 3)
             ttk.Button(
-                key_grid, text=label, style="Compact.TButton",
+                key_grid, text=label, style="Surface.Compact.TButton",
                 command=lambda code=keycode: self._send_key(code),
             ).grid(row=row, column=column, sticky="ew", padx=2, pady=2)
 
-        tk.Frame(ctrl_frame, height=1, bg=theme.BORDER_SUBTLE).pack(fill=tk.X, pady=6)
+        tk.Frame(ctrl_frame, height=1, bg=theme.BORDER_SUBTLE).pack(fill=tk.X, pady=8)
 
         # Секция ввода текста
-        lbl_text = ttk.Label(ctrl_frame, text="Ввод текста", style="Header.TLabel")
-        lbl_text.pack(anchor=tk.W, pady=(0, 4))
+        ttk.Label(ctrl_frame, text="Текст", style="Header.Surface.TLabel").pack(anchor=tk.W, pady=(0, 6))
 
-        self.entry_text = ttk.Entry(ctrl_frame)
-        self.entry_text.pack(fill=tk.X, pady=2)
+        self.entry_text = ttk.Entry(ctrl_frame, style="Surface.Search.TEntry")
+        self.entry_text.pack(fill=tk.X, pady=(0, 6))
         bind_edit_shortcuts(self.entry_text)
         self.entry_text.bind("<Return>", lambda e: self._on_send_text())
 
-        ttk.Button(ctrl_frame, text="Отправить текст", style="Compact.TButton", command=self._on_send_text).pack(fill=tk.X, pady=(2, 3))
+        ttk.Button(ctrl_frame, text="Отправить", style="Surface.TButton", command=self._on_send_text).pack(fill=tk.X)
 
-        tk.Frame(ctrl_frame, height=1, bg=theme.BORDER_SUBTLE).pack(fill=tk.X, pady=6)
+        tk.Frame(ctrl_frame, height=1, bg=theme.BORDER_SUBTLE).pack(fill=tk.X, pady=8)
 
         # Секция перехода по ссылке
-        lbl_url = ttk.Label(ctrl_frame, text="Открыть URL", style="Header.TLabel")
-        lbl_url.pack(anchor=tk.W, pady=(0, 4))
+        ttk.Label(ctrl_frame, text="URL", style="Header.Surface.TLabel").pack(anchor=tk.W, pady=(0, 6))
 
-        self.entry_url = ttk.Entry(ctrl_frame)
-        self.entry_url.pack(fill=tk.X, pady=2)
+        self.entry_url = ttk.Entry(ctrl_frame, style="Surface.Search.TEntry")
+        self.entry_url.pack(fill=tk.X, pady=(0, 6))
         bind_edit_shortcuts(self.entry_url)
         self.entry_url.insert(0, "https://")
         self.entry_url.bind("<Return>", lambda e: self._on_open_url())
 
-        ttk.Button(ctrl_frame, text="Открыть в браузере", style="Compact.TButton", command=self._on_open_url).pack(fill=tk.X, pady=(2, 3))
+        ttk.Button(ctrl_frame, text="Открыть", style="Surface.TButton", command=self._on_open_url).pack(fill=tk.X)
 
-        tk.Frame(ctrl_frame, height=1, bg=theme.BORDER_SUBTLE).pack(fill=tk.X, pady=6)
+        tk.Frame(ctrl_frame, height=1, bg=theme.BORDER_SUBTLE).pack(fill=tk.X, pady=8)
 
-        # Быстрые действия
-        lbl_actions = ttk.Label(ctrl_frame, text="Управление экранами", style="Header.TLabel")
-        lbl_actions.pack(anchor=tk.W, pady=(0, 4))
+        # Поток
+        ttk.Label(ctrl_frame, text="Поток", style="Header.Surface.TLabel").pack(anchor=tk.W, pady=(0, 6))
 
-        ttk.Button(ctrl_frame, text="Перезапустить потоки", style="Compact.TButton", command=self._restart_stream).pack(fill=tk.X, pady=2)
         self.btn_save_frame = ttk.Button(
-            ctrl_frame, text="Сохранить кадр…", style="Compact.TButton", command=self._save_frame, state=tk.DISABLED,
+            ctrl_frame, text="Сохранить кадр…", style="Surface.TButton", command=self._save_frame, state=tk.DISABLED,
         )
-        self.btn_save_frame.pack(fill=tk.X, pady=2)
+        self.btn_save_frame.pack(fill=tk.X, pady=(0, 6))
+        ttk.Button(ctrl_frame, text="Перезапустить", style="Surface.Quiet.TButton", command=self._restart_stream).pack(fill=tk.X)
 
     def _active_frame(self) -> Image.Image | None:
         slot = self.slots.get(self.active_serial) if self.active_serial is not None else None
@@ -270,6 +284,10 @@ class DeviceInspectorPanel(ttk.Frame):
 
         self.lbl_title.config(text=title_text)
         self.lbl_status.config(text="Запуск прямого подключения...")
+        if hasattr(self, "btn_mode"):
+            self.btn_mode.configure(state="normal")
+        if hasattr(self, "_btn_close_screens"):
+            self._btn_close_screens.configure(state="normal")
 
         if not self.embedded_mode:
             # Запуск в отдельных окнах
@@ -429,7 +447,12 @@ class DeviceInspectorPanel(ttk.Frame):
         self.current_serial = None
         self.current_name = None
         self._update_save_frame_button()
-        self.lbl_status.config(text="Отключено")
+        self.lbl_title.config(text="Экран телефона")
+        self.lbl_status.config(text="")
+        if hasattr(self, "btn_mode"):
+            self.btn_mode.configure(state=tk.DISABLED)
+        if hasattr(self, "_btn_close_screens"):
+            self._btn_close_screens.configure(state=tk.DISABLED)
         if hasattr(self, "_empty_screen_placeholder"):
             try:
                 self._empty_screen_placeholder.place(relx=0.5, rely=0.5, anchor="center")
@@ -443,9 +466,9 @@ class DeviceInspectorPanel(ttk.Frame):
     def _toggle_mode(self) -> None:
         self.embedded_mode = not self.embedded_mode
         if self.embedded_mode:
-            self.btn_mode.config(text="⧉ Открыть в отдельных окнах")
+            self.btn_mode.config(text="Отдельные окна")
         else:
-            self.btn_mode.config(text="⧈ Встроить в панель")
+            self.btn_mode.config(text="Встроить")
         self._restart_stream()
 
     def _on_back_clicked(self) -> None:

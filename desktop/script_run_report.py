@@ -85,7 +85,7 @@ ERROR_DESCRIPTIONS: dict[str, str] = {
 TERMINAL_TARGET_STATUSES = frozenset({"succeeded", "failed", "cancelled"})
 
 
-class ScriptRunReport(ttk.LabelFrame):
+class ScriptRunReport(ttk.Frame):
     """Ход выполнения и итог сценария по каждой цели."""
 
     def __init__(
@@ -96,20 +96,21 @@ class ScriptRunReport(ttk.LabelFrame):
         on_new_run: Callable[[], None] | None,
         on_resume_checkpoint: Callable[[str], None] | None = None,
     ) -> None:
-        super().__init__(parent, text=" Выполнение и отчёт ", padding="14 12 14 14")
+        super().__init__(parent, style="Panel.TFrame", padding=(16, 14))
         self.on_retry = on_retry
         self.on_resume_checkpoint = on_resume_checkpoint
         self._retry_buttons: dict[str, ttk.Button] = {}
 
+        ttk.Label(self, text="Выполнение и отчёт", style="Title.Surface.TLabel").pack(anchor=tk.W, pady=(0, 8))
+
         # Верхняя статусная панель выполнения
-        self._run_header_bar = ttk.Frame(self)
+        self._run_header_bar = ttk.Frame(self, style="Surface.TFrame")
         self._run_header_bar.pack(fill=tk.X, pady=(0, 8))
 
         self._lbl_run_status = ttk.Label(
             self._run_header_bar,
             text="Запуск не активен. Ожидание старта.",
-            font=theme.BOLD_FONT,
-            style="Status.TLabel",
+            style="Status.Surface.TLabel",
         )
         self._lbl_run_status.pack(side=tk.LEFT)
 
@@ -117,35 +118,37 @@ class ScriptRunReport(ttk.LabelFrame):
             self._run_header_bar,
             text="",
             font=theme.MONO_FONT,
-            style="Status.TLabel",
+            style="Status.Surface.TLabel",
         )
         self._lbl_run_id.pack(side=tk.RIGHT)
 
         self._btn_new_run = (
-            ttk.Button(self, text="Новый запуск", command=on_new_run)
+            ttk.Button(self, text="Новый запуск", style="Surface.TButton", command=on_new_run)
             if on_new_run is not None else None
         )
 
         self._lbl_run_exclusions = ttk.Label(
-            self, style="Warning.TLabel", justify=tk.LEFT, wraplength=760,
+            self, style="Warning.Surface.TLabel", justify=tk.LEFT, wraplength=760,
         )
 
         # Рамка частичного итога (выводится ТОЛЬКО после завершения всех целей)
         self._partial_summary_frame = ttk.Frame(
             self,
-            padding="10 8 10 8",
+            style="Alert.Warning.TFrame",
+            padding=(10, 8),
         )
         self._lbl_partial_summary = ttk.Label(
             self._partial_summary_frame,
             text="",
             font=theme.BOLD_FONT,
-            style="Warning.TLabel",
+            foreground=theme.WARNING,
+            background=theme.WARNING_BG,
             wraplength=760,
         )
         self._lbl_partial_summary.pack(fill=tk.X)
 
         # Контейнер для строк отчёта по устройствам
-        self._targets_report_container = ttk.Frame(self)
+        self._targets_report_container = ttk.Frame(self, style="Surface.TFrame")
         self._targets_report_container.pack(fill=tk.BOTH, expand=True, pady=(4, 0))
 
     def render(

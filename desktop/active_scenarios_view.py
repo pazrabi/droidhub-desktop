@@ -4,7 +4,7 @@ from datetime import datetime
 import tkinter as tk
 from tkinter import ttk
 
-from desktop import theme
+from desktop import scrolling, theme
 from desktop.active_scenarios import ActiveScenario, ScenarioActivity
 from desktop.run_history_view import SCENARIO_NAMES
 
@@ -51,12 +51,12 @@ class ActiveScenariosView(ttk.Frame):
         self._activity = None
 
         toolbar = ttk.Frame(self)
-        toolbar.pack(fill=tk.X, pady=(0, 10))
-        ttk.Label(toolbar, text='Активные сценарии', style='Header.TLabel', font=theme.BOLD_FONT).pack(side=tk.LEFT)
+        toolbar.pack(fill=tk.X, pady=(0, 12))
+        ttk.Label(toolbar, text='Активные сценарии', style='Title.TLabel').pack(side=tk.LEFT)
         ttk.Button(toolbar, text='Каталог сценариев', command=on_catalog, style='Primary.TButton').pack(side=tk.RIGHT)
-        ttk.Button(toolbar, text='Обновить', command=on_refresh, style='Quiet.TButton').pack(side=tk.RIGHT, padx=8)
+        ttk.Button(toolbar, text='Обновить', command=on_refresh, style='Quiet.TButton').pack(side=tk.RIGHT, padx=(0, 8))
 
-        table = ttk.Frame(self)
+        table = ttk.Frame(self, style='Panel.TFrame', padding=10)
         table.pack(fill=tk.BOTH, expand=True)
         columns = ('scenario', 'devices', 'status', 'progress')
         self.tree = ttk.Treeview(table, columns=columns, show='headings', selectmode='browse')
@@ -67,24 +67,22 @@ class ActiveScenariosView(ttk.Frame):
             self.tree.column(column, width=width, minwidth=minimum, anchor=tk.W)
         for status, (_, color) in _STATUS.items():
             self.tree.tag_configure(status, foreground=color)
-        scroll = ttk.Scrollbar(table, orient=tk.VERTICAL, command=self.tree.yview)
-        self.tree.configure(yscrollcommand=scroll.set)
-        scroll.pack(side=tk.RIGHT, fill=tk.Y)
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        self._empty = ttk.Label(table, text='Загрузка сценариев…', style='Status.TLabel')
+        scrolling.attach_scrollbar(self.tree)
+        self._empty = ttk.Label(table, text='Загрузка сценариев…', style='Status.Surface.TLabel')
         self._empty.place(relx=.5, rely=.46, anchor=tk.CENTER)
 
         footer = ttk.Frame(self)
-        footer.pack(fill=tk.X, pady=(8, 0))
-        self._open = ttk.Button(footer, text='Открыть отчёт', command=self.open_selected)
+        footer.pack(fill=tk.X, pady=(10, 0))
+        self._open = ttk.Button(footer, text='Открыть отчёт', style='Primary.TButton', command=self.open_selected)
         self._open.pack(side=tk.RIGHT)
-        self._cancel_plan_btn = ttk.Button(footer, text='Завершить план', command=self._cancel_plan_clicked)
+        self._cancel_plan_btn = ttk.Button(footer, text='Завершить план', style='Danger.TButton', command=self._cancel_plan_clicked)
         if self._on_cancel_plan is not None:
             self._cancel_plan_btn.pack(side=tk.RIGHT, padx=(0, 6))
-        self._pause_btn = ttk.Button(footer, text='Пауза', command=self._toggle_pause_clicked)
+        self._pause_btn = ttk.Button(footer, text='Пауза', style='TButton', command=self._toggle_pause_clicked)
         if self._on_toggle_plan_pause is not None:
             self._pause_btn.pack(side=tk.RIGHT, padx=(0, 6))
-        self._run_now_btn = ttk.Button(footer, text='Запустить день', command=self._run_plan_now_clicked)
+        self._run_now_btn = ttk.Button(footer, text='Запустить день', style='TButton', command=self._run_plan_now_clicked)
         if self._on_run_plan_now is not None:
             self._run_now_btn.pack(side=tk.RIGHT, padx=(0, 6))
         self._details = ttk.Label(footer, style='Status.TLabel', wraplength=540)

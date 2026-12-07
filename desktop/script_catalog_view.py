@@ -12,6 +12,7 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Any, Callable, Iterator, Sequence
 
+from desktop import scrolling
 from desktop.readiness_scenario import FULL_DIAGNOSTICS
 from desktop.scenario_registry import SCENARIOS
 
@@ -167,6 +168,7 @@ class ScriptCatalogView(ttk.Frame):
         self._focused_card_id: str | None = None
         self._card_buttons: dict[str, ttk.Button] = {}
         self._card_frames: dict[str, ttk.Widget] = {}
+        self._card_descs: list[ttk.Label] = []
         self._card_order: list[str] = []
 
         self._setup_ui()
@@ -230,16 +232,16 @@ class ScriptCatalogView(ttk.Frame):
     def _setup_ui(self) -> None:
         """Формирует раскладку и виджеты каталога."""
         # Верхний заголовок блока каталога
-        header_frame = ttk.Frame(self, padding=(8, 12, 8, 6))
+        header_frame = ttk.Frame(self, padding=(12, 12, 12, 6))
         header_frame.pack(fill=tk.X, side=tk.TOP)
         ttk.Label(header_frame, text="Каталог сценариев", style="Title.TLabel").pack(anchor=tk.W)
 
-        # Холст с вертикальной прокруткой для гарантированной адаптации на 940x540
+        # Холст с вертикальной overlay-прокруткой
         self._canvas = tk.Canvas(self, borderwidth=0, highlightthickness=0)
-        self._scrollbar = ttk.Scrollbar(self, orient=tk.VERTICAL, command=self._canvas.yview)
-        self._canvas.configure(yscrollcommand=self._scrollbar.set)
+        self._scrollbar = scrolling.attach_scrollbar(self._canvas)
+        scrolling.enable_canvas_scroll(self._canvas)
 
-        self._cards_container = ttk.Frame(self._canvas, padding=(0, 6, 0, 12))
+        self._cards_container = ttk.Frame(self._canvas, padding=(4, 6, 4, 12))
         self._canvas_window = self._canvas.create_window(
             (0, 0), window=self._cards_container, anchor="nw"
         )
@@ -253,11 +255,6 @@ class ScriptCatalogView(ttk.Frame):
         self._cards_container.columnconfigure(0, weight=1, uniform="catalog_col")
         self._cards_container.columnconfigure(1, weight=1, uniform="catalog_col")
 
-        # Привязка колеса мыши
-        self.bind("<MouseWheel>", self._on_mousewheel, add="+")
-        self.bind("<Button-4>", self._on_mousewheel, add="+")
-        self.bind("<Button-5>", self._on_mousewheel, add="+")
-
         self._render_cards()
 
     def _render_cards(self) -> None:
@@ -268,7 +265,7 @@ class ScriptCatalogView(ttk.Frame):
         for idx, card in enumerate(cards):
             row, col = divmod(idx, 2)
 
-            card_frame = ttk.Frame(self._cards_container, padding=(18, 16), style="Surface.TFrame")
+            card_frame = ttk.Frame(self._cards_container, padding=(18, 16), style="Panel.TFrame")
             card_frame.grid(row=row, column=col, padx=8, pady=8, sticky="nsew")
             self._card_frames[card.id] = card_frame
 
@@ -276,9 +273,10 @@ class ScriptCatalogView(ttk.Frame):
             title.pack(anchor=tk.W, pady=(0, 6))
             desc_lbl = ttk.Label(
                 card_frame, text=card.description, style="Status.Surface.TLabel",
-                wraplength=320, justify=tk.LEFT,
+                wraplength=300, justify=tk.LEFT,
             )
             desc_lbl.pack(anchor=tk.W, fill=tk.BOTH, expand=True, pady=(0, 15))
+            self._card_descs.append(desc_lbl)
 
             btn = ttk.Button(
                 card_frame,
@@ -348,44 +346,12 @@ class ScriptCatalogView(ttk.Frame):
         self._on_open(card_id)
 
     def _on_canvas_configure(self, event: tk.Event) -> None:
-        """Синхронизирует ширину внутреннего контейнера с холстом."""
+        """Синхронизирует ширину внутреннего контейнера и wraplength карточек с холстом."""
         self._canvas.itemconfig(self._canvas_window, width=event.width)
-        self._update_scrollbar()
+        col_wrap = max(180, (event.width - 48) // 2 - 44)
+        for lbl in self._card_descs:
+            lbl.configure(wraplength=col_wrap)
 
     def _on_container_configure(self, event: tk.Event) -> None:
         """Обновляет область прокрутки при изменении размеров карточек."""
         self._canvas.configure(scrollregion=self._canvas.bbox("all"))
-        self._update_scrollbar()
-
-    def _update_scrollbar(self) -> None:
-        """Показывает полосу прокрутки только при необходимости."""
-        try:
-            if not self.winfo_exists() or not self._canvas.winfo_exists():
-                return
-            bbox = self._canvas.bbox("all")
-            if not bbox:
-                return
-            content_height = bbox[3] - bbox[1]
-            canvas_height = self._canvas.winfo_height()
-            if content_height > canvas_height > 1:
-                if not self._scrollbar.winfo_ismapped():
-                    self._scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-            else:
-                if self._scrollbar.winfo_ismapped():
-                    self._scrollbar.pack_forget()
-        except Exception:
-            pass
-
-    def _on_mousewheel(self, event: tk.Event) -> None:
-        """Обрабатывает прокрутку колесом мыши."""
-        try:
-            if not self.winfo_exists() or not self._canvas.winfo_exists():
-                return
-            if event.num == 4:
-                self._canvas.yview_scroll(-1, "units")
-            elif event.num == 5:
-                self._canvas.yview_scroll(1, "units")
-            elif getattr(event, "delta", 0):
-                self._canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
-        except Exception:
-            pass

@@ -11,6 +11,7 @@ from typing import Any, Callable
 
 from PIL import Image, ImageTk
 
+from desktop import theme
 from desktop.edit_shortcuts import bind_edit_shortcuts
 from desktop.inspector_stream import InteractiveStreamWorker
 from desktop.scrcpy_video import find_preview_server
@@ -18,8 +19,11 @@ from desktop.theme import (
     ACCENT,
     BACKGROUND,
     BORDER,
+    BORDER_SUBTLE,
     MUTED,
+    RECESS,
     SURFACE,
+    SURFACE_HOVER,
     TEXT,
 )
 
@@ -68,9 +72,9 @@ class DeviceScreenSlot(tk.Frame):
     ) -> None:
         super().__init__(
             parent,
-            bg=BACKGROUND,
-            highlightbackground=BORDER,
-            highlightthickness=1,
+            bg=RECESS,
+            highlightbackground=BORDER_SUBTLE,
+            highlightthickness=2,
             **kwargs,
         )
         self.serial = serial
@@ -98,15 +102,16 @@ class DeviceScreenSlot(tk.Frame):
 
     def _create_widgets(self) -> None:
         # Верхняя панель слота с именем, статусом и кнопкой закрытия
-        top_bar = tk.Frame(self, bg=SURFACE, height=30)
+        top_bar = tk.Frame(self, bg=SURFACE, height=32)
         top_bar.pack(fill=tk.X, side=tk.TOP)
         top_bar.pack_propagate(False)
+        tk.Frame(self, height=1, bg=BORDER_SUBTLE).pack(fill=tk.X, side=tk.TOP)
 
         display_title = self.name if self.name == self.serial else f"{self.name} ({self.serial[-4:]})"
         self.lbl_title = tk.Label(
             top_bar,
             text=display_title,
-            font=("Helvetica", 10, "bold"),
+            font=theme.BOLD_FONT,
             bg=SURFACE,
             fg=TEXT,
             anchor=tk.W,
@@ -114,24 +119,25 @@ class DeviceScreenSlot(tk.Frame):
         self.lbl_title.pack(side=tk.LEFT, padx=8)
 
         if self.on_close_slot:
-            btn_close = tk.Button(
+            btn_close = tk.Label(
                 top_bar,
                 text="✕",
-                font=("Helvetica", 10),
+                font=theme.SMALL_FONT,
                 bg=SURFACE,
                 fg=MUTED,
-                activeforeground=TEXT,
-                bd=0,
-                padx=4,
+                padx=7,
+                pady=2,
                 cursor="hand2",
-                command=lambda: self.on_close_slot(self.serial) if self.on_close_slot else None,
             )
-            btn_close.pack(side=tk.RIGHT, padx=4)
+            btn_close.pack(side=tk.RIGHT, padx=(2, 4))
+            btn_close.bind("<Button-1>", lambda _e: self.on_close_slot(self.serial) if self.on_close_slot else None)
+            btn_close.bind("<Enter>", lambda _e: btn_close.config(bg=SURFACE_HOVER, fg=TEXT))
+            btn_close.bind("<Leave>", lambda _e: btn_close.config(bg=SURFACE, fg=MUTED))
 
         self.lbl_status = tk.Label(
             top_bar,
             text="Запуск...",
-            font=("Helvetica", 9),
+            font=theme.SMALL_FONT,
             bg=SURFACE,
             fg=MUTED,
         )
@@ -140,7 +146,7 @@ class DeviceScreenSlot(tk.Frame):
         # Холст для видеопотока
         self.canvas = tk.Canvas(
             self,
-            bg=BACKGROUND,
+            bg=RECESS,
             highlightthickness=0,
             cursor="hand2",
             takefocus=True,
@@ -193,7 +199,7 @@ class DeviceScreenSlot(tk.Frame):
                 if hasattr(self, "lbl_title"):
                     self.lbl_title.config(fg=ACCENT)
             else:
-                self.config(highlightbackground=BORDER, highlightthickness=1)
+                self.config(highlightbackground=BORDER_SUBTLE, highlightthickness=2)
                 if hasattr(self, "lbl_title"):
                     self.lbl_title.config(fg=TEXT)
         except Exception:

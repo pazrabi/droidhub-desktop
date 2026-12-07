@@ -1,4 +1,4 @@
-"""Shared dark palette and widget styles for DroidHub Desktop."""
+"""Shared dark palette and widget styles for DroidHub Desktop (Codex Dark aesthetic)."""
 
 from contextlib import suppress
 from pathlib import Path
@@ -8,31 +8,51 @@ from tkinter import font, ttk
 
 from PIL import Image, ImageDraw, ImageTk
 
-BACKGROUND = "#18191C"
-SURFACE = "#222327"
-SURFACE_HOVER = "#34363C"
-RAISED = "#2B2D32"
-RECESS = "#141518"
-BORDER = "#41434B"
-BORDER_SUBTLE = "#303238"
-TEXT = "#F3F4F6"
-MUTED = "#ACAFB8"
-DIM = "#858891"
-ACCENT = "#A3C5F7"
-BORDER_FOCUS = ACCENT
-ACCENT_HOVER = "#BBD5FA"
-ACCENT_INK = "#17263D"
-SELECTED = "#303F57"
-SUCCESS = "#9BC9A9"
-WARNING = "#E5BE89"
-DANGER = "#EDA4A8"
-INFO = ACCENT
+# Strictly achromatic neutral graphite elevation ladder (R = G = B)
+RECESS = "#141414"
+BACKGROUND = "#181818"
+SIDEBAR = "#1F1F1F"
+NAVIGATION = SIDEBAR
+SURFACE = "#242424"
 CARD_BG = SURFACE
-PHONE_BEZEL = "#3B3D44"
+RAISED = "#2C2C2C"
+SURFACE_HOVER = "#313131"
+PILL_ACTIVE = SURFACE_HOVER
+COMPOSER = "#343434"
+PILL_RAISED = COMPOSER
+PHONE_BEZEL = "#333333"
+
+# Ultra-thin neutral borders
+BORDER_SUBTLE = "#2B2B2B"
+BORDER = "#3A3A3A"
+BORDER_FOCUS = "#4B8BF4"
+
+# Typography colors
+TEXT = "#ECECEC"
+MUTED = "#9A9A9A"
+DIM = "#6E6E6E"
+
+# Cobalt blue accent (strictly dosed)
+ACCENT_FILL = "#1D5CC2"
+ACCENT_HOVER = "#266AD6"
+ACCENT_PRESSED = "#16499C"
+ACCENT_INK = "#FFFFFF"
+ACCENT = "#4B8BF4"
+INFO = ACCENT
+SELECTED = "#1D2C44"
+
+# Soft semantic statuses
+SUCCESS = "#5EC28A"
+SUCCESS_BG = "#1B2D23"
+WARNING = "#E29E5B"
+WARNING_BG = "#31261B"
+DANGER = "#E5737B"
+DANGER_BG = "#331E20"
 
 BODY_FONT = "TkDefaultFont"
 SMALL_FONT = "DroidSmallFont"
 BOLD_FONT = "DroidBoldFont"
+HEADER_FONT = "DroidHeaderFont"
 TITLE_FONT = "DroidTitleFont"
 BRAND_FONT = "DroidBrandFont"
 MONO_FONT = "TkFixedFont"
@@ -43,65 +63,183 @@ def _rounded_image(
     master: tk.Misc, fill: str, outline: str, radius: int, *,
     size: int | None = None, backdrop: str | None = None,
 ) -> ImageTk.PhotoImage:
-    """Build the corners and edge pixels for a stretchable ttk element."""
+    """Build the corners and edge pixels for a stretchable 9-slice ttk element."""
     scale = 3
-    size = (size or (radius * 2 + 3)) * scale
-    image = Image.new("RGBA", (size, size))
+    px_size = (size or (radius * 2 + 4)) * scale
+    image = Image.new("RGBA", (px_size, px_size))
     ImageDraw.Draw(image).rounded_rectangle(
-        (0, 0, size - 1, size - 1), radius * scale, fill=fill, outline=outline, width=scale,
+        (0, 0, px_size - 1, px_size - 1), radius * scale, fill=fill, outline=outline, width=scale,
     )
-    image = image.resize((size // scale, size // scale), Image.Resampling.LANCZOS)
+    image = image.resize((px_size // scale, px_size // scale), Image.Resampling.LANCZOS)
     if backdrop is not None:
         background = Image.new("RGBA", image.size, backdrop)
         image = Image.alpha_composite(background, image).convert("RGB")
     return ImageTk.PhotoImage(image, master=master)
 
 
-def _install_rounded_controls(root: tk.Tk, style: ttk.Style) -> None:
-    standard = (RAISED, BORDER_SUBTLE)
-    hover = (SURFACE_HOVER, BORDER)
-    pressed = (SELECTED, BORDER)
-    quiet = (BACKGROUND, BACKGROUND)
-    disabled = (SURFACE, BORDER_SUBTLE)
-    primary = (ACCENT, ACCENT)
-    destructive = ("#38292E", "#594046")
-    specs = {
-        "TButton": (standard, hover, pressed, disabled),
-        "Primary.TButton": (primary, (ACCENT_HOVER, ACCENT_HOVER), ("#8DAFE4", ACCENT), disabled),
-        "Quiet.TButton": (quiet, standard, pressed, quiet),
-        "Danger.TButton": (destructive, ("#493239", "#6B4851"), destructive, disabled),
-        "Nav.TButton": (quiet, standard, pressed, quiet),
-        "Current.Nav.TButton": (standard, hover, pressed, disabled),
-        "TNotebook.Tab": (quiet, standard, standard, quiet),
-    }
-    surface_styles = ("TButton", "Compact.TButton", "Primary.TButton", "Quiet.TButton")
-    for name in surface_styles:
-        base = "TButton" if name == "Compact.TButton" else name
-        specs[f"Surface.{name}"] = specs[base]
-    images = {}
-    radius = 9
+def make_checkbox_images(master: tk.Misc, backdrop: str = SURFACE) -> tuple[ImageTk.PhotoImage, ImageTk.PhotoImage, ImageTk.PhotoImage]:
+    """Return (unchecked, checked, disabled) 16x16 rounded 4px Pillow checkbox images."""
+    scale = 3
+    dim = 16
+    px = dim * scale
+    radius = 4 * scale
 
-    def skin(colors: tuple[str, str], backdrop: str = BACKGROUND) -> ImageTk.PhotoImage:
-        key = (*colors, backdrop)
+    def render(fill: str, outline: str, check_color: str | None = None) -> ImageTk.PhotoImage:
+        img = Image.new("RGBA", (px, px))
+        draw = ImageDraw.Draw(img)
+        draw.rounded_rectangle((0, 0, px - 1, px - 1), radius, fill=fill, outline=outline, width=scale)
+        if check_color:
+            draw.line(
+                [(4 * scale, 8.2 * scale), (6.8 * scale, 11 * scale), (12 * scale, 5 * scale)],
+                fill=check_color, width=int(1.8 * scale), joint="curve",
+            )
+        img = img.resize((dim, dim), Image.Resampling.LANCZOS)
+        bg = Image.new("RGBA", img.size, backdrop)
+        return ImageTk.PhotoImage(Image.alpha_composite(bg, img).convert("RGB"), master=master)
+
+    return (
+        render(BACKGROUND, "#4A4A4A"),
+        render(ACCENT_FILL, ACCENT_FILL, "#FFFFFF"),
+        render(SURFACE, BORDER, None),
+    )
+
+
+def draw_nav_icon(master: tk.Misc, name: str, color: str = MUTED, size: int = 16) -> ImageTk.PhotoImage:
+    """Render a crisp 16x16 monochrome navigation icon using 3x supersampling."""
+    scale = 3
+    px = size * scale
+    img = Image.new("RGBA", (px, px), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    w = max(2, int(1.4 * scale))
+
+    if name == "park":
+        for x0, y0 in ((2, 2), (9, 2), (2, 9), (9, 9)):
+            d.rounded_rectangle(
+                (x0 * scale, y0 * scale, (x0 + 5) * scale, (y0 + 5) * scale),
+                1.2 * scale, outline=color, width=w,
+            )
+    elif name == "scripts":
+        d.polygon(
+            [(4.5 * scale, 2.5 * scale), (13 * scale, 8 * scale), (4.5 * scale, 13.5 * scale)],
+            outline=color, width=w,
+        )
+    elif name == "network":
+        d.ellipse((2 * scale, 2 * scale, 14 * scale, 14 * scale), outline=color, width=w)
+        d.ellipse((5.5 * scale, 2 * scale, 10.5 * scale, 14 * scale), outline=color, width=max(2, int(1.1 * scale)))
+        d.line([(2.5 * scale, 8 * scale), (13.5 * scale, 8 * scale)], fill=color, width=max(2, int(1.1 * scale)))
+    elif name == "vault":
+        d.rounded_rectangle((3 * scale, 7 * scale, 13 * scale, 14 * scale), 1.5 * scale, outline=color, width=w)
+        d.arc((5 * scale, 2.5 * scale, 11 * scale, 9 * scale), start=180, end=360, fill=color, width=w)
+        d.line([(5 * scale, 5.5 * scale), (5 * scale, 7 * scale)], fill=color, width=w)
+        d.line([(11 * scale, 5.5 * scale), (11 * scale, 7 * scale)], fill=color, width=w)
+    elif name == "phone":
+        d.rounded_rectangle((4 * scale, 1.5 * scale, 12 * scale, 14.5 * scale), 2 * scale, outline=color, width=w)
+        d.line([(6.8 * scale, 12.5 * scale), (9.2 * scale, 12.5 * scale)], fill=color, width=w)
+    elif name == "usb":
+        d.line([(8 * scale, 2 * scale), (8 * scale, 13 * scale)], fill=color, width=w)
+        d.line([(8 * scale, 10 * scale), (4 * scale, 7 * scale), (4 * scale, 5 * scale)], fill=color, width=w)
+        d.line([(8 * scale, 9 * scale), (12 * scale, 6 * scale), (12 * scale, 4.5 * scale)], fill=color, width=w)
+        d.ellipse((6.5 * scale, 12 * scale, 9.5 * scale, 15 * scale), fill=color)
+    elif name == "paths":
+        d.rounded_rectangle((2 * scale, 3 * scale, 14 * scale, 13 * scale), 1.5 * scale, outline=color, width=w)
+        d.line([(2 * scale, 6 * scale), (14 * scale, 6 * scale)], fill=color, width=w)
+    elif name == "gateway":
+        d.rounded_rectangle((2 * scale, 4 * scale, 14 * scale, 12 * scale), 2 * scale, outline=color, width=w)
+        d.line([(5 * scale, 8 * scale), (11 * scale, 8 * scale)], fill=color, width=w)
+        d.ellipse((4.5 * scale, 7 * scale, 6.5 * scale, 9 * scale), fill=color)
+        d.ellipse((9.5 * scale, 7 * scale, 11.5 * scale, 9 * scale), fill=color)
+    elif name == "help":
+        d.ellipse((2 * scale, 2 * scale, 14 * scale, 14 * scale), outline=color, width=w)
+        d.line([(8 * scale, 7.2 * scale), (8 * scale, 11.2 * scale)], fill=color, width=w)
+        d.ellipse((7.2 * scale, 4.5 * scale, 8.8 * scale, 6.1 * scale), fill=color)
+    else:
+        for cx in (4, 8, 12):
+            d.ellipse((cx * scale - scale, 7 * scale, cx * scale + scale, 9 * scale), fill=color)
+
+    img = img.resize((size, size), Image.Resampling.LANCZOS)
+    return ImageTk.PhotoImage(img, master=master)
+
+
+def _install_rounded_controls(root: tk.Tk, style: ttk.Style) -> None:
+    standard = (RAISED, BORDER)
+    hover = (SURFACE_HOVER, "#484848")
+    pressed = (COMPOSER, BORDER)
+    disabled = (SURFACE, BORDER_SUBTLE)
+    primary = (ACCENT_FILL, ACCENT_FILL)
+    primary_hover = (ACCENT_HOVER, ACCENT_HOVER)
+    primary_pressed = (ACCENT_PRESSED, ACCENT_PRESSED)
+    destructive = (DANGER_BG, "#542D31")
+    destructive_hover = ("#412326", "#6B383D")
+    destructive_pressed = ("#2A1719", "#542D31")
+
+    images: dict[tuple[str, str, str, int], ImageTk.PhotoImage] = {}
+
+    def skin(colors: tuple[str, str], backdrop: str = BACKGROUND, radius: int = 8) -> ImageTk.PhotoImage:
+        key = (colors[0], colors[1], backdrop, radius)
         if key not in images:
-            images[key] = _rounded_image(root, *colors, radius, backdrop=backdrop)
+            images[key] = _rounded_image(root, colors[0], colors[1], radius, backdrop=backdrop)
         return images[key]
 
-    for name, (normal, active, down, off) in specs.items():
-        backdrop = SURFACE if name.startswith("Surface.") else BACKGROUND
-        if backdrop == SURFACE:
-            if name == "Surface.Quiet.TButton":
-                normal = off = (SURFACE, SURFACE)
+    # Rounded panels with exact backdrop matching
+    panel_specs = (
+        ("Panel.TFrame", SURFACE, BORDER_SUBTLE, BACKGROUND, 12),
+        ("Sidebar.Panel.TFrame", SURFACE, BORDER_SUBTLE, SIDEBAR, 12),
+        ("Recess.Panel.TFrame", RECESS, BORDER_SUBTLE, SURFACE, 8),
+        ("BgRecess.Panel.TFrame", RECESS, BORDER_SUBTLE, BACKGROUND, 10),
+        ("FloatingBar.TFrame", SIDEBAR, BORDER_SUBTLE, BACKGROUND, 10),
+        ("Alert.Warning.TFrame", WARNING_BG, "#4D3A26", SURFACE, 8),
+        ("Alert.Danger.TFrame", DANGER_BG, "#542D31", SURFACE, 8),
+    )
+    for pname, pfill, pborder, pback, pradius in panel_specs:
+        el = f"DroidHub.{pname}.background"
+        style.element_create(
+            el, "image", skin((pfill, pborder), pback, radius=pradius),
+            border=pradius, padding=0, sticky="nsew",
+        )
+        style.layout(pname, [(el, {"sticky": "nsew"})])
+        style.configure(pname, background=pfill)
+
+    # Button specs mapped by backdrop
+    specs: dict[str, tuple[tuple[str, str], tuple[str, str], tuple[str, str], tuple[str, str], str, int]] = {
+        # Default BACKGROUND (#181818)
+        "TButton": (standard, hover, pressed, disabled, BACKGROUND, 8),
+        "Compact.TButton": (standard, hover, pressed, disabled, BACKGROUND, 7),
+        "Primary.TButton": (primary, primary_hover, primary_pressed, disabled, BACKGROUND, 8),
+        "Quiet.TButton": ((BACKGROUND, BACKGROUND), (RAISED, BORDER_SUBTLE), pressed, (BACKGROUND, BACKGROUND), BACKGROUND, 8),
+        "Danger.TButton": (destructive, destructive_hover, destructive_pressed, disabled, BACKGROUND, 8),
+        "Nav.TButton": ((BACKGROUND, BACKGROUND), (RAISED, BORDER_SUBTLE), pressed, (BACKGROUND, BACKGROUND), BACKGROUND, 8),
+        "Current.Nav.TButton": ((SURFACE_HOVER, SURFACE_HOVER), (COMPOSER, COMPOSER), pressed, disabled, BACKGROUND, 8),
+        "Segmented.TButton": ((SURFACE, SURFACE), (RAISED, RAISED), (SURFACE_HOVER, SURFACE_HOVER), (SURFACE, SURFACE), SURFACE, 7),
+        "Current.Segmented.TButton": ((SURFACE_HOVER, BORDER), (COMPOSER, BORDER), (SURFACE_HOVER, BORDER), (SURFACE, SURFACE), SURFACE, 7),
+        "TNotebook.Tab": ((BACKGROUND, BACKGROUND), (RAISED, BORDER_SUBTLE), (SURFACE_HOVER, BORDER_SUBTLE), (BACKGROUND, BACKGROUND), BACKGROUND, 8),
+        # Sidebar (#1F1F1F)
+        "Sidebar.Nav.TButton": ((SIDEBAR, SIDEBAR), ("#282828", "#282828"), (SURFACE_HOVER, SURFACE_HOVER), (SIDEBAR, SIDEBAR), SIDEBAR, 8),
+        "Sidebar.Current.Nav.TButton": ((SURFACE_HOVER, SURFACE_HOVER), (COMPOSER, COMPOSER), (SURFACE_HOVER, SURFACE_HOVER), (SIDEBAR, SIDEBAR), SIDEBAR, 8),
+        "Sidebar.Quiet.TButton": ((SIDEBAR, SIDEBAR), ("#282828", "#282828"), (SURFACE_HOVER, SURFACE_HOVER), (SIDEBAR, SIDEBAR), SIDEBAR, 8),
+        # Surface (#242424)
+        "Surface.TButton": (standard, hover, pressed, disabled, SURFACE, 8),
+        "Surface.Compact.TButton": (standard, hover, pressed, disabled, SURFACE, 7),
+        "Surface.Primary.TButton": (primary, primary_hover, primary_pressed, disabled, SURFACE, 8),
+        "Surface.Quiet.TButton": ((SURFACE, SURFACE), (RAISED, BORDER_SUBTLE), pressed, (SURFACE, SURFACE), SURFACE, 8),
+        "Surface.Danger.TButton": (destructive, destructive_hover, destructive_pressed, disabled, SURFACE, 8),
+    }
+
+    for name, (normal, active, down, off, backdrop, radius) in specs.items():
+        if backdrop != BACKGROUND:
             style.configure(name, background=backdrop)
             style.map(name, background=[("disabled", backdrop)])
         element = f"DroidHub.{name}.background"
-        focus = skin((normal[0], BORDER_FOCUS), backdrop)
-        states = [("disabled", skin(off, backdrop)), ("focus", focus)]
+        focus = skin((normal[0], BORDER_FOCUS), backdrop, radius=radius)
+        states = [("disabled", skin(off, backdrop, radius=radius)), ("focus", focus)]
         if name == "TNotebook.Tab":
-            states = [("selected", "focus", skin((down[0], BORDER_FOCUS))), ("selected", skin(down))]
+            states = [
+                ("selected", "focus", skin((down[0], BORDER_FOCUS), backdrop, radius=radius)),
+                ("selected", skin(down, backdrop, radius=radius)),
+            ]
         style.element_create(
-            element, "image", skin(normal, backdrop), *states,
-            ("pressed", skin(down, backdrop)), ("active", skin(active, backdrop)),
+            element, "image", skin(normal, backdrop, radius=radius), *states,
+            ("pressed", skin(down, backdrop, radius=radius)),
+            ("active", skin(active, backdrop, radius=radius)),
             border=radius, padding=0, sticky="nsew",
         )
         padding = "Notebook.padding" if name == "TNotebook.Tab" else "Button.padding"
@@ -109,13 +247,34 @@ def _install_rounded_controls(root: tk.Tk, style: ttk.Style) -> None:
         style.layout(name, [(element, {"sticky": "nsew", "children": [
             (padding, {"sticky": "nsew", "children": [(label, {"sticky": "nsew"})]}),
         ]})])
-    style.element_create(
-        "DroidHub.Search.field", "image", skin((RECESS, BORDER)),
-        ("focus", skin((RECESS, BORDER_FOCUS))), border=radius, padding=0, sticky="nsew",
-    )
-    style.layout("Search.TEntry", [("DroidHub.Search.field", {"sticky": "nsew", "children": [
-        ("Entry.padding", {"sticky": "nsew", "children": [("Entry.textarea", {"sticky": "nsew"})]}),
-    ]})])
+
+    # Rounded Entry & Search.TEntry for BACKGROUND and SURFACE
+    for prefix, backdrop in (("", BACKGROUND), ("Surface.", SURFACE)):
+        for entry_style in (f"{prefix}TEntry", f"{prefix}Search.TEntry"):
+            field_el = f"DroidHub.{entry_style}.field"
+            style.element_create(
+                field_el, "image", skin((RECESS, BORDER), backdrop, radius=8),
+                ("disabled", skin((SURFACE, BORDER_SUBTLE), backdrop, radius=8)),
+                ("focus", skin((RECESS, BORDER_FOCUS), backdrop, radius=8)),
+                border=8, padding=0, sticky="nsew",
+            )
+            style.layout(entry_style, [(field_el, {"sticky": "nsew", "children": [
+                ("Entry.padding", {"sticky": "nsew", "children": [("Entry.textarea", {"sticky": "nsew"})]}),
+            ]})])
+
+        combo_style = f"{prefix}TCombobox"
+        combo_el = f"DroidHub.{combo_style}.field"
+        style.element_create(
+            combo_el, "image", skin((RAISED, BORDER), backdrop, radius=8),
+            ("disabled", skin((SURFACE, BORDER_SUBTLE), backdrop, radius=8)),
+            ("focus", skin((RAISED, BORDER_FOCUS), backdrop, radius=8)),
+            border=8, padding=0, sticky="nsew",
+        )
+        style.layout(combo_style, [(combo_el, {"sticky": "nswe", "children": [
+            ("Combobox.downarrow", {"side": "right", "sticky": "ns"}),
+            ("Combobox.padding", {"sticky": "nswe", "children": [("Combobox.textarea", {"sticky": "nswe"})]}),
+        ]})])
+
     root._droidhub_control_images = tuple(images.values())
 
 
@@ -143,9 +302,10 @@ def install(root: tk.Tk) -> None:
     for name, size, weight in (
         (SMALL_FONT, 10, "normal"),
         (BOLD_FONT, 11, "bold"),
-        (TITLE_FONT, 24, "bold"),
+        (HEADER_FONT, 12, "bold"),
+        (TITLE_FONT, 17, "bold"),
         (BRAND_FONT, 14, "bold"),
-        (BADGE_FONT, 10, "bold"),
+        (BADGE_FONT, 9, "bold"),
     ):
         ui_font = font.Font(root, name=name, family=family, size=size, weight=weight)
         root._droidhub_fonts.append(ui_font)
@@ -162,6 +322,7 @@ def install(root: tk.Tk) -> None:
 
         darken_window(root)
         root.bind_all("<Map>", darken_dialog, add="+")
+
     for pattern, value in {
         "*Toplevel.background": BACKGROUND,
         "*Dialog.background": BACKGROUND,
@@ -173,9 +334,9 @@ def install(root: tk.Tk) -> None:
         "*Text.selectForeground": TEXT,
         "*Menu.background": SURFACE,
         "*Menu.foreground": TEXT,
-        "*Menu.activeBackground": SELECTED,
+        "*Menu.activeBackground": SURFACE_HOVER,
         "*Menu.activeForeground": TEXT,
-        "*Listbox.background": RECESS,
+        "*Listbox.background": SURFACE,
         "*Listbox.foreground": TEXT,
         "*Listbox.selectBackground": SELECTED,
         "*Listbox.selectForeground": TEXT,
@@ -184,76 +345,181 @@ def install(root: tk.Tk) -> None:
 
     style = ttk.Style(root)
     style.theme_use("clam")
-    style.configure(".", background=BACKGROUND, foreground=TEXT, font=BODY_FONT,
-                    bordercolor=BORDER_SUBTLE, lightcolor=BORDER_SUBTLE, darkcolor=BORDER_SUBTLE,
-                    troughcolor=RECESS, focuscolor=BORDER_FOCUS)
-    style.configure("Title.TLabel", font=TITLE_FONT)
-    style.configure("Brand.TLabel", font=BRAND_FONT)
-    style.configure("Header.TLabel", font=BOLD_FONT)
+    style.configure(
+        ".", background=BACKGROUND, foreground=TEXT, font=BODY_FONT,
+        bordercolor=BORDER_SUBTLE, lightcolor=BORDER_SUBTLE, darkcolor=BORDER_SUBTLE,
+        troughcolor=RECESS, focuscolor=BORDER_FOCUS,
+    )
+
+    # Labels
+    style.configure("Title.TLabel", font=TITLE_FONT, foreground=TEXT)
+    style.configure("Brand.TLabel", font=BRAND_FONT, foreground=TEXT)
+    style.configure("Header.TLabel", font=HEADER_FONT, foreground=TEXT)
     style.configure("Status.TLabel", font=SMALL_FONT, foreground=MUTED)
+    style.configure("Dim.TLabel", font=SMALL_FONT, foreground=DIM)
     style.configure("Warning.TLabel", font=SMALL_FONT, foreground=WARNING)
     style.configure("Success.TLabel", font=SMALL_FONT, foreground=SUCCESS)
     style.configure("Danger.TLabel", font=SMALL_FONT, foreground=DANGER)
     style.configure("Badge.TLabel", font=BADGE_FONT, foreground=ACCENT, background=SELECTED, padding=(7, 2))
+    style.configure("Success.Badge.TLabel", font=BADGE_FONT, foreground=SUCCESS, background=SUCCESS_BG, padding=(8, 2))
+    style.configure("Warning.Badge.TLabel", font=BADGE_FONT, foreground=WARNING, background=WARNING_BG, padding=(8, 2))
+    style.configure("Danger.Badge.TLabel", font=BADGE_FONT, foreground=DANGER, background=DANGER_BG, padding=(8, 2))
+
+    # Surface / Sidebar variants
     style.configure("Surface.TFrame", background=SURFACE)
-    style.configure("Surface.TLabel", background=SURFACE)
-    style.configure("Title.Surface.TLabel", font=BRAND_FONT)
-    style.configure("Status.Surface.TLabel", font=SMALL_FONT, foreground=MUTED)
-    style.configure("TLabelframe", relief="solid", borderwidth=1, bordercolor=BORDER_SUBTLE)
-    style.configure("TLabelframe.Label", font=BOLD_FONT, foreground=MUTED)
+    style.configure("Surface.TLabel", background=SURFACE, foreground=TEXT)
+    style.configure("Header.Surface.TLabel", background=SURFACE, foreground=TEXT, font=HEADER_FONT)
+    style.configure("Title.Surface.TLabel", background=SURFACE, foreground=TEXT, font=BRAND_FONT)
+    style.configure("Status.Surface.TLabel", background=SURFACE, foreground=MUTED, font=SMALL_FONT)
+    style.configure("Dim.Surface.TLabel", background=SURFACE, foreground=DIM, font=SMALL_FONT)
+    style.configure("Success.Surface.TLabel", background=SURFACE, foreground=SUCCESS, font=SMALL_FONT)
+    style.configure("Warning.Surface.TLabel", background=SURFACE, foreground=WARNING, font=SMALL_FONT)
+    style.configure("Danger.Surface.TLabel", background=SURFACE, foreground=DANGER, font=SMALL_FONT)
+    style.configure("Sidebar.TFrame", background=SIDEBAR)
+    style.configure("Sidebar.TLabel", background=SIDEBAR, foreground=TEXT)
+    style.configure("Sidebar.Dim.TLabel", background=SIDEBAR, foreground=DIM, font=SMALL_FONT)
+    style.configure("Sidebar.Status.TLabel", background=SIDEBAR, foreground=MUTED, font=SMALL_FONT)
 
-    style.configure("TButton", padding=(11, 7), borderwidth=0, width=0)
+    style.configure("TLabelframe", relief="solid", borderwidth=1, bordercolor=BORDER_SUBTLE, background=SURFACE)
+    style.configure("TLabelframe.Label", font=BOLD_FONT, foreground=MUTED, background=SURFACE)
+
+    # Buttons
+    style.configure("TButton", padding=(12, 6), borderwidth=0, width=0, foreground=TEXT)
     style.map("TButton", background=[("disabled", BACKGROUND)], foreground=[("disabled", DIM)])
-    style.configure("Primary.TButton", foreground=ACCENT_INK, font=BOLD_FONT, padding=(13, 8))
-    style.configure("Quiet.TButton", foreground=MUTED, padding=(9, 6))
+    style.configure("Compact.TButton", padding=(8, 4), font=SMALL_FONT, foreground=TEXT)
+    style.configure("Primary.TButton", foreground=ACCENT_INK, font=BOLD_FONT, padding=(14, 7))
+    style.map("Primary.TButton", foreground=[("disabled", DIM)])
+    style.configure("Quiet.TButton", foreground=MUTED, padding=(10, 6))
     style.map("Quiet.TButton", foreground=[("disabled", DIM), ("active", TEXT), ("focus", TEXT)])
-    style.configure("Danger.TButton", foreground=DANGER)
-    style.configure("Compact.TButton", padding=(8, 4), font=SMALL_FONT)
-    style.configure("Nav.TButton", foreground=MUTED, padding=(14, 8), font=BOLD_FONT)
+    style.configure("Danger.TButton", foreground=DANGER, padding=(12, 6))
+    style.map("Danger.TButton", foreground=[("disabled", DIM)])
+
+    for prefix in ("Surface.",):
+        style.configure(f"{prefix}TButton", padding=(12, 6), borderwidth=0, width=0, foreground=TEXT, background=SURFACE)
+        style.map(f"{prefix}TButton", foreground=[("disabled", DIM)])
+        style.configure(f"{prefix}Compact.TButton", padding=(8, 4), font=SMALL_FONT, foreground=TEXT, background=SURFACE)
+        style.map(f"{prefix}Compact.TButton", foreground=[("disabled", DIM)])
+        style.configure(f"{prefix}Primary.TButton", foreground=ACCENT_INK, font=BOLD_FONT, padding=(14, 7), background=SURFACE)
+        style.map(f"{prefix}Primary.TButton", foreground=[("disabled", DIM)])
+        style.configure(f"{prefix}Quiet.TButton", foreground=MUTED, padding=(10, 6), background=SURFACE)
+        style.map(f"{prefix}Quiet.TButton", foreground=[("disabled", DIM), ("active", TEXT), ("focus", TEXT)])
+        style.configure(f"{prefix}Danger.TButton", foreground=DANGER, padding=(12, 6), background=SURFACE)
+        style.map(f"{prefix}Danger.TButton", foreground=[("disabled", DIM)])
+
+    style.configure("Nav.TButton", foreground=MUTED, padding=(12, 7), font=BOLD_FONT)
     style.map("Nav.TButton", foreground=[("active", TEXT), ("focus", TEXT)])
-    style.configure("Current.Nav.TButton", foreground=TEXT)
-    style.configure("Toolbar.TMenubutton", background=BACKGROUND, foreground=MUTED, arrowcolor=MUTED,
-                    padding=(8, 6), borderwidth=0, relief="flat")
-    style.map("Toolbar.TMenubutton", background=[("active", RAISED)],
-              foreground=[("active", TEXT)], arrowcolor=[("active", TEXT)])
+    style.configure("Current.Nav.TButton", foreground=TEXT, padding=(12, 7), font=BOLD_FONT)
 
-    for widget in ("TEntry", "TCombobox"):
-        style.configure(widget, fieldbackground=RECESS, background=RAISED, padding=(9, 6),
-                        insertcolor=TEXT, selectbackground=SELECTED, selectforeground=TEXT,
-                        arrowcolor=MUTED, bordercolor=BORDER)
-        style.map(widget, fieldbackground=[("readonly", RECESS), ("disabled", SURFACE)],
-                  foreground=[("disabled", DIM)], bordercolor=[("focus", BORDER_FOCUS)])
+    style.configure("Sidebar.Nav.TButton", foreground=MUTED, padding=(10, 7), font=BODY_FONT, anchor="w", background=SIDEBAR)
+    style.map("Sidebar.Nav.TButton", foreground=[("active", TEXT), ("focus", TEXT)])
+    style.configure("Sidebar.Current.Nav.TButton", foreground=TEXT, padding=(10, 7), font=BOLD_FONT, anchor="w", background=SIDEBAR)
+    style.configure("Sidebar.Quiet.TButton", foreground=MUTED, padding=(10, 6), font=SMALL_FONT, anchor="w", background=SIDEBAR)
+    style.map("Sidebar.Quiet.TButton", foreground=[("active", TEXT), ("focus", TEXT)])
 
-    style.configure("TCheckbutton", indicatorbackground=RECESS, indicatorforeground=ACCENT,
-                    upperbordercolor=BORDER, lowerbordercolor=BORDER, padding=(2, 2))
-    style.map("TCheckbutton", indicatorbackground=[("selected", SELECTED), ("pressed", RAISED)],
-              indicatorforeground=[("disabled", DIM)], background=[("active", BACKGROUND)])
+    style.configure("Segmented.TButton", foreground=MUTED, padding=(12, 5), font=SMALL_FONT, background=SURFACE)
+    style.map("Segmented.TButton", foreground=[("active", TEXT)])
+    style.configure("Current.Segmented.TButton", foreground=TEXT, padding=(12, 5), font=BOLD_FONT, background=SURFACE)
+
+    style.configure(
+        "Toolbar.TMenubutton", background=SIDEBAR, foreground=MUTED, arrowcolor=MUTED,
+        padding=(6, 4), borderwidth=0, relief="flat",
+    )
+    style.map(
+        "Toolbar.TMenubutton", background=[("active", RAISED)],
+        foreground=[("active", TEXT)], arrowcolor=[("active", TEXT)],
+    )
+
+    # Inputs & Comboboxes
+    for prefix, field_bg, bg_val in (("", RECESS, BACKGROUND), ("Surface.", RECESS, SURFACE)):
+        for wname in (f"{prefix}TEntry", f"{prefix}Search.TEntry"):
+            style.configure(
+                wname, fieldbackground=field_bg, background=bg_val, padding=(10, 6),
+                insertcolor=TEXT, selectbackground=SELECTED, selectforeground=TEXT,
+                borderwidth=0,
+            )
+            style.map(wname, fieldbackground=[("readonly", field_bg), ("disabled", SURFACE)], foreground=[("disabled", DIM)])
+        cname = f"{prefix}TCombobox"
+        style.configure(
+            cname, fieldbackground=RAISED, background=bg_val, padding=(10, 6),
+            insertcolor=TEXT, selectbackground=SELECTED, selectforeground=TEXT,
+            arrowcolor=MUTED, borderwidth=0,
+        )
+        style.map(
+            cname,
+            fieldbackground=[("readonly", RAISED), ("disabled", SURFACE)],
+            foreground=[("disabled", DIM)],
+        )
+
+    # Checkbuttons
+    style.configure(
+        "TCheckbutton", indicatorbackground=RECESS, indicatorforeground=ACCENT,
+        upperbordercolor=BORDER, lowerbordercolor=BORDER, padding=(2, 2),
+    )
+    style.map(
+        "TCheckbutton",
+        indicatorbackground=[("selected", ACCENT_FILL), ("pressed", RAISED)],
+        indicatorforeground=[("disabled", DIM)],
+        background=[("active", BACKGROUND)],
+    )
+    style.configure(
+        "Surface.TCheckbutton", background=SURFACE, indicatorbackground=RECESS,
+        indicatorforeground=ACCENT_INK, upperbordercolor=BORDER, lowerbordercolor=BORDER, padding=(2, 2),
+    )
+    style.map(
+        "Surface.TCheckbutton",
+        background=[("active", SURFACE)],
+        indicatorbackground=[("selected", ACCENT_FILL), ("pressed", RAISED)],
+    )
     for name, background in (("Card.TCheckbutton", CARD_BG), ("Selected.Card.TCheckbutton", SELECTED)):
         style.configure(name, background=background, padding=1, indicatormargin=(0, 0, 3, 0))
         style.map(name, background=[("active", background)])
 
-    style.configure("TNotebook", borderwidth=0, tabmargins=(0, 0, 0, 7),
-                    lightcolor=BACKGROUND, darkcolor=BACKGROUND, bordercolor=BACKGROUND)
+    # Notebook
+    style.configure(
+        "TNotebook", borderwidth=0, tabmargins=(0, 0, 0, 7),
+        lightcolor=BACKGROUND, darkcolor=BACKGROUND, bordercolor=BACKGROUND,
+    )
     style.configure("TNotebook.Tab", foreground=MUTED, padding=(14, 7), font=BOLD_FONT)
     style.map("TNotebook.Tab", foreground=[("selected", TEXT), ("active", TEXT)], padding=[])
-    # The main notebook is controlled by the app toolbar. Nested notebooks retain their tabs.
     style.layout("Workspace.TNotebook.Tab", [])
-    style.configure("Workspace.TNotebook", tabmargins=0, padding=0)
+    style.configure("Workspace.TNotebook", tabmargins=0, padding=0, borderwidth=0)
 
-    style.configure("Treeview", background=RECESS, fieldbackground=RECESS,
-                    rowheight=31, borderwidth=0, relief="flat", font=BODY_FONT)
-    style.configure("Treeview.Heading", background=RAISED, foreground=MUTED,
-                    font=BOLD_FONT, padding=(10, 7), relief="flat")
+    # Flat Treeview inside Surface
+    style.configure(
+        "Treeview", background=SURFACE, fieldbackground=SURFACE, foreground=TEXT,
+        rowheight=32, borderwidth=0, relief="flat", font=BODY_FONT,
+    )
+    style.configure(
+        "Treeview.Heading", background=SURFACE, foreground=MUTED,
+        font=SMALL_FONT, padding=(10, 7), relief="flat", borderwidth=0,
+    )
     style.map("Treeview", background=[("selected", SELECTED)], foreground=[("selected", TEXT)])
-    style.map("Treeview.Heading", background=[("active", SURFACE_HOVER), ("pressed", RAISED)])
+    style.map("Treeview.Heading", background=[("active", RAISED), ("pressed", SURFACE_HOVER)])
 
-    style.configure("TSpinbox", fieldbackground=RECESS, background=RAISED, arrowcolor=MUTED,
-                    insertcolor=TEXT, padding=(6, 4))
+    style.configure(
+        "TSpinbox", fieldbackground=RECESS, background=RAISED, arrowcolor=MUTED,
+        insertcolor=TEXT, padding=(6, 4),
+    )
 
-    style.configure("TProgressbar", background=ACCENT, troughcolor=RECESS)
-    style.configure("Vertical.TScrollbar", background=BORDER, borderwidth=0,
-                    lightcolor=BORDER, darkcolor=BORDER, arrowsize=0)
-    style.map("Vertical.TScrollbar", background=[("active", MUTED)])
+    style.configure("TProgressbar", background=ACCENT_FILL, troughcolor=RECESS)
+    style.configure(
+        "Vertical.TScrollbar", background="#3E3E3E", troughcolor=BACKGROUND,
+        borderwidth=0, lightcolor="#3E3E3E", darkcolor="#3E3E3E", arrowsize=0,
+    )
+    style.map("Vertical.TScrollbar", background=[("active", "#555555")])
+
+    style.layout(
+        "Overlay.Vertical.TScrollbar",
+        [("Vertical.Scrollbar.trough", {"sticky": "ns", "children": [
+            ("Vertical.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"}),
+        ]})],
+    )
+    style.configure(
+        "Overlay.Vertical.TScrollbar", background="#3E3E3E", troughcolor=SURFACE,
+        borderwidth=0, relief="flat", width=6,
+    )
+    style.map("Overlay.Vertical.TScrollbar", background=[("active", "#555555"), ("pressed", "#666666")])
+
     _install_rounded_controls(root, style)
 
 
@@ -269,8 +535,10 @@ def draw_phone(canvas: tk.Canvas) -> None:
         x1, y1 - r, x1, y1, x1 - r, y1, x0 + r, y1, x0, y1, x0, y1 - r,
         smooth=True, splinesteps=16, fill="", outline=ACCENT, width=max(1.4, unit * 1.25),
     )
-    canvas.create_line(16 * unit, 27 * unit, 20 * unit, 27 * unit,
-                       fill=ACCENT, width=max(1.2, unit), capstyle=tk.ROUND)
+    canvas.create_line(
+        16 * unit, 27 * unit, 20 * unit, 27 * unit,
+        fill=ACCENT, width=max(1.2, unit), capstyle=tk.ROUND,
+    )
 
 
 def _brand_mark_path() -> Path | None:
@@ -285,17 +553,18 @@ def _brand_mark_path() -> Path | None:
 
 
 def draw_mark(canvas: tk.Canvas) -> None:
-    """Draw the DroidHub app mark in the header."""
+    """Draw the DroidHub app mark in the sidebar header."""
     mark_path = _brand_mark_path()
     if mark_path is not None:
         with suppress(tk.TclError, OSError):
             size = int(canvas.cget("width"))
-            mark = tk.PhotoImage(master=canvas, file=str(mark_path))
+            pil_img = Image.open(mark_path).convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)
+            mark = ImageTk.PhotoImage(pil_img, master=canvas)
             canvas._droidhub_tile = mark
             canvas.create_image(size // 2, size // 2, image=mark, anchor="center")
             return
     draw_phone(canvas)
-    tile = _rounded_image(canvas, SELECTED, BORDER, 8, size=int(canvas.cget("width")))
+    tile = _rounded_image(canvas, SELECTED, BORDER, 7, size=int(canvas.cget("width")), backdrop=SIDEBAR)
     canvas._droidhub_tile = tile
     background = canvas.create_image(0, 0, image=tile, anchor="nw")
     canvas.tag_lower(background)

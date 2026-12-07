@@ -10,7 +10,7 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from threading import Event, Thread
-from tkinter import simpledialog, ttk
+from tkinter import ttk
 
 from desktop import theme
 from desktop.adb_client import AdbClient
@@ -64,23 +64,41 @@ def _token_paste_button(entry: ttk.Entry) -> ttk.Button:
     return ttk.Button(entry.master, text="Вставить", command=paste)
 
 
-class _BridgeTokenDialog(simpledialog.Dialog):
-    def body(self, master: tk.Misc) -> ttk.Entry:
-        ttk.Label(
-            master, text="Введите отдельный токен USB-моста.",
-        ).pack(anchor=tk.W, pady=(0, 6))
-        row = ttk.Frame(master)
-        row.pack(fill=tk.X)
-        self.entry = ttk.Entry(row, width=32, show="*")
-        self.entry.pack(side=tk.LEFT, padx=(0, 4))
+class _BridgeTokenDialog(tk.Toplevel):
+    def __init__(self, parent: tk.Misc, title: str = "Токен USB-моста") -> None:
+        super().__init__(parent)
+        self.result: str | None = None
+        self.title(title)
+        self.transient(parent.winfo_toplevel())
+        self.configure(background=theme.BACKGROUND)
+        self.resizable(False, False)
+        self.bind("<Escape>", lambda _e: self.destroy())
+        self.protocol("WM_DELETE_WINDOW", self.destroy)
+
+        body = ttk.Frame(self, padding=16)
+        body.pack(fill=tk.BOTH, expand=True)
+        ttk.Label(body, text="Введите отдельный токен USB-моста.", style="Header.TLabel").pack(anchor=tk.W, pady=(0, 8))
+        row = ttk.Frame(body)
+        row.pack(fill=tk.X, pady=(0, 12))
+        self.entry = ttk.Entry(row, width=32, show="*", style="Search.TEntry")
+        self.entry.pack(side=tk.LEFT, padx=(0, 6))
         _token_paste_button(self.entry).pack(side=tk.LEFT)
-        return self.entry
 
-    def validate(self) -> bool:
-        return bool(self.entry.get().strip())
+        btns = ttk.Frame(body)
+        btns.pack(fill=tk.X)
+        ttk.Button(btns, text="Отмена", style="Quiet.TButton", command=self.destroy).pack(side=tk.RIGHT, padx=(8, 0))
+        ttk.Button(btns, text="Сохранить", style="Primary.TButton", command=self._submit).pack(side=tk.RIGHT)
+        self.bind("<Return>", lambda _e: self._submit())
+        self.grab_set()
+        self.entry.focus_set()
+        self.wait_window()
 
-    def apply(self) -> None:
-        self.result = self.entry.get().strip()
+    def _submit(self) -> None:
+        value = self.entry.get().strip()
+        if not value:
+            return
+        self.result = value
+        self.destroy()
 
 
 class HubSection:
@@ -644,10 +662,10 @@ class HubSection:
 
             if is_online:
                 online_count += 1
-                online_status = "🟢 Онлайн"
+                online_status = "● Онлайн"
             else:
                 offline_count += 1
-                online_status = "⚪ Офлайн"
+                online_status = "○ Офлайн"
 
             if dev.battery is not None:
                 battery_str = f"{dev.battery}%"

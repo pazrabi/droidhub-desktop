@@ -13,6 +13,7 @@ from tkinter import messagebox, simpledialog, ttk
 from typing import Protocol
 
 
+from desktop import scrolling, theme
 from desktop.android_network import NetworkInspectionResult
 from desktop.network_profiles import NetworkProfiles, NetworkResult
 from desktop.route_check import RouteCheckResult
@@ -95,19 +96,21 @@ class USBProxyDialog(tk.Toplevel):
         self._poll_timer: str | None = None
 
         self.title("Сеть Android")
-        self.minsize(880, 425)
+        self.minsize(880, 460)
         self.transient(parent.winfo_toplevel())
+        self.configure(background=theme.BACKGROUND)
         self.protocol("WM_DELETE_WINDOW", self._request_close)
+        self.bind("<Escape>", lambda _e: self._request_close())
         self.bind("<Destroy>", self._on_destroy, add="+")
 
-        body = ttk.Frame(self, padding=12)
+        body = ttk.Frame(self, padding=16)
         body.pack(fill=tk.BOTH, expand=True)
         address = ttk.Frame(body)
         address.pack(fill=tk.X, pady=(0, 8))
         ttk.Label(address, text="Адрес и порт (host:port)").pack(side=tk.LEFT, padx=(0, 8))
-        self.entry = ttk.Entry(address)
+        self.entry = ttk.Entry(address, style="Search.TEntry")
         self.entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
-        paste = ttk.Button(address, text="Вставить", command=self._paste)
+        paste = ttk.Button(address, text="Вставить", style="Quiet.TButton", command=self._paste)
         paste.pack(side=tk.LEFT)
         bind_edit_shortcuts(self.entry)
         pick = None
@@ -116,7 +119,7 @@ class USBProxyDialog(tk.Toplevel):
             pick.pack(side=tk.LEFT, padx=(8, 0))
 
         saved = ttk.Frame(body)
-        saved.pack(fill=tk.X, pady=(0, 8))
+        saved.pack(fill=tk.X, pady=(0, 10))
         ttk.Label(saved, text="Профиль").pack(side=tk.LEFT, padx=(0, 8))
         self._saved_profile = ttk.Combobox(saved, state="readonly")
         self._saved_profile.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
@@ -129,7 +132,7 @@ class USBProxyDialog(tk.Toplevel):
         except (OSError, sqlite3.Error):
             self._saved_profile.state(["disabled"])
 
-        table = ttk.Frame(body)
+        table = ttk.Frame(body, style="Panel.TFrame", padding=10)
         table.pack(fill=tk.BOTH, expand=True)
         self.tree = ttk.Treeview(
             table, columns=("model", "serial", "assigned", "observed", "checked", "result"), show="headings", selectmode="browse",
@@ -142,35 +145,40 @@ class USBProxyDialog(tk.Toplevel):
         ):
             self.tree.heading(column, text=title)
             self.tree.column(column, width=width, stretch=column == "result")
-        scrollbar = ttk.Scrollbar(table, command=self.tree.yview)
-        self.tree.config(yscrollcommand=scrollbar.set)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrolling.attach_scrollbar(self.tree)
 
         for serial, model in self._targets.items():
             self.tree.insert("", tk.END, iid=serial, values=(model, serial, "—", "—", "—", "—"))
 
         if self._targets:
             self.tree.selection_set(next(iter(self._targets)))
-        network = ttk.Frame(body)
-        network.pack(fill=tk.X, pady=(8, 0))
+
+        inspect_card = ttk.Frame(body, style="Panel.TFrame", padding=(12, 10))
+        inspect_card.pack(fill=tk.X, pady=(10, 0))
+        ttk.Label(inspect_card, text="Выбранный телефон", style="Header.Surface.TLabel").pack(anchor=tk.W, pady=(0, 6))
+
+        network = ttk.Frame(inspect_card, style="Surface.TFrame")
+        network.pack(fill=tk.X, pady=(0, 6))
         inspect = None
         if self._read_network is not None:
-            inspect = ttk.Button(network, text="Wi-Fi, DNS, VPN", command=lambda: self._start("inspect"))
+            inspect = ttk.Button(network, text="Wi-Fi, DNS, VPN", style="Surface.TButton", command=lambda: self._start("inspect"))
             inspect.pack(side=tk.RIGHT, padx=(8, 0), anchor=tk.N)
-        self._network_summary = ttk.Label(network, anchor="w", justify=tk.LEFT, wraplength=700)
+        self._network_summary = ttk.Label(network, style="Status.Surface.TLabel", anchor="w", justify=tk.LEFT, wraplength=660)
         self._network_summary.pack(side=tk.LEFT, fill=tk.X, expand=True)
         self.tree.bind("<<TreeviewSelect>>", self._show_target_summary, add="+")
-        route = ttk.Frame(body)
-        route.pack(fill=tk.X, pady=(6, 0))
+
+        route = ttk.Frame(inspect_card, style="Surface.TFrame")
+        route.pack(fill=tk.X)
         verify = None
         if self._verify_route is not None:
-            verify = ttk.Button(route, text="Проверить маршрут…", command=lambda: self._start("route"))
+            verify = ttk.Button(route, text="Проверить маршрут…", style="Surface.TButton", command=lambda: self._start("route"))
             verify.pack(side=tk.RIGHT, padx=(8, 0), anchor=tk.N)
-        self._route_summary = ttk.Label(route, anchor="w", justify=tk.LEFT, wraplength=650)
+        self._route_summary = ttk.Label(route, style="Status.Surface.TLabel", anchor="w", justify=tk.LEFT, wraplength=620)
         self._route_summary.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        self.status = ttk.Label(body, anchor="w")
-        self.status.pack(fill=tk.X, pady=8)
+
+        self.status = ttk.Label(body, style="Status.TLabel", anchor="w")
+        self.status.pack(fill=tk.X, pady=(8, 8))
 
         actions = ttk.Frame(body)
         actions.pack(fill=tk.X)
@@ -182,9 +190,9 @@ class USBProxyDialog(tk.Toplevel):
         )
         for button in (read, apply, clear, restore):
             button.pack(side=tk.LEFT, padx=(0, 6))
-        self._close = ttk.Button(actions, text="Закрыть", command=self._request_close)
+        self._close = ttk.Button(actions, text="Закрыть", style="Quiet.TButton", command=self._request_close)
         self._close.pack(side=tk.RIGHT)
-        self._cancel = ttk.Button(actions, text="Отменить оставшиеся", command=self._cancel_remaining)
+        self._cancel = ttk.Button(actions, text="Отменить оставшиеся", style="Danger.TButton", command=self._cancel_remaining)
         self._cancel.pack(side=tk.RIGHT, padx=6)
         self._cancel.state(["disabled"])
         self._controls = (self.entry, paste, self._saved_profile, save, read, apply, clear, restore)

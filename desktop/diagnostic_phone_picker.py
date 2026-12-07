@@ -252,18 +252,20 @@ class DiagnosticPhonePicker(ttk.Frame):
 
         # 2. Нижняя панель действий: «Все телефоны», «Применить», «Отмена»
         self._button_frame = ttk.Frame(self)
-        self._button_frame.pack(fill=tk.X, side=tk.BOTTOM, padx=6, pady=(4, 6))
+        self._button_frame.pack(fill=tk.X, side=tk.BOTTOM, padx=6, pady=(6, 6))
 
         self._all_button = ttk.Button(
             self._button_frame,
-            text="Все телефоны",
-            command=self.select_all,
+            text="Выбрать все",
+            style="Quiet.TButton",
+            command=self.toggle_all,
         )
         self._all_button.pack(side=tk.LEFT)
 
         self._cancel_button = ttk.Button(
             self._button_frame,
             text="Отмена",
+            style="Quiet.TButton",
             command=self.cancel,
         )
         self._cancel_button.pack(side=tk.RIGHT, padx=(6, 0))
@@ -271,6 +273,7 @@ class DiagnosticPhonePicker(ttk.Frame):
         self._apply_button = ttk.Button(
             self._button_frame,
             text="Применить",
+            style="Primary.TButton",
             command=self.apply,
         )
         self._apply_button.pack(side=tk.RIGHT)

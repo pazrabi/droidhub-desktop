@@ -90,113 +90,120 @@ class UsbSetupView(ttk.Frame):
 
     def _create_widgets(self) -> None:
         # Корневая карточка мастера
-        self._card = ttk.LabelFrame(
+        self._card = ttk.Frame(
             self,
-            text=" МАСТЕР ПОДКЛЮЧЕНИЯ USB ",
-            padding="14 12 14 12",
+            style="Panel.TFrame",
+            padding=(16, 14),
         )
-        self._card.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
+        self._card.pack(fill=tk.BOTH, expand=True, padx=12, pady=12)
 
         # Верхняя панель: заголовок и бейдж
-        header_bar = ttk.Frame(self._card)
-        header_bar.pack(fill=tk.X, pady=(0, 8))
+        header_bar = ttk.Frame(self._card, style="Surface.TFrame")
+        header_bar.pack(fill=tk.X, pady=(0, 10))
 
         self._lbl_title = ttk.Label(
             header_bar,
             text="Подключение телефонов по USB",
-            font=theme.BOLD_FONT,
-            style="Header.TLabel",
+            style="Title.Surface.TLabel",
         )
         self._lbl_title.pack(side=tk.LEFT)
 
         self._badge_status = ttk.Label(
             header_bar,
-            text="ПРОВЕРКА",
+            text="Проверка",
             style="Badge.TLabel",
-            font=theme.BADGE_FONT,
         )
         self._badge_status.pack(side=tk.RIGHT)
 
-        # Плашка состояния (иконка + понятное описание ситуации)
-        self._status_box = ttk.Frame(self._card, padding="10 8 10 8")
+        # Плашка состояния (описание ситуации)
+        self._status_box = ttk.Frame(self._card, style="Surface.TFrame", padding=(0, 4, 0, 8))
         self._status_box.pack(fill=tk.X, pady=(0, 8))
 
         self._lbl_headline = ttk.Label(
             self._status_box,
             text="",
-            font=theme.BOLD_FONT,
+            style="Header.Surface.TLabel",
             wraplength=480,
         )
-        self._lbl_headline.pack(anchor=tk.W, pady=(0, 2))
+        self._lbl_headline.pack(anchor=tk.W, pady=(0, 4))
 
         self._lbl_details = ttk.Label(
             self._status_box,
             text="",
-            font=theme.SMALL_FONT,
-            style="Status.TLabel",
+            style="Status.Surface.TLabel",
             wraplength=480,
         )
         self._lbl_details.pack(anchor=tk.W)
 
-        # Блок: ОДНО КОНКРЕТНОЕ СЛЕДУЮЩЕЕ ДЕЙСТВИЕ
-        self._action_box = ttk.LabelFrame(
+        # Блок: одно конкретное следующее действие
+        self._action_box = ttk.Frame(
             self._card,
-            text=" Следующее действие ",
-            padding="10 8 10 10",
+            style="Recess.Panel.TFrame",
+            padding=(12, 10),
         )
         self._action_box.pack(fill=tk.X, pady=(0, 10))
 
-        self._lbl_next_action = ttk.Label(
+        tk.Label(
+            self._action_box,
+            text="Следующее действие",
+            font=theme.SMALL_FONT,
+            fg=theme.MUTED,
+            bg=theme.RECESS,
+            anchor="w",
+        ).pack(anchor=tk.W, pady=(0, 4))
+
+        self._lbl_next_action = tk.Label(
             self._action_box,
             text="",
-            font=theme.BODY_FONT,
-            style="Header.TLabel",
+            font=theme.BOLD_FONT,
+            fg=theme.TEXT,
+            bg=theme.RECESS,
             wraplength=480,
             justify=tk.LEFT,
+            anchor="w",
         )
         self._lbl_next_action.pack(anchor=tk.W)
 
         # Блок сводки устройств (при наличии данных)
-        self._summary_box = ttk.Frame(self._card, padding="4 2 4 4")
+        self._summary_box = ttk.Frame(self._card, style="Surface.TFrame", padding=(0, 2, 0, 4))
         self._summary_box.pack(fill=tk.X, pady=(0, 10))
 
         self._lbl_summary = ttk.Label(
             self._summary_box,
             text="",
-            font=theme.SMALL_FONT,
-            style="Status.TLabel",
+            style="Status.Surface.TLabel",
             wraplength=480,
         )
         self._lbl_summary.pack(anchor=tk.W)
 
         # Нижняя панель действий с кнопками
-        self._button_bar = ttk.Frame(self._card)
+        self._button_bar = ttk.Frame(self._card, style="Surface.TFrame")
         self._button_bar.pack(fill=tk.X, side=tk.BOTTOM, pady=(4, 0))
 
         self._btn_paths = ttk.Button(
             self._button_bar,
             text="Настройки ADB…",
-            style="Quiet.TButton",
+            style="Surface.Quiet.TButton",
             command=self._handle_paths,
         )
         self._btn_paths.pack(side=tk.LEFT, padx=(0, 6))
 
         self._btn_refresh = ttk.Button(
             self._button_bar,
-            text="⟳ Проверить снова",
-            style="Quiet.TButton",
+            text="Проверить снова",
+            style="Surface.TButton",
             command=self._handle_refresh,
         )
         self._btn_refresh.pack(side=tk.LEFT)
         if self.on_export:
             ttk.Button(
-                self._button_bar, text="Диагностика…", style="Quiet.TButton", command=self.on_export,
+                self._button_bar, text="Диагностика…", style="Surface.Quiet.TButton", command=self.on_export,
             ).pack(side=tk.LEFT, padx=(6, 0))
 
         self._btn_done = ttk.Button(
             self._button_bar,
-            text="Готово →",
-            style="Primary.TButton",
+            text="Готово",
+            style="Surface.Primary.TButton",
             command=self._handle_done,
             state="disabled",
         )
@@ -206,10 +213,9 @@ class UsbSetupView(ttk.Frame):
         self._lbl_key_hint = ttk.Label(
             self._card,
             text="Enter — применить готовое подключение  |  Esc — закрыть",
-            font=theme.SMALL_FONT,
-            style="Status.TLabel",
+            style="Status.Surface.TLabel",
         )
-        self._lbl_key_hint.pack(side=tk.BOTTOM, anchor=tk.W, pady=(0, 4))
+        self._lbl_key_hint.pack(side=tk.BOTTOM, anchor=tk.W, pady=(0, 6))
 
         # Адаптивный перенос текста при изменении размеров окна
         self.bind("<Configure>", self._on_configure)
@@ -279,16 +285,16 @@ class UsbSetupView(ttk.Frame):
         # «Готово» доступно строго при наличии подтверждённого готового USB-телефона
         can_finish = ready_count > 0
         if can_finish:
-            self._btn_done.configure(state="normal", style="Primary.TButton")
+            self._btn_done.configure(state="normal", style="Surface.Primary.TButton")
         else:
-            self._btn_done.configure(state="disabled", style="Quiet.TButton")
+            self._btn_done.configure(state="disabled", style="Surface.Quiet.TButton")
 
         # Формируем заголовок, бейдж, детали и следующее действие
         if status == "adb_missing":
-            self._badge_status.configure(text="ADB НЕ НАЙДЕН", style="Danger.TLabel")
+            self._badge_status.configure(text="ADB НЕ НАЙДЕН", style="Danger.Badge.TLabel")
             self._lbl_headline.configure(
                 text="Утилита ADB не найдена в системе",
-                style="Danger.TLabel",
+                style="Danger.Surface.TLabel",
             )
             self._lbl_details.configure(
                 text="Без рабочего ADB невозможно обнаружить подключённые по USB телефоны.",
@@ -302,7 +308,7 @@ class UsbSetupView(ttk.Frame):
             self._badge_status.configure(text="ОПРОС…", style="Badge.TLabel")
             self._lbl_headline.configure(
                 text="Поиск и опрос подключений через ADB…",
-                style="Header.TLabel",
+                style="Header.Surface.TLabel",
             )
             self._lbl_details.configure(
                 text="Пожалуйста, подождите. Проверяется список доступных USB-устройств.",
@@ -313,10 +319,10 @@ class UsbSetupView(ttk.Frame):
             self._summary_box.pack_forget()
 
         elif status == "adb_error":
-            self._badge_status.configure(text="СБОЙ ADB", style="Danger.TLabel")
+            self._badge_status.configure(text="СБОЙ ADB", style="Danger.Badge.TLabel")
             self._lbl_headline.configure(
                 text="Ошибка при обращении к ADB-серверу",
-                style="Danger.TLabel",
+                style="Danger.Surface.TLabel",
             )
             err_msg = self._custom_message or "Не удалось получить список устройств от ADB."
             self._lbl_details.configure(text=err_msg)
@@ -326,10 +332,10 @@ class UsbSetupView(ttk.Frame):
             self._summary_box.pack_forget()
 
         elif status == "empty":
-            self._badge_status.configure(text="НЕТ ТЕЛЕФОНОВ", style="Warning.TLabel")
+            self._badge_status.configure(text="НЕТ ТЕЛЕФОНОВ", style="Warning.Badge.TLabel")
             self._lbl_headline.configure(
                 text="ADB не обнаружил ни одного подключённого телефона",
-                style="Warning.TLabel",
+                style="Warning.Surface.TLabel",
             )
             self._lbl_details.configure(
                 text="Причина пустого списка пока неизвестна (кабель, питание, порт или режим отладки).",
@@ -342,10 +348,10 @@ class UsbSetupView(ttk.Frame):
             self._summary_box.pack_forget()
 
         elif status == "unauthorized":
-            self._badge_status.configure(text="ЖДЁТ ДОВЕРИЯ", style="Warning.TLabel")
+            self._badge_status.configure(text="ЖДЁТ ДОВЕРИЯ", style="Warning.Badge.TLabel")
             self._lbl_headline.configure(
                 text="Телефон подключён, но ожидает подтверждения RSA-ключа",
-                style="Warning.TLabel",
+                style="Warning.Surface.TLabel",
             )
             self._lbl_details.configure(
                 text=f"Найдено устройств, требующих подтверждения доверия: {unauth_count}.",
@@ -356,10 +362,10 @@ class UsbSetupView(ttk.Frame):
             self._summary_box.pack_forget()
 
         elif status == "offline":
-            self._badge_status.configure(text="ОФЛАЙН", style="Warning.TLabel")
+            self._badge_status.configure(text="ОФЛАЙН", style="Warning.Badge.TLabel")
             self._lbl_headline.configure(
                 text="Устройство подключено, но не отвечает (offline)",
-                style="Warning.TLabel",
+                style="Warning.Surface.TLabel",
             )
             self._lbl_details.configure(
                 text=f"В состоянии оффлайн находится: {_plural_phones(offline_count)}.",
@@ -370,10 +376,10 @@ class UsbSetupView(ttk.Frame):
             self._summary_box.pack_forget()
 
         elif status == "ambiguous":
-            self._badge_status.configure(text="КОНФЛИКТ ID", style="Warning.TLabel")
+            self._badge_status.configure(text="КОНФЛИКТ ID", style="Warning.Badge.TLabel")
             self._lbl_headline.configure(
                 text="Обнаружены повторяющиеся или некорректные идентификаторы",
-                style="Warning.TLabel",
+                style="Warning.Surface.TLabel",
             )
             self._lbl_details.configure(
                 text=f"Записей с конфликтующим serial: {ambiguous_count}.",
@@ -387,7 +393,7 @@ class UsbSetupView(ttk.Frame):
             self._badge_status.configure(text="ВЕРИФИКАЦИЯ", style="Badge.TLabel")
             self._lbl_headline.configure(
                 text="Проверка возможностей подключённых телефонов…",
-                style="Header.TLabel",
+                style="Header.Surface.TLabel",
             )
             self._lbl_details.configure(
                 text=f"Ожидает подтверждения готовности: {_plural_phones(unverified_count)}.",
@@ -398,10 +404,10 @@ class UsbSetupView(ttk.Frame):
             self._summary_box.pack_forget()
 
         elif status == "unavailable":
-            self._badge_status.configure(text="НЕДОСТУПЕН", style="Danger.TLabel")
+            self._badge_status.configure(text="НЕДОСТУПЕН", style="Danger.Badge.TLabel")
             self._lbl_headline.configure(
                 text="Телефон сейчас недоступен для проверки",
-                style="Danger.TLabel",
+                style="Danger.Surface.TLabel",
             )
             self._lbl_details.configure(
                 text="ADB обнаружил устройство в состоянии, которое не подходит для проверки.",
@@ -412,10 +418,10 @@ class UsbSetupView(ttk.Frame):
             self._summary_box.pack_forget()
 
         elif status == "ready":
-            self._badge_status.configure(text="ГОТОВО", style="Success.TLabel")
+            self._badge_status.configure(text="ГОТОВО", style="Success.Badge.TLabel")
             self._lbl_headline.configure(
                 text=f"Подтверждено и готово: {_plural_phones(ready_count)}",
-                style="Success.TLabel",
+                style="Success.Surface.TLabel",
             )
             self._lbl_details.configure(
                 text="Все подключённые телефоны авторизованы и готовы к работе в «Парке» и сценариях.",
@@ -426,10 +432,10 @@ class UsbSetupView(ttk.Frame):
             self._summary_box.pack_forget()
 
         elif status == "ready_with_issues":
-            self._badge_status.configure(text="ЧАСТИЧНО", style="Warning.TLabel")
+            self._badge_status.configure(text="ЧАСТИЧНО", style="Warning.Badge.TLabel")
             self._lbl_headline.configure(
                 text=f"Готово к работе: {_plural_phones(ready_count)} (есть неполадки)",
-                style="Warning.TLabel",
+                style="Warning.Surface.TLabel",
             )
             self._lbl_details.configure(
                 text="Часть телефонов готова, но другие устройства требуют вмешательства оператора.",

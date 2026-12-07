@@ -12,11 +12,11 @@ from desktop.park_card_header import ParkCardHeader, _truncate_text
 
 UNAUTHORIZED_INSTRUCTION: str = "Разблокируйте устройство и разрешите отладку по USB"
 
-PREVIEW_WIDTH = 132
+PREVIEW_WIDTH = 148
 
-PREVIEW_HEIGHT = 270
+PREVIEW_HEIGHT = 296
 
-CARD_SLOT_WIDTH = 150
+CARD_SLOT_WIDTH = 172
 
 
 class PreviewCard(tk.Frame):
@@ -29,6 +29,7 @@ class PreviewCard(tk.Frame):
         *,
         on_toggle: Callable[[str], None],
         on_double_click: Callable[[str], None],
+        on_focus: Callable[[str], None] | None = None,
     ) -> None:
         super().__init__(
             master,
@@ -37,12 +38,13 @@ class PreviewCard(tk.Frame):
             highlightcolor=theme.ACCENT,
             highlightthickness=1,
             bd=0,
-            padx=3,
-            pady=4,
+            padx=6,
+            pady=6,
         )
         self._device = device
         self._on_toggle = on_toggle
         self._on_double_click = on_double_click
+        self._on_focus = on_focus
         self._is_selected = False
         self._photo_ref: tk.PhotoImage | None = None
         self._preview_source: str | None = None
@@ -115,7 +117,11 @@ class PreviewCard(tk.Frame):
         if battery == self._battery:
             return
         self._battery = battery
-        self._battery_label.configure(text=f"{battery}%" if battery is not None else "")
+        if battery is None:
+            self._battery_label.configure(text="", fg=theme.MUTED)
+        else:
+            color = theme.DANGER if battery <= 15 else (theme.WARNING if battery <= 30 else theme.MUTED)
+            self._battery_label.configure(text=f"{battery}%", fg=color)
 
     def set_routes(
         self,
@@ -192,7 +198,7 @@ class PreviewCard(tk.Frame):
         self._preview_label.place(relx=0.5, rely=0.5, anchor="center")
 
     def _bind_events(self) -> None:
-        # Двойной клик по любому элементу карточки (кроме чекбокса)
+        # Двойной клик и одиночный фокус по любому элементу карточки (кроме чекбокса)
         for w in (
             self,
             self._header,
@@ -203,12 +209,17 @@ class PreviewCard(tk.Frame):
             self._name_label,
             self._battery_label,
         ):
+            w.bind("<Button-1>", self._on_card_click, add="+")
             w.bind("<Double-Button-1>", lambda e: self._on_double_click(self.serial))
             w.config(cursor="hand2")
 
         # Hover highlight for modern tactile feel
         self.bind("<Enter>", self._on_mouse_enter, add="+")
         self.bind("<Leave>", self._on_mouse_leave, add="+")
+
+    def _on_card_click(self, _event: tk.Event) -> None:
+        if self._on_focus is not None:
+            self._on_focus(self.serial)
 
     def _on_mouse_enter(self, _event: tk.Event) -> None:
         if not self._is_selected:
@@ -232,6 +243,7 @@ class PreviewCard(tk.Frame):
         self._title_row.config(bg=bg)
         self._name_label.config(bg=bg)
         self._battery_label.config(bg=bg)
+        self._header.set_bg(bg)
         self._update_header()
 
     def set_custom_name(self, name: str | None) -> None:
@@ -325,21 +337,25 @@ class PreviewCard(tk.Frame):
         state_raw = getattr(device, "state", "").lower()
         if state_raw == "hub_only":
             state, color = {
-                "online": ("Онлайн", theme.ACCENT),
-                "stale": ("Данные устарели", theme.MUTED),
-            }.get(self._hub_status, ("Нет связи", theme.MUTED))
+                "online": ("● Онлайн", theme.SUCCESS),
+                "stale": ("● Устарело", theme.WARNING),
+            }.get(self._hub_status, ("● Нет связи", theme.MUTED))
         elif state_raw in ("offline", "disconnected"):
-            state, color = "Нет связи", theme.MUTED
+            state, color = "● Нет связи", theme.MUTED
         elif device.is_ready:
             preview_status, color = self._preview_status()
-            state = preview_status or "Готов"
-            if not preview_status:
-                color = theme.ACCENT if self._is_selected else theme.TEXT
+            if preview_status:
+                state = f"● {preview_status}"
+                if preview_status in ("Видео", "Снимок"):
+                    color = theme.ACCENT if self._is_selected else theme.SUCCESS
+            else:
+                state = "● Готов"
+                color = theme.ACCENT if self._is_selected else theme.SUCCESS
         elif state_raw == "unauthorized":
-            state, color = "Нет допуска", theme.MUTED
+            state, color = "● Нет допуска", theme.WARNING
         else:
             state_text = device.state_display or "Не готов"
-            state, color = state_text.split(" (", 1)[0], theme.MUTED
+            state, color = f"● {state_text.split(' (', 1)[0]}", theme.MUTED
 
         online = self._hub_status == "online"
         snapshot = (state, color, self._is_selected, self._has_usb, self._has_hub, online)

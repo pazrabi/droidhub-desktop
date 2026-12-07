@@ -6,6 +6,8 @@ import tkinter as tk
 import tkinter.font as tkfont
 from typing import Callable
 
+from desktop import theme
+
 
 def _truncate_text(text: str, font: tkfont.Font, max_width: int, ellipsis: str = "…") -> str:
     """Ограничивает текст многоточием так, чтобы измеренная ширина не превышала max_width."""
@@ -89,8 +91,13 @@ class ParkCardHeader(tk.Frame):
         # Pending after_idle relayout id (to avoid nested update calls)
         self._relayout_after_id: str | None = None
 
-        self._font = tkfont.Font(family="Helvetica", size=8)
-        self._badge_font = tkfont.Font(family="Helvetica", size=7, weight="bold")
+        try:
+            ui_family = tkfont.nametofont(theme.BODY_FONT, self).actual("family")
+        except tk.TclError:
+            ui_family = "SF Pro Text"
+        self._font = tkfont.Font(root=self, family=ui_family, size=9)
+        self._badge_font = tkfont.Font(root=self, family=ui_family, size=8, weight="bold")
+        self._checkbox_images = theme.make_checkbox_images(self, self._bg)
 
         self._create_widgets()
         self._bind_events()
@@ -132,7 +139,7 @@ class ParkCardHeader(tk.Frame):
         return self._has_focus
 
     @property
-    def checkbox(self) -> tk.Checkbutton:
+    def checkbox(self) -> tk.Label:
         return self._checkbox
 
     @property
@@ -157,16 +164,10 @@ class ParkCardHeader(tk.Frame):
         self.columnconfigure(2, weight=0)
 
         self._var = tk.BooleanVar(master=self, value=False)
-        self._checkbox = tk.Checkbutton(
+        self._checkbox = tk.Label(
             self,
-            variable=self._var,
-            onvalue=True,
-            offvalue=False,
+            image=self._checkbox_images[0],
             bg=self._bg,
-            activebackground=self._bg,
-            selectcolor=self._bg,
-            fg=self._text_color,
-            activeforeground=self._text_color,
             highlightthickness=1,
             highlightbackground=self._bg,
             highlightcolor=self._border_color,
@@ -176,7 +177,7 @@ class ParkCardHeader(tk.Frame):
             takefocus=1,
             cursor="hand2",
         )
-        self._checkbox.grid(row=0, column=0, sticky="w", padx=(0, 2))
+        self._checkbox.grid(row=0, column=0, sticky="w", padx=(0, 3))
 
         self._badges_frame = tk.Frame(self, bg=self._bg, bd=0, highlightthickness=0)
 
@@ -185,11 +186,10 @@ class ParkCardHeader(tk.Frame):
             text="USB",
             font=self._badge_font,
             fg=self._muted_color,
-            bg=self._bg,
-            padx=2,
-            pady=0,
-            highlightthickness=1,
-            highlightbackground=self._border_color,
+            bg="#2E2E2E",
+            padx=4,
+            pady=1,
+            highlightthickness=0,
             bd=0,
         )
 
@@ -198,11 +198,10 @@ class ParkCardHeader(tk.Frame):
             text="Hub",
             font=self._badge_font,
             fg=self._muted_color,
-            bg=self._bg,
-            padx=2,
-            pady=0,
-            highlightthickness=1,
-            highlightbackground=self._border_color,
+            bg="#2E2E2E",
+            padx=4,
+            pady=1,
+            highlightthickness=0,
             bd=0,
         )
 
@@ -258,6 +257,22 @@ class ParkCardHeader(tk.Frame):
         else:
             super().focus_set()
 
+    def set_bg(self, bg: str) -> None:
+        """Обновляет фон заголовка и перерисовывает чекбокс под цвет карточки."""
+        if bg == self._bg:
+            return
+        self._bg = bg
+        self._checkbox_images = theme.make_checkbox_images(self, self._bg)
+        self.config(bg=bg)
+        self._badges_frame.config(bg=bg)
+        self._status_label.config(bg=bg)
+        img = (
+            self._checkbox_images[2]
+            if not self._selectable
+            else (self._checkbox_images[1] if self._selected else self._checkbox_images[0])
+        )
+        self._checkbox.config(bg=bg, highlightbackground=bg, image=img)
+
     def update_header(
         self,
         *,
@@ -283,13 +298,16 @@ class ParkCardHeader(tk.Frame):
 
         self._var.set(self._selected)
         if self._selectable:
+            img = self._checkbox_images[1] if self._selected else self._checkbox_images[0]
             self._checkbox.config(
+                image=img,
                 state=tk.NORMAL,
                 takefocus=1,
                 cursor="hand2",
             )
         else:
             self._checkbox.config(
+                image=self._checkbox_images[2],
                 state=tk.DISABLED,
                 takefocus=0,
                 cursor="",

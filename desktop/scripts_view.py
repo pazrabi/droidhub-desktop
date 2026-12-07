@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from tkinter import ttk
 from typing import Any, Callable, Mapping, Sequence
 
-from desktop import theme
+from desktop import scrolling, theme
 from desktop.edit_shortcuts import bind_edit_shortcuts
 from desktop.readiness_scenario import FULL_DIAGNOSTICS, READINESS
 from desktop.scenario_registry import SCENARIOS, Scenario
@@ -118,9 +118,10 @@ class ScriptsView(ttk.Frame):
     # -------------------------------------------------------------------------
 
     def _create_widgets(self, *, on_new_run: Callable[[], None] | None) -> None:
-        # Корневой контейнер с прокруткой для надежного отображения на любых экранах
+        # Корневой контейнер с overlay-прокруткой
         self._canvas = tk.Canvas(self, background=theme.BACKGROUND, highlightthickness=0)
-        self._scrollbar = ttk.Scrollbar(self, orient=tk.VERTICAL, command=self._canvas.yview)
+        self._scrollbar = scrolling.attach_scrollbar(self._canvas)
+        scrolling.enable_canvas_scroll(self._canvas)
         self._content = ttk.Frame(self._canvas)
 
         self._content.bind(
@@ -132,17 +133,11 @@ class ScriptsView(ttk.Frame):
             "<Configure>",
             lambda e: self._canvas.itemconfig(self._window_id, width=e.width),
         )
-        self._canvas.configure(yscrollcommand=self._scrollbar.set)
 
         self._canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        self._scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
 
-        # 1. Первая карточка «Проверка готовности»
+        # 1. Первая карточка «Запуск сценария» / «Проверка готовности»
         self._build_readiness_card()
-
-        # Разделитель
-        sep = ttk.Separator(self._content, orient=tk.HORIZONTAL)
-        sep.pack(fill=tk.X, padx=16, pady=12)
 
         # 2. Вторая карточка «Ход и отчёт выполнения»
         self._run_report = ScriptRunReport(
@@ -154,40 +149,48 @@ class ScriptsView(ttk.Frame):
         self._run_report.pack(fill=tk.BOTH, expand=True, padx=16, pady=(6, 16))
 
     def _build_readiness_card(self) -> None:
-        """Создает первую карточку: Проверка готовности."""
-        self._card_readiness = ttk.LabelFrame(
+        """Создает первую карточку: Запуск сценария / Проверка готовности."""
+        self._card_readiness = ttk.Frame(
             self._content,
-            text=" Запуск сценария " if self.on_start_scenario else " Проверка готовности ",
-            padding="14 12 14 14",
+            style="Panel.TFrame",
+            padding=(16, 14),
         )
         self._card_readiness.pack(fill=tk.X, padx=16, pady=(12, 6))
 
         # Верхняя информационная полоса
-        header_bar = ttk.Frame(self._card_readiness)
+        header_bar = ttk.Frame(self._card_readiness, style="Surface.TFrame")
         header_bar.pack(fill=tk.X, pady=(0, 10))
 
         self._lbl_scenario_description = ttk.Label(
             header_bar,
             text="Сценарий проверки связи, версии ОС и заряда",
-            font=theme.BOLD_FONT,
-            style="Header.TLabel",
+            style="Title.Surface.TLabel",
+            wraplength=520,
+            justify=tk.LEFT,
         )
-        self._lbl_scenario_description.pack(side=tk.LEFT)
+        self._lbl_scenario_description.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self._card_readiness.bind(
+            "<Configure>",
+            lambda e: self._lbl_scenario_description.configure(wraplength=max(260, e.width - 48)),
+            add="+",
+        )
 
         # Область точного списка выбранных устройств
-        targets_header = ttk.Frame(self._card_readiness)
-        targets_header.pack(fill=tk.X, pady=(0, 4))
+        targets_header = ttk.Frame(self._card_readiness, style="Surface.TFrame")
+        targets_header.pack(fill=tk.X, pady=(0, 6))
         ttk.Label(
             targets_header,
             text="Выбранные телефоны",
-            font=theme.SMALL_FONT,
-            style="Status.TLabel",
+            style="Status.Surface.TLabel",
         ).pack(side=tk.LEFT)
         if self.on_choose_targets:
-            ttk.Button(targets_header, text="Выбрать телефоны…", command=self.on_choose_targets).pack(side=tk.RIGHT)
+            ttk.Button(
+                targets_header, text="Выбрать телефоны…",
+                style="Surface.TButton", command=self.on_choose_targets,
+            ).pack(side=tk.RIGHT)
 
         # Таблица выбранных телефонов
-        self._targets_table_frame = ttk.Frame(self._card_readiness)
+        self._targets_table_frame = ttk.Frame(self._card_readiness, style="Surface.TFrame")
         self._targets_table_frame.pack(fill=tk.X, pady=(0, 10))
 
         self._targets_tree = ttk.Treeview(
@@ -206,32 +209,32 @@ class ScriptsView(ttk.Frame):
         self._targets_tree.column("model", width=140, minwidth=100, anchor=tk.W)
         self._targets_tree.column("battery", width=80, minwidth=60, anchor=tk.CENTER)
         self._targets_tree.column("status", width=180, minwidth=120, anchor=tk.W)
-        target_scroll = ttk.Scrollbar(
-            self._targets_table_frame, orient=tk.VERTICAL, command=self._targets_tree.yview,
-        )
-        target_scroll.pack(side=tk.RIGHT, fill=tk.Y)
-        self._targets_tree.configure(yscrollcommand=target_scroll.set)
         self._targets_tree.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        scrolling.attach_scrollbar(self._targets_tree)
 
         self._lbl_empty_targets = ttk.Label(
             self._card_readiness,
-            text="⚠ В «Парке» не выбрано ни одного телефона. Выберите устройства для запуска.",
-            style="Warning.TLabel",
+            text="В «Парке» не выбрано ни одного телефона. Выберите устройства для запуска.",
+            style="Warning.Surface.TLabel",
         )
 
         # Сводка и список исключённых устройств
         self._lbl_targets_summary = ttk.Label(
             self._card_readiness,
             text="",
-            font=theme.SMALL_FONT,
-            style="Status.TLabel",
+            style="Status.Surface.TLabel",
         )
 
-        self._excluded_frame = ttk.LabelFrame(
+        self._excluded_frame = ttk.Frame(
             self._card_readiness,
-            text="Исключённые устройства (не войдут в запуск)",
-            padding="6 4 6 6",
+            style="Surface.TFrame",
+            padding=(0, 4, 0, 6),
         )
+        ttk.Label(
+            self._excluded_frame,
+            text="Исключённые устройства (не войдут в запуск)",
+            style="Status.Surface.TLabel",
+        ).pack(anchor=tk.W, pady=(0, 4))
         self._excluded_tree = ttk.Treeview(
             self._excluded_frame,
             columns=("device", "reason"),
@@ -243,24 +246,19 @@ class ScriptsView(ttk.Frame):
         self._excluded_tree.heading("reason", text="Причина исключения", anchor=tk.W)
         self._excluded_tree.column("device", width=200, minwidth=130, anchor=tk.W)
         self._excluded_tree.column("reason", width=300, minwidth=180, anchor=tk.W)
-        excluded_scroll = ttk.Scrollbar(
-            self._excluded_frame, orient=tk.VERTICAL, command=self._excluded_tree.yview,
-        )
-        excluded_scroll.pack(side=tk.RIGHT, fill=tk.Y)
-        self._excluded_tree.configure(yscrollcommand=excluded_scroll.set)
         self._excluded_tree.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        scrolling.attach_scrollbar(self._excluded_tree)
 
-        # Панель настройки порога заряда (0–100)
-        param_box = ttk.Frame(self._card_readiness, padding="4 6 4 6")
+        # Панель настройки параметров
+        param_box = ttk.Frame(self._card_readiness, style="Surface.TFrame", padding=(0, 6, 0, 8))
         param_box.pack(fill=tk.X, pady=(4, 8))
-        self._custom_options = ttk.Frame(param_box)
-        self._battery_options = ttk.Frame(param_box)
+        self._custom_options = ttk.Frame(param_box, style="Surface.TFrame")
+        self._battery_options = ttk.Frame(param_box, style="Surface.TFrame")
         self._battery_options.pack(fill=tk.X)
         lbl_threshold = ttk.Label(
             self._battery_options,
             text="Порог заряда (0–100%):",
-            font=theme.BOLD_FONT,
-            style="Header.TLabel",
+            style="Header.Surface.TLabel",
         )
         lbl_threshold.pack(side=tk.LEFT, padx=(0, 10))
 
@@ -277,45 +275,44 @@ class ScriptsView(ttk.Frame):
         self._lbl_battery_val = ttk.Label(
             self._battery_options,
             text="20%",
-            font=theme.BOLD_FONT,
+            style="Header.Surface.TLabel",
             width=5,
             anchor=tk.W,
         )
         self._lbl_battery_val.pack(side=tk.LEFT)
 
         # Панель подтверждения области и запуска
-        confirm_box = ttk.Frame(self._card_readiness, padding="4 6 4 2")
-        confirm_box.pack(fill=tk.X, pady=(6, 0))
+        confirm_box = ttk.Frame(self._card_readiness, style="Surface.TFrame", padding=(0, 6, 0, 0))
+        confirm_box.pack(fill=tk.X, pady=(4, 0))
 
         self._chk_confirm = ttk.Checkbutton(
             confirm_box,
             text="Подтверждаю область запуска (0 устройств)",
             variable=self._scope_confirmed_var,
             command=self._on_confirm_toggled,
-            style="TCheckbutton",
+            style="Surface.TCheckbutton",
         )
         self._chk_confirm.pack(side=tk.LEFT, padx=(0, 14))
 
         self._lbl_confirm_warning = ttk.Label(
             confirm_box,
             text="",
-            style="Warning.TLabel",
-            font=theme.SMALL_FONT,
+            style="Warning.Surface.TLabel",
         )
         self._lbl_confirm_warning.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
         self._btn_start = ttk.Button(
             confirm_box,
             text="Запустить проверку",
-            style="Primary.TButton",
+            style="Surface.Primary.TButton",
             command=self.start_run,
         )
         self._btn_start.pack(side=tk.RIGHT, padx=(8, 0))
 
         self._btn_cancel = ttk.Button(
             confirm_box,
-            text="⏹ Отмена",
-            style="Danger.TButton",
+            text="Отмена",
+            style="Surface.Danger.TButton",
             command=self.cancel_run,
             state="disabled",
         )
@@ -351,20 +348,21 @@ class ScriptsView(ttk.Frame):
 
     def _build_custom_options(self, scenario: Scenario) -> None:
         for name, parameter in scenario.parameters.items():
-            row = ttk.Frame(self._custom_options)
-            row.pack(fill=tk.X)
+            row = ttk.Frame(self._custom_options, style="Surface.TFrame")
+            row.pack(fill=tk.X, pady=4)
             label = parameter.label or name
             if isinstance(parameter.default, bool):
                 variable = tk.BooleanVar(master=row, value=parameter.default)
-                control = ttk.Checkbutton(row, text=label, variable=variable)
+                control = ttk.Checkbutton(row, text=label, variable=variable, style="Surface.TCheckbutton")
             elif parameter.choices is not None:
                 variable = tk.StringVar(master=row, value=str(parameter.default))
-                ttk.Label(row, text=label).pack(side=tk.LEFT, padx=(0, 8))
+                ttk.Label(row, text=label, style="Surface.TLabel").pack(side=tk.LEFT, padx=(0, 8))
                 control = ttk.Combobox(
                     row,
                     textvariable=variable,
                     values=parameter.choices,
                     state="readonly",
+                    style="Surface.TCombobox",
                 )
             elif (
                 isinstance(parameter.default, int)
@@ -372,7 +370,7 @@ class ScriptsView(ttk.Frame):
                 and parameter.maximum is not None
             ):
                 variable = tk.StringVar(master=row, value=str(parameter.default))
-                ttk.Label(row, text=label).pack(side=tk.LEFT, padx=(0, 8))
+                ttk.Label(row, text=label, style="Surface.TLabel").pack(side=tk.LEFT, padx=(0, 8))
                 control = ttk.Spinbox(
                     row,
                     from_=parameter.minimum,
@@ -383,8 +381,8 @@ class ScriptsView(ttk.Frame):
                 bind_edit_shortcuts(control)
             else:
                 variable = tk.StringVar(master=row, value=str(parameter.default))
-                ttk.Label(row, text=label).pack(side=tk.LEFT, padx=(0, 8))
-                control = ttk.Entry(row, textvariable=variable)
+                ttk.Label(row, text=label, style="Surface.TLabel").pack(side=tk.LEFT, padx=(0, 8))
+                control = ttk.Entry(row, textvariable=variable, style="Surface.TEntry")
                 bind_edit_shortcuts(control)
             variable.trace_add("write", lambda *_: self._invalidate_confirmation())
             control.pack(side=tk.LEFT)
@@ -392,7 +390,7 @@ class ScriptsView(ttk.Frame):
             self._custom_controls.append(control)
             if name == "account_entry_id" and self._get_saved_account is not None:
                 picker = ttk.Button(
-                    row, text="Из Хранилища…",
+                    row, text="Из Хранилища…", style="Surface.TButton",
                     command=lambda entry=control, field=variable: self._use_saved_account(entry, field),
                 )
                 picker.pack(side=tk.LEFT, padx=(8, 0))

@@ -339,16 +339,16 @@ class USBSection:
             fb = self.launch_queue.get_feedback(dev.serial) if hasattr(self, "launch_queue") and self.launch_queue else None
 
             if is_running:
-                scrcpy_status = "🟢 Запущен"
+                scrcpy_status = "● Запущен"
             elif hasattr(self, "launch_queue") and self.launch_queue and self.launch_queue.is_queued_or_launching(dev.serial):
                 if fb and fb.state == "launching":
-                    scrcpy_status = "🚀 Запуск…"
+                    scrcpy_status = "● Запуск…"
                 else:
-                    scrcpy_status = "⏳ В очереди"
+                    scrcpy_status = "○ В очереди"
             elif fb and fb.state == "failed":
-                scrcpy_status = "❌ Сбой"
+                scrcpy_status = "✕ Сбой"
             else:
-                scrcpy_status = "⚪ Остановлен"
+                scrcpy_status = "○ Остановлен"
 
             is_checked = dev.serial in self.checked_serials
             check_mark = "[✓]" if is_checked else "[ ]"

@@ -1,15 +1,4 @@
-"""Компактная карточка одного телефона (PhoneCardView) для вкладки «Парк».
-
-Реализована на базе Tkinter/ttk в теме DroidHub в соответствии со стратегией
-docs/desktop-strategy.md. Показывает состояние выбранного телефона:
-- раздельное отображение маршрутов USB и Hub;
-- заряд батареи (прочерк при отсутствии, пометка «старые данные» при battery_stale);
-- причину недоступности проверки или экрана;
-- кнопки «Диагностика» и «Экран» с учётом can_check и can_open_screen;
-- кнопку «Отчёт» и переименование;
-- пустое состояние «Выберите телефон в Парке» при set_phone(None);
-- адаптацию под компактную ширину и клавиатурные команды.
-"""
+"""Правый плавающий инспектор одного телефона (PhoneCardView) для вкладки «Парк»."""
 
 from __future__ import annotations
 
@@ -21,12 +10,7 @@ from desktop import theme
 
 
 class PhoneCardView(ttk.Frame):
-    """Виджет детальной компактной карточки выбранного телефона.
-
-    Контракт:
-        PhoneCardView(parent, *, on_check, on_open_screen, on_diagnostics, on_rename)
-        set_phone(snapshot: Mapping[str, Any] | None)
-    """
+    """Детальная карточка выбранного телефона в правом плавающем инспекторе."""
 
     def __init__(
         self,
@@ -39,6 +23,7 @@ class PhoneCardView(ttk.Frame):
         on_network: Callable[[str], None] | None = None,
         **kwargs: Any,
     ) -> None:
+        kwargs.setdefault("style", "Surface.TFrame")
         super().__init__(parent, **kwargs)
         self.on_check = on_check
         self.on_open_screen = on_open_screen
@@ -52,208 +37,142 @@ class PhoneCardView(ttk.Frame):
         self._bind_keys()
         self._render_view()
 
-    # -------------------------------------------------------------------------
-    # Построение интерфейса
-    # -------------------------------------------------------------------------
-
     def _create_widgets(self) -> None:
-        self._card = ttk.Frame(self, padding=(8, 7))
+        self._card = ttk.Frame(self, style="Surface.TFrame")
         self._card.pack(fill=tk.BOTH, expand=True)
-        ttk.Label(self._card, text="Карточка телефона", style="Header.TLabel").pack(anchor=tk.W, pady=(0, 4))
 
+        self._empty_frame = ttk.Frame(self._card, style="Surface.TFrame")
         self._empty_label = ttk.Label(
-            self._card, text="Выберите телефон в Парке", style="Status.TLabel",
+            self._empty_frame,
+            text="Выберите телефон в сетке",
+            style="Status.Surface.TLabel",
+            justify=tk.CENTER,
         )
+        self._empty_label.place(relx=0.5, rely=0.45, anchor="center")
 
-        # 2. Рабочее содержимое карточки
-        self._content_frame = ttk.Frame(self._card)
+        self._content_frame = ttk.Frame(self._card, style="Surface.TFrame")
 
-        # Заголовочная строка: Имя, модель и кнопка переименования
-        title_line = ttk.Frame(self._content_frame)
+        # Шапка: имя, кнопка «Имя…», статус-пилюля
+        title_line = ttk.Frame(self._content_frame, style="Surface.TFrame")
         title_line.pack(fill=tk.X, pady=(0, 4))
 
         self._lbl_name = ttk.Label(
             title_line,
             text="",
-            font=theme.BOLD_FONT,
-            style="Header.TLabel",
+            style="Title.Surface.TLabel",
         )
-        self._lbl_name.configure(wraplength=190)
+        self._lbl_name.configure(wraplength=150)
+
+        self._lbl_busy = ttk.Label(
+            title_line,
+            text="",
+            style="Success.Badge.TLabel",
+        )
+        self._lbl_busy.pack(side=tk.RIGHT, padx=(6, 0))
 
         self._btn_rename = ttk.Button(
             title_line,
             text="Имя…",
-            style="Compact.TButton",
+            style="Surface.Quiet.TButton",
             command=self._handle_rename,
         )
         self._btn_rename.pack(side=tk.RIGHT)
         self._lbl_name.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
-        # Вторая строка: Модель и Device ID
+        # Подзаголовок: модель и серийный номер
         self._lbl_device_info = ttk.Label(
             self._content_frame,
             text="",
-            font=theme.SMALL_FONT,
-            style="Status.TLabel",
-            wraplength=270,
+            style="Status.Surface.TLabel",
+            wraplength=240,
         )
-        self._lbl_device_info.pack(anchor=tk.W, pady=(0, 4))
+        self._lbl_device_info.pack(anchor=tk.W, pady=(0, 10))
 
-        # Группы и последнее наблюдение
-        meta_line = ttk.Frame(self._content_frame)
-        meta_line.pack(fill=tk.X, pady=(0, 4))
+        tk.Frame(self._content_frame, height=1, bg=theme.BORDER_SUBTLE).pack(fill=tk.X, pady=(0, 10))
 
-        self._lbl_groups = ttk.Label(
-            meta_line,
-            text="",
-            font=theme.SMALL_FONT,
-            style="Status.TLabel",
-        )
-        self._lbl_groups.pack(side=tk.LEFT)
+        # 2-колоночная сетка метаданных
+        meta_grid = ttk.Frame(self._content_frame, style="Surface.TFrame")
+        meta_grid.pack(fill=tk.X, pady=(0, 8))
+        meta_grid.columnconfigure(0, minsize=82)
+        meta_grid.columnconfigure(1, weight=1)
 
-        self._lbl_busy = ttk.Label(
-            meta_line,
-            text="",
-            font=theme.BADGE_FONT,
-            style="Badge.TLabel",
-        )
-        self._lbl_busy.pack(side=tk.RIGHT)
+        def add_meta_row(row: int, label: str) -> ttk.Label:
+            ttk.Label(meta_grid, text=label, style="Status.Surface.TLabel", anchor=tk.W).grid(
+                row=row, column=0, sticky="nw", pady=3, padx=(0, 8),
+            )
+            val = ttk.Label(meta_grid, text="", style="Surface.TLabel", anchor=tk.W)
+            val.grid(row=row, column=1, sticky="ew", pady=3)
+            return val
 
-        # Разделитель
-        sep1 = tk.Frame(self._content_frame, height=1, bg=theme.BORDER_SUBTLE)
-        sep1.pack(fill=tk.X, pady=(0, 4))
+        self._lbl_groups = add_meta_row(0, "Группы")
+        self._lbl_usb_state = add_meta_row(1, "USB")
+        self._lbl_hub_state = add_meta_row(2, "Hub")
+        self._lbl_battery = add_meta_row(3, "Заряд")
+        self._lbl_tools = add_meta_row(4, "Инструменты")
+        self._lbl_last_seen = add_meta_row(5, "Наблюдение")
+        self._last_seen_key_label = meta_grid.grid_slaves(row=5, column=0)[0]
 
-        # Блок маршрутов: USB и Hub раздельно
-        routes_box = ttk.Frame(self._content_frame)
-        routes_box.pack(fill=tk.X, pady=(0, 3))
-
-        # Маршрут USB
-        usb_line = ttk.Frame(routes_box)
-        usb_line.pack(fill=tk.X, pady=1)
-
-        lbl_usb_prefix = ttk.Label(
-            usb_line,
-            text="USB:",
-            font=theme.BOLD_FONT,
-            width=5,
-            anchor=tk.W,
-        )
-        lbl_usb_prefix.pack(side=tk.LEFT)
-
-        self._lbl_usb_state = ttk.Label(
-            usb_line,
-            text="",
-            font=theme.SMALL_FONT,
-        )
-        self._lbl_usb_state.pack(side=tk.LEFT, fill=tk.X, expand=True)
-
-        # Маршрут Hub
-        hub_line = ttk.Frame(routes_box)
-        hub_line.pack(fill=tk.X, pady=1)
-
-        lbl_hub_prefix = ttk.Label(
-            hub_line,
-            text="Hub:",
-            font=theme.BOLD_FONT,
-            width=5,
-            anchor=tk.W,
-        )
-        lbl_hub_prefix.pack(side=tk.LEFT)
-
-        self._lbl_hub_state = ttk.Label(
-            hub_line,
-            text="",
-            font=theme.SMALL_FONT,
-        )
-        self._lbl_hub_state.pack(side=tk.LEFT, fill=tk.X, expand=True)
-
-        self._lbl_tools = ttk.Label(routes_box, style="Status.TLabel")
-        self._lbl_tools.pack(anchor=tk.W, pady=1)
-
-        # Заряд батареи
-        battery_line = ttk.Frame(routes_box)
-        battery_line.pack(fill=tk.X, pady=1)
-
-        lbl_bat_prefix = ttk.Label(
-            battery_line,
-            text="Заряд:",
-            font=theme.BOLD_FONT,
-            width=5,
-            anchor=tk.W,
-        )
-        lbl_bat_prefix.pack(side=tk.LEFT)
-
-        self._lbl_battery = ttk.Label(
-            battery_line,
-            text="",
-            font=theme.SMALL_FONT,
-        )
-        self._lbl_battery.pack(side=tk.LEFT, fill=tk.X, expand=True)
-
-        # Блок последнего наблюдения (last_seen)
-        self._lbl_last_seen = ttk.Label(
-            routes_box,
-            text="",
-            font=theme.SMALL_FONT,
-            style="Status.TLabel",
-        )
-        self._lbl_last_seen.pack(anchor=tk.W, pady=(2, 0))
-
-        # Разделитель
-        sep2 = tk.Frame(self._content_frame, height=1, bg=theme.BORDER_SUBTLE)
-        sep2.pack(fill=tk.X, pady=3)
-
-        # Блок причины недоступности или ошибки
-        self._reason_frame = ttk.Frame(self._content_frame, padding="6 4 6 4")
-        self._lbl_reason = ttk.Label(
+        # Блок причины недоступности (показывается только при наличии проблемы)
+        self._reason_frame = ttk.Frame(self._content_frame, style="Alert.Warning.TFrame", padding=(10, 8))
+        self._lbl_reason = tk.Label(
             self._reason_frame,
             text="",
             font=theme.SMALL_FONT,
-            style="Warning.TLabel",
-            wraplength=260,
+            fg=theme.WARNING,
+            bg=theme.WARNING_BG,
+            wraplength=220,
             justify=tk.LEFT,
+            anchor="w",
         )
         self._lbl_reason.pack(fill=tk.X)
 
-        # Панель действий: Диагностика, Экран, Отчёт
-        self._actions_frame = ttk.Frame(self._content_frame)
-        self._actions_frame.pack(fill=tk.X, side=tk.BOTTOM, pady=(6, 0))
-
-        self._btn_check = ttk.Button(
-            self._actions_frame,
-            text="Диагностика",
-            style="Compact.TButton",
-            command=self._handle_check,
-        )
-        self._btn_check.pack(side=tk.LEFT, padx=(0, 4), expand=True, fill=tk.X)
+        # Нижняя панель действий на всю ширину
+        self._actions_frame = ttk.Frame(self._content_frame, style="Surface.TFrame")
+        self._actions_frame.pack(fill=tk.X, side=tk.BOTTOM, pady=(10, 0))
 
         self._btn_screen = ttk.Button(
             self._actions_frame,
-            text="Экран",
-            style="Compact.TButton",
+            text="Открыть экран",
+            style="Surface.Primary.TButton",
             command=self._handle_open_screen,
         )
-        self._btn_screen.pack(side=tk.LEFT, padx=(0, 4), expand=True, fill=tk.X)
+        self._btn_screen.pack(fill=tk.X, pady=(0, 6))
+
+        mid_row = ttk.Frame(self._actions_frame, style="Surface.TFrame")
+        mid_row.pack(fill=tk.X, pady=(0, 6))
+        mid_row.columnconfigure(0, weight=1, uniform="act")
+        mid_row.columnconfigure(1, weight=1, uniform="act")
+
+        self._btn_check = ttk.Button(
+            mid_row,
+            text="Проверить",
+            style="Surface.TButton",
+            command=self._handle_check,
+        )
+        self._btn_check.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+
+        self._btn_network = ttk.Button(
+            mid_row,
+            text="Сеть…",
+            style="Surface.TButton",
+            command=self._handle_network,
+        )
+        if self.on_network is not None:
+            self._btn_network.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+        else:
+            self._btn_check.grid(row=0, column=0, columnspan=2, sticky="ew")
 
         self._btn_diag = ttk.Button(
             self._actions_frame,
-            text="Отчёт",
-            style="Compact.TButton",
+            text="Экспорт отчёта…",
+            style="Surface.Quiet.TButton",
             command=self._handle_diagnostics,
         )
-        self._btn_diag.pack(side=tk.LEFT, expand=True, fill=tk.X)
-
-        if self.on_network is not None:
-            self._btn_network = ttk.Button(
-                self._content_frame, text="Сеть Android…", style="Compact.TButton",
-                command=self._handle_network,
-            )
-            self._btn_network.pack(side=tk.BOTTOM, fill=tk.X, pady=(3, 0))
+        self._btn_diag.pack(fill=tk.X)
 
         self.bind("<Configure>", self._on_configure)
 
     def _bind_keys(self) -> None:
-        """Привязывает клавиатурные команды для быстрого вызова действий."""
         self.bind("<Key-c>", lambda _: self._handle_check())
         self.bind("<Key-C>", lambda _: self._handle_check())
         self.bind("<Key-s>", lambda _: self._handle_open_screen())
@@ -264,15 +183,12 @@ class PhoneCardView(ttk.Frame):
         self.bind("<Key-R>", lambda _: self._handle_rename())
 
     def _on_configure(self, event: tk.Event) -> None:
-        """Подстраивает wraplength текстовых меток под ширину виджета."""
-        wrap_width = max(180, event.width - 40)
+        wrap_width = max(140, event.width - 36)
         self._lbl_reason.configure(wraplength=wrap_width)
         self._lbl_device_info.configure(wraplength=wrap_width)
-        self._lbl_groups.configure(wraplength=wrap_width)
-
-    # -------------------------------------------------------------------------
-    # Обработчики действий
-    # -------------------------------------------------------------------------
+        meta_wrap = max(100, wrap_width - 82)
+        self._lbl_groups.configure(wraplength=meta_wrap)
+        self._lbl_tools.configure(wraplength=meta_wrap)
 
     def _get_target_id(self) -> str | None:
         if not self._snapshot:
@@ -304,17 +220,13 @@ class PhoneCardView(ttk.Frame):
         if dev_id and self.on_rename:
             self.on_rename(dev_id)
 
-    # -------------------------------------------------------------------------
-    # Отрисовка
-    # -------------------------------------------------------------------------
-
     def _render_view(self) -> None:
         if self._snapshot is None:
             self._content_frame.pack_forget()
-            self._empty_label.pack(anchor=tk.W, pady=(0, 3))
+            self._empty_frame.pack(fill=tk.BOTH, expand=True)
             return
 
-        self._empty_label.pack_forget()
+        self._empty_frame.pack_forget()
         self._content_frame.pack(fill=tk.BOTH, expand=True)
 
         snap = self._snapshot
@@ -332,25 +244,18 @@ class PhoneCardView(ttk.Frame):
         can_open_screen = snap.get("can_open_screen") is True
         reason = snap.get("reason")
 
-        # 1. Заголовок и модель
         self._lbl_name.configure(text=str(name))
         info_str = f"{model} · {device_id}" if model else device_id
         self._lbl_device_info.configure(text=info_str)
 
-        # 2. Группы
-        if groups:
-            groups_str = f"Группы: {', '.join(str(g) for g in groups)}"
-        else:
-            groups_str = "Без группы"
-        self._lbl_groups.configure(text=groups_str)
+        groups_str = ", ".join(str(g) for g in groups) if groups else "Без группы"
+        self._lbl_groups.configure(text=groups_str, style="Surface.TLabel" if groups else "Status.Surface.TLabel")
 
-        # Статус занятости
         if busy:
-            self._lbl_busy.configure(text="ЗАНЯТ", style="Warning.TLabel")
+            self._lbl_busy.configure(text="Занят", style="Warning.Badge.TLabel")
         else:
-            self._lbl_busy.configure(text="СВОБОДЕН", style="Success.TLabel")
+            self._lbl_busy.configure(text="Свободен", style="Success.Badge.TLabel")
 
-        # 3. Маршруты USB и Hub (раздельно)
         self._lbl_usb_state.configure(
             text=str(usb_state),
             style=self._get_route_style(str(usb_state)),
@@ -360,133 +265,101 @@ class PhoneCardView(ttk.Frame):
             style=self._get_route_style(str(hub_state)),
         )
         tools = []
-        for key, name in (("adb_available", "ADB"), ("scrcpy_available", "scrcpy")):
+        for key, tool_name in (("adb_available", "ADB"), ("scrcpy_available", "scrcpy")):
             if key in snap:
-                tools.append(f"{name} {'найден' if snap[key] else 'не найден'}")
-        self._lbl_tools.configure(text=" · ".join(tools))
+                tools.append(f"{tool_name} {'найден' if snap[key] else 'не найден'}")
+        self._lbl_tools.configure(text=" · ".join(tools) if tools else "—", style="Status.Surface.TLabel")
 
-        # 4. Заряд батареи
         if battery is None:
             bat_text = "—"
-            bat_style = "Status.TLabel"
+            bat_style = "Status.Surface.TLabel"
+        elif battery_stale:
+            bat_text = f"{battery}% · старые данные"
+            bat_style = "Warning.Surface.TLabel"
         else:
-            if battery_stale:
-                bat_text = f"{battery}% · старые данные"
-                bat_style = "Warning.TLabel"
-            else:
-                bat_text = f"{battery}%"
-                bat_style = "Success.TLabel" if battery >= 20 else "Danger.TLabel"
-
+            bat_text = f"{battery}%"
+            bat_style = "Success.Surface.TLabel" if battery >= 20 else "Danger.Surface.TLabel"
         self._lbl_battery.configure(text=bat_text, style=bat_style)
 
-        # 5. Время последнего наблюдения
         if last_seen:
-            self._lbl_last_seen.configure(text=f"Наблюдение: {last_seen}")
-            self._lbl_last_seen.pack(anchor=tk.W, pady=(2, 0))
+            self._lbl_last_seen.configure(text=str(last_seen))
+            self._last_seen_key_label.grid()
+            self._lbl_last_seen.grid()
         else:
-            self._lbl_last_seen.pack_forget()
+            self._last_seen_key_label.grid_remove()
+            self._lbl_last_seen.grid_remove()
 
-        # 6. Причина недоступности или предупреждение
         if reason:
-            self._reason_frame.pack(fill=tk.X, pady=(4, 6))
-            self._lbl_reason.configure(text=f"⚠ {reason}")
+            self._reason_frame.pack(fill=tk.X, pady=(6, 4))
+            self._lbl_reason.configure(text=str(reason))
         else:
             self._reason_frame.pack_forget()
             self._lbl_reason.configure(text="")
 
-        # 7. Доступность кнопок действий
         self._btn_check.configure(state="normal" if can_check else "disabled")
-
         if self.on_network is not None:
             self._btn_network.configure(state="normal" if snap.get("can_configure_network") else "disabled")
-
-        if can_open_screen:
-            self._btn_screen.configure(state="normal")
-        else:
-            self._btn_screen.configure(state="disabled")
+        self._btn_screen.configure(state="normal" if can_open_screen else "disabled")
 
     @staticmethod
     def _get_route_style(state_str: str) -> str:
         s = state_str.lower()
         if any(err in s for err in ("отключ", "нет связи", "офлайн", "offline", "недоступен")):
-            return "Danger.TLabel"
+            return "Danger.Surface.TLabel"
         if any(warning in s for warning in (
             "авторизац", "unauthorized", "старые данные", "не подтверждён", "неоднозначная",
         )):
-            return "Warning.TLabel"
+            return "Warning.Surface.TLabel"
         if any(ok in s for ok in ("готов", "подключён", "онлайн", "online")):
-            return "Success.TLabel"
-        return "Status.TLabel"
-
-    # -------------------------------------------------------------------------
-    # Публичный контракт
-    # -------------------------------------------------------------------------
+            return "Success.Surface.TLabel"
+        return "Status.Surface.TLabel"
 
     def set_phone(self, snapshot: Mapping[str, Any] | None) -> None:
-        """Принимает снимок выбранного телефона или None для сброса."""
-        if snapshot is None:
-            self._snapshot = None
-        else:
-            self._snapshot = dict(snapshot)
-
+        self._snapshot = None if snapshot is None else dict(snapshot)
         self._render_view()
 
     def get_phone(self) -> dict[str, Any] | None:
-        """Возвращает копию текущего снимка телефона."""
-        if self._snapshot is None:
-            return None
-        return dict(self._snapshot)
+        return None if self._snapshot is None else dict(self._snapshot)
 
     def get_device_id(self) -> str | None:
-        """Возвращает device_id текущего телефона."""
         return self._get_target_id()
 
     def get_battery_text(self) -> str:
-        """Возвращает отображаемый текст заряда батареи."""
         return self._lbl_battery.cget("text")
 
     def get_usb_text(self) -> str:
-        """Возвращает отображаемый статус маршрута USB."""
         return self._lbl_usb_state.cget("text")
 
     def get_hub_text(self) -> str:
-        """Возвращает отображаемый статус маршрута Hub."""
         return self._lbl_hub_state.cget("text")
 
     def get_reason_text(self) -> str:
-        """Возвращает отображаемый текст причины недоступности."""
         if self._reason_frame.winfo_manager() != "pack":
             return ""
         return self._lbl_reason.cget("text")
 
     def is_empty_state_visible(self) -> bool:
-        """True, если отображается пустое состояние («Выберите телефон в Парке»)."""
-        return self._empty_label.winfo_manager() == "pack"
+        return self._empty_frame.winfo_manager() == "pack"
 
     def is_check_enabled(self) -> bool:
-        """True, если кнопка «Диагностика» активна."""
         return str(self._btn_check.cget("state")) == "normal"
 
     def is_open_screen_enabled(self) -> bool:
-        """True, если кнопка «Открыть экран» активна."""
         return str(self._btn_screen.cget("state")) == "normal"
 
     def trigger_check(self) -> bool:
-        """Вызывает действие проверки, если разрешено."""
         if self.is_check_enabled():
             self._handle_check()
             return True
         return False
 
     def trigger_open_screen(self) -> bool:
-        """Вызывает открытие экрана, если разрешено."""
         if self.is_open_screen_enabled():
             self._handle_open_screen()
             return True
         return False
 
     def trigger_diagnostics(self) -> bool:
-        """Вызывает диагностику телефона."""
         dev_id = self._get_target_id()
         if dev_id:
             self._handle_diagnostics()
@@ -494,7 +367,6 @@ class PhoneCardView(ttk.Frame):
         return False
 
     def trigger_rename(self) -> bool:
-        """Вызывает диалог переименования."""
         dev_id = self._get_target_id()
         if dev_id:
             self._handle_rename()

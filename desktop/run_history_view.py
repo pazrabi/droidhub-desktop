@@ -17,7 +17,7 @@ from datetime import datetime
 from tkinter import ttk
 from typing import Any, Callable, Mapping, Sequence
 
-from desktop import theme
+from desktop import scrolling, theme
 from desktop.scenario_registry import SCENARIOS
 
 # Человекочитаемые наименования сценариев
@@ -37,7 +37,7 @@ STATUS_NAMES: dict[str, str] = {
     "queued": "◷ В очереди",
 }
 STATUS_COLORS = {
-    "succeeded": theme.ACCENT,
+    "succeeded": theme.SUCCESS,
     "failed": theme.DANGER,
     "partial": theme.WARNING,
     "cancelled": theme.MUTED,
@@ -111,16 +111,15 @@ class RunHistoryView(ttk.Frame):
 
     def _create_widgets(self) -> None:
         # Верхняя панель заголовка и действий
-        self._toolbar = ttk.Frame(self, padding="8 8 8 6")
+        self._toolbar = ttk.Frame(self, padding=(12, 12, 12, 10))
         self._toolbar.pack(fill=tk.X, side=tk.TOP)
 
         self._title_label = ttk.Label(
             self._toolbar,
-            text="ИСТОРИЯ ЗАПУСКОВ",
-            font=theme.BOLD_FONT,
-            style="Header.TLabel",
+            text="История запусков",
+            style="Title.TLabel",
         )
-        self._title_label.pack(side=tk.LEFT, padx=(4, 12))
+        self._title_label.pack(side=tk.LEFT, padx=(0, 10))
 
         self._lbl_count = ttk.Label(
             self._toolbar,
@@ -128,16 +127,32 @@ class RunHistoryView(ttk.Frame):
             font=theme.SMALL_FONT,
             style="Status.TLabel",
         )
-        self._lbl_count.pack(side=tk.LEFT, padx=(0, 10))
+        self._lbl_count.pack(side=tk.LEFT, padx=(0, 12))
+
+        self._search_var = tk.StringVar(self)
+        self._search_entry = ttk.Entry(self._toolbar, textvariable=self._search_var, width=14, style="Search.TEntry")
+        self._search_entry.pack(side=tk.LEFT, padx=(0, 6))
+        self._search_var.trace_add("write", lambda *_: self._render_view())
+
+        self._status_filter_var = tk.StringVar(self, value="Все статусы")
+        self._status_combo = ttk.Combobox(
+            self._toolbar,
+            textvariable=self._status_filter_var,
+            values=("Все статусы", *STATUS_NAMES.values()),
+            state="readonly",
+            width=14,
+        )
+        self._status_combo.pack(side=tk.LEFT)
+        self._status_filter_var.trace_add("write", lambda *_: self._render_view())
 
         # Кнопка «Обновить»
         self._btn_refresh = ttk.Button(
             self._toolbar,
-            text="⟳ Обновить",
+            text="Обновить",
             style="Quiet.TButton",
             command=self._handle_refresh,
         )
-        self._btn_refresh.pack(side=tk.RIGHT, padx=(4, 2))
+        self._btn_refresh.pack(side=tk.RIGHT, padx=(4, 0))
 
         # Кнопка «Открыть отчёт»
         self._btn_open = ttk.Button(
@@ -149,7 +164,7 @@ class RunHistoryView(ttk.Frame):
         )
         self._btn_open.pack(side=tk.RIGHT, padx=(4, 6))
         self._btn_export = ttk.Button(
-            self._toolbar, text="Экспорт диагностики…", command=self._export_selected, state="disabled",
+            self._toolbar, text="Экспорт диагностики…", style="TButton", command=self._export_selected, state="disabled",
         )
         if self.on_export:
             self._btn_export.pack(side=tk.RIGHT, padx=(4, 0))
@@ -173,9 +188,9 @@ class RunHistoryView(ttk.Frame):
         )
         self._btn_retry_error.pack(side=tk.RIGHT, padx=(8, 0))
 
-        # Основная область таблицы
-        self._table_frame = ttk.Frame(self, padding="8 0 8 0")
-        self._table_frame.pack(fill=tk.BOTH, expand=True, side=tk.TOP)
+        # Основная область таблицы в скруглённой карточке
+        self._table_frame = ttk.Frame(self, style="Panel.TFrame", padding=10)
+        self._table_frame.pack(fill=tk.BOTH, expand=True, side=tk.TOP, padx=12)
 
         columns = ("created_at", "scenario", "status", "targets", "run_id")
         self.tree = ttk.Treeview(
@@ -192,30 +207,23 @@ class RunHistoryView(ttk.Frame):
         self.tree.heading("targets", text="Телефоны", anchor=tk.CENTER)
         self.tree.heading("run_id", text="ID запуска", anchor=tk.W)
 
-        self.tree.column("created_at", width=170, minwidth=140, stretch=False, anchor=tk.W)
-        self.tree.column("scenario", width=180, minwidth=130, stretch=True, anchor=tk.W)
+        self.tree.column("created_at", width=165, minwidth=140, stretch=False, anchor=tk.W)
+        self.tree.column("scenario", width=185, minwidth=130, stretch=True, anchor=tk.W)
         self.tree.column("status", width=140, minwidth=110, stretch=False, anchor=tk.W)
         self.tree.column("targets", width=110, minwidth=80, stretch=False, anchor=tk.CENTER)
-        self.tree.column("run_id", width=190, minwidth=120, stretch=True, anchor=tk.W)
+        self.tree.column("run_id", width=110, minwidth=90, stretch=False, anchor=tk.W)
         for status, color in STATUS_COLORS.items():
             self.tree.tag_configure(status, foreground=color)
 
-        self._scrollbar = ttk.Scrollbar(
-            self._table_frame,
-            orient=tk.VERTICAL,
-            command=self.tree.yview,
-        )
-        self.tree.configure(yscrollcommand=self._scrollbar.set)
-
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        self._scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        self._scrollbar = scrolling.attach_scrollbar(self.tree)
 
         # Плашка пустого состояния
         self._empty_label = ttk.Label(
             self._table_frame,
             text="История запусков пуста.\nЗапустите сценарий во вкладке «Скрипты» для сохранения отчётов.",
             font=theme.BODY_FONT,
-            style="Status.TLabel",
+            style="Status.Surface.TLabel",
             justify=tk.CENTER,
         )
 
@@ -296,14 +304,15 @@ class RunHistoryView(ttk.Frame):
         # Отображение пустого состояния или списка
         if not self._runs and self._last_error is None:
             self.tree.pack_forget()
-            self._scrollbar.pack_forget()
             self._empty_label.pack(fill=tk.BOTH, expand=True, pady=40)
             self._lbl_count.configure(text="Всего: 0")
         else:
             self._empty_label.pack_forget()
             self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-            self._scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-            self._lbl_count.configure(text=f"Всего: {len(self._runs)}")
+
+            query = self._search_var.get().strip().casefold() if hasattr(self, "_search_var") else ""
+            status_filter = self._status_filter_var.get() if hasattr(self, "_status_filter_var") else "Все статусы"
+            shown = 0
 
             for run in self._runs:
                 run_id = str(run.get("run_id", ""))
@@ -319,6 +328,12 @@ class RunHistoryView(ttk.Frame):
                 if run.get("parent_run_id"):
                     scenario_title = f"{scenario_title} (повтор)"
 
+                if status_filter != "Все статусы" and status_title != status_filter:
+                    continue
+                if query and query not in f"{scenario_title} {status_title} {run_id}".casefold():
+                    continue
+                shown += 1
+
                 self.tree.insert(
                     "",
                     tk.END,
@@ -332,6 +347,11 @@ class RunHistoryView(ttk.Frame):
                         run_id,
                     ),
                 )
+
+            if shown != len(self._runs):
+                self._lbl_count.configure(text=f"Показано {shown} из {len(self._runs)}")
+            else:
+                self._lbl_count.configure(text=f"Всего: {len(self._runs)}")
 
         # Восстановление выделения по run_id, если запись ещё видна
         if previously_selected and previously_selected in self._runs_by_id:

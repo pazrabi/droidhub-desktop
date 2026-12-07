@@ -138,7 +138,7 @@ class TestParkCardHeader(unittest.TestCase):
         self.assertFalse(header.hub)
         self.assertFalse(header.hub_online)
 
-        self.assertIsInstance(header.checkbox, tk.Checkbutton)
+        self.assertIsInstance(header.checkbox, tk.Label)
         self.assertIsInstance(header.usb_badge, tk.Label)
         self.assertIsInstance(header.hub_badge, tk.Label)
         self.assertIsInstance(header.status_label, tk.Label)

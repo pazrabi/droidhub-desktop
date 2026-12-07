@@ -180,6 +180,7 @@ class DeviceLinkPanel(ttk.Frame):
         self._unlink_button = ttk.Button(
             toolbar,
             text="Удалить привязку",
+            style="Danger.TButton",
             command=self._on_unlink_click,
             state="disabled",
         )

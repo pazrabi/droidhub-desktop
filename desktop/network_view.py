@@ -9,7 +9,7 @@ from queue import Empty, SimpleQueue
 from tkinter import messagebox, ttk
 from typing import Any
 
-from desktop import theme
+from desktop import scrolling, theme
 from desktop.adb_client import AdbClient, DeviceInfo
 from desktop.edit_shortcuts import bind_edit_shortcuts
 from desktop.network_service import (
@@ -43,6 +43,7 @@ def _show_network_help(parent: tk.Misc) -> None:
     win.minsize(600, 400)
     win.transient(parent.winfo_toplevel())
     win.configure(background=theme.BACKGROUND)
+    win.bind("<Escape>", lambda _e: win.destroy())
 
     body = ttk.Frame(win, padding=18)
     body.pack(fill=tk.BOTH, expand=True)
@@ -50,8 +51,7 @@ def _show_network_help(parent: tk.Misc) -> None:
     ttk.Label(
         body,
         text="Как устроена сеть и каскад (простыми словами)",
-        style="Surface.TLabel",
-        font=theme.TITLE_FONT,
+        style="Title.TLabel",
     ).pack(anchor="w", pady=(0, 10))
 
     guide = (
@@ -96,6 +96,7 @@ class _CascadeDialog(tk.Toplevel):
         self.transient(parent.winfo_toplevel())
         self.grab_set()
         self.configure(background=theme.BACKGROUND)
+        self.bind("<Escape>", lambda _e: self.destroy())
 
         body = ttk.Frame(self, padding=16)
         body.pack(fill=tk.BOTH, expand=True)
@@ -197,6 +198,7 @@ class _BindingDialog(tk.Toplevel):
         self.transient(parent.winfo_toplevel())
         self.grab_set()
         self.configure(background=theme.BACKGROUND)
+        self.bind("<Escape>", lambda _e: self.destroy())
 
         b = binding or PhoneNetworkBinding(serial=serial)
         body = ttk.Frame(self, padding=16)
@@ -227,17 +229,23 @@ class _BindingDialog(tk.Toplevel):
             ("Нужная страна (BG, US или ANY_FOREIGN)", ttk.Entry(body, textvariable=self.country_var)),
             ("Ссылка смены IP (если есть)", ttk.Entry(body, textvariable=self.rotation_var)),
         ]
+        self._endpoint_row_widgets: list[tk.Widget] = []
+        self._vless_row_widgets: list[tk.Widget] = []
         for idx, (label, widget) in enumerate(rows):
-            ttk.Label(body, text=label).grid(row=idx, column=0, sticky="w", pady=4, padx=(0, 12))
+            lbl = ttk.Label(body, text=label)
+            lbl.grid(row=idx, column=0, sticky="w", pady=4, padx=(0, 12))
             widget.grid(row=idx, column=1, sticky="ew", pady=4)
             if isinstance(widget, ttk.Entry):
                 bind_edit_shortcuts(widget)
+            if idx == 3:
+                self._endpoint_row_widgets.extend([lbl, widget])
         if get_saved_proxy is not None:
-            ttk.Button(body, text="Из Хранилища…", command=self._use_saved_proxy).grid(
-                row=3, column=2, sticky=tk.W, padx=(8, 0),
-            )
+            btn_p = ttk.Button(body, text="Из Хранилища…", command=self._use_saved_proxy)
+            btn_p.grid(row=3, column=2, sticky=tk.W, padx=(8, 0))
+            self._endpoint_row_widgets.append(btn_p)
 
-        ttk.Label(body, text="Персональная vless:// ссылка").grid(row=len(rows), column=0, sticky="nw", pady=4, padx=(0, 12))
+        vless_lbl = ttk.Label(body, text="Персональная vless:// ссылка")
+        vless_lbl.grid(row=len(rows), column=0, sticky="nw", pady=4, padx=(0, 12))
         self.vless_text = tk.Text(
             body, height=3, wrap="word",
             bg=theme.RECESS, fg=theme.TEXT, insertbackground=theme.TEXT,
@@ -246,10 +254,14 @@ class _BindingDialog(tk.Toplevel):
         self.vless_text.grid(row=len(rows), column=1, sticky="ew", pady=4)
         self.vless_text.insert("1.0", b.vless_uri)
         bind_edit_shortcuts(self.vless_text)
+        self._vless_row_widgets.extend([vless_lbl, self.vless_text])
         if get_saved_vless is not None:
-            ttk.Button(body, text="Из Хранилища…", command=self._use_saved_vless).grid(
-                row=len(rows), column=2, sticky=tk.NW, padx=(8, 0), pady=4,
-            )
+            btn_v = ttk.Button(body, text="Из Хранилища…", command=self._use_saved_vless)
+            btn_v.grid(row=len(rows), column=2, sticky=tk.NW, padx=(8, 0), pady=4)
+            self._vless_row_widgets.append(btn_v)
+
+        self.mode_var.trace_add("write", lambda *_: self._sync_mode_fields())
+        self._sync_mode_fields()
 
         self.auto_apply_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(
@@ -259,9 +271,24 @@ class _BindingDialog(tk.Toplevel):
         ).grid(row=len(rows) + 1, column=1, sticky="w", pady=(6, 0))
 
         btns = ttk.Frame(body)
-        btns.grid(row=len(rows) + 2, column=0, columnspan=2, sticky="e", pady=(12, 0))
-        ttk.Button(btns, text="Отмена", command=self.destroy).pack(side=tk.RIGHT, padx=(8, 0))
+        btns.grid(row=len(rows) + 2, column=0, columnspan=3, sticky="e", pady=(12, 0))
+        ttk.Button(btns, text="Отмена", style="Quiet.TButton", command=self.destroy).pack(side=tk.RIGHT, padx=(8, 0))
         ttk.Button(btns, text="Сохранить", style="Primary.TButton", command=self._save).pack(side=tk.RIGHT)
+
+    def _sync_mode_fields(self) -> None:
+        mode = LABELS_TO_MODE.get(self.mode_var.get(), "")
+        show_endpoint = mode == "http_proxy"
+        show_vless = mode == "vless_cascade"
+        for w in self._endpoint_row_widgets:
+            if show_endpoint:
+                w.grid()
+            else:
+                w.grid_remove()
+        for w in self._vless_row_widgets:
+            if show_vless:
+                w.grid()
+            else:
+                w.grid_remove()
 
     def _use_saved_proxy(self) -> None:
         if self._get_saved_proxy is not None and (endpoint := self._get_saved_proxy(self)) is not None:
@@ -310,6 +337,7 @@ class _DiagnosticsDialog(tk.Toplevel):
         self.minsize(640, 380)
         self.transient(parent.winfo_toplevel())
         self.configure(background=theme.BACKGROUND)
+        self.bind("<Escape>", lambda _e: self.destroy())
 
         self._container = ttk.Frame(self, padding=16)
         self._container.pack(fill=tk.BOTH, expand=True)
@@ -320,15 +348,24 @@ class _DiagnosticsDialog(tk.Toplevel):
             child.destroy()
 
         header_text = "Сеть телефона готова к работе" if report.ok else "Обнаружены проблемы с сетью"
-        header_style = "Status.TLabel"
-        ttk.Label(self._container, text=header_text, style=header_style, font=theme.TITLE_FONT).pack(anchor="w", pady=(0, 10))
+        ttk.Label(self._container, text=header_text, style="Title.TLabel").pack(anchor="w", pady=(0, 10))
+
+        canvas = tk.Canvas(self._container, bg=theme.BACKGROUND, highlightthickness=0)
+        canvas.pack(fill=tk.BOTH, expand=True)
+        scrolling.attach_scrollbar(canvas)
+        scrolling.enable_canvas_scroll(canvas)
+
+        steps_frame = ttk.Frame(canvas)
+        win_id = canvas.create_window((0, 0), window=steps_frame, anchor="nw")
+        steps_frame.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfig(win_id, width=e.width))
 
         for step in report.steps:
-            row = ttk.Frame(self._container, style="Card.TFrame", padding=(10, 8))
-            row.pack(fill=tk.X, pady=3)
+            row = ttk.Frame(steps_frame, style="Panel.TFrame", padding=(12, 10))
+            row.pack(fill=tk.X, pady=4)
             badge = {"ok": "✓", "warn": "!", "error": "✕"}.get(step.status, "•")
-            ttk.Label(row, text=f"{badge} {step.title}", style="Surface.TLabel", font=theme.BOLD_FONT).pack(anchor="w")
-            ttk.Label(row, text=step.detail, style="SurfaceMuted.TLabel", wraplength=540, justify="left").pack(anchor="w", pady=(2, 0))
+            ttk.Label(row, text=f"{badge} {step.title}", style="Header.Surface.TLabel").pack(anchor="w")
+            ttk.Label(row, text=step.detail, style="Status.Surface.TLabel", wraplength=540, justify="left").pack(anchor="w", pady=(2, 0))
             if step.fix_id:
                 ttk.Button(
                     row,
@@ -339,7 +376,7 @@ class _DiagnosticsDialog(tk.Toplevel):
 
         footer = ttk.Frame(self._container)
         footer.pack(fill=tk.X, pady=(12, 0))
-        ttk.Button(footer, text="Закрыть", command=self.destroy).pack(side=tk.RIGHT)
+        ttk.Button(footer, text="Закрыть", style="Quiet.TButton", command=self.destroy).pack(side=tk.RIGHT)
         ttk.Button(footer, text="Повторить диагностику", style="Primary.TButton", command=self._rerun).pack(side=tk.RIGHT, padx=(0, 8))
 
     def _run_fix(self, fix_id: str) -> None:
@@ -384,25 +421,27 @@ class NetworkView(ttk.Frame):
         self.bind("<Destroy>", self._on_destroy, add="+")
 
     def _build_ui(self) -> None:
-        top = ttk.Frame(self, style="Card.TFrame", padding=(14, 10))
+        top = ttk.Frame(self, style="Panel.TFrame", padding=(16, 12))
         top.pack(fill=tk.X, pady=(0, 10))
         top.columnconfigure(1, weight=1)
 
-        ttk.Label(top, text="Модуль сети и каскадов", style="Surface.TLabel", font=theme.TITLE_FONT).grid(row=0, column=0, sticky="w")
-        self.active_cascade_label = ttk.Label(top, text="Активный каскад: не выбран", style="SurfaceMuted.TLabel")
-        self.active_cascade_label.grid(row=0, column=1, sticky="w", padx=(16, 16))
+        ttk.Label(top, text="Модуль сети и каскадов", style="Title.Surface.TLabel").grid(row=0, column=0, sticky="w")
+        self.active_cascade_label = ttk.Label(top, text="Активный каскад: не выбран", style="Status.Surface.TLabel")
+        self.active_cascade_label.grid(row=0, column=1, sticky="w", padx=(16, 0))
 
-        top_btns = ttk.Frame(top, style="Card.TFrame")
-        top_btns.grid(row=0, column=2, sticky="e")
-        ttk.Button(top_btns, text="Как это работает?", style="Surface.TButton", command=lambda: _show_network_help(self)).pack(side=tk.LEFT, padx=(0, 6))
+        top_btns = ttk.Frame(top, style="Surface.TFrame")
+        top_btns.grid(row=1, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        ttk.Button(top_btns, text="Проверить все IP", style="Surface.Primary.TButton", command=self._probe_all_phones).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(top_btns, text="Проверить каскад", style="Surface.TButton", command=self._check_active_cascade).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(top_btns, text="Проверить все IP", style="Primary.TButton", command=self._probe_all_phones).pack(side=tk.LEFT)
+        ttk.Button(top_btns, text="Как это работает?", style="Surface.Quiet.TButton", command=lambda: _show_network_help(self)).pack(side=tk.LEFT)
 
         ttk.Label(
             top,
             text="Схема: Телефон (V2Box) → РФ-мост → Зарубежный сервер / Прокси → Интернет (проверяется перед сценариями)",
-            style="SurfaceMuted.TLabel",
-        ).grid(row=1, column=0, columnspan=3, sticky="w", pady=(6, 0))
+            style="Status.Surface.TLabel",
+            wraplength=650,
+            justify=tk.LEFT,
+        ).grid(row=2, column=0, columnspan=3, sticky="w", pady=(8, 0))
 
         self.status_label = ttk.Label(self, text="Готово к проверке сети.", style="Status.TLabel")
         self.status_label.pack(anchor="w", pady=(0, 8))
@@ -414,23 +453,43 @@ class NetworkView(ttk.Frame):
         phones_tab = ttk.Frame(self.inner_tabs, padding=(0, 10, 0, 0))
         self.inner_tabs.add(phones_tab, text="Телефоны и трафик")
 
+        phones_panel = ttk.Frame(phones_tab, style="Panel.TFrame", padding=10)
+        phones_panel.pack(fill=tk.BOTH, expand=True)
+
         phone_cols = ("phone", "slot", "mode", "target", "expected", "exit_ip", "country", "status", "checked")
-        self.phones_tree = ttk.Treeview(phones_tab, columns=phone_cols, show="headings", selectmode="extended")
+        self.phones_tree = ttk.Treeview(phones_panel, columns=phone_cols, show="headings", selectmode="extended")
         headings = {
-            "phone": ("Телефон", 160),
-            "slot": ("Слот", 85),
-            "mode": ("Режим", 130),
-            "target": ("Каскад / Прокси", 150),
-            "expected": ("Ожид.", 70),
-            "exit_ip": ("Выходной IP", 125),
-            "country": ("Страна", 70),
-            "status": ("Статус", 165),
-            "checked": ("Проверено", 135),
+            "phone": ("Телефон", 95),
+            "slot": ("Слот", 55),
+            "mode": ("Режим", 90),
+            "target": ("Каскад / Прокси", 95),
+            "expected": ("Ожид.", 48),
+            "exit_ip": ("Выходной IP", 90),
+            "country": ("Страна", 48),
+            "status": ("Статус", 95),
+            "checked": ("Проверено", 80),
         }
         for col, (title, width) in headings.items():
             self.phones_tree.heading(col, text=title)
-            self.phones_tree.column(col, width=width, minwidth=60, stretch=(col in {"phone", "status"}))
-        self.phones_tree.pack(fill=tk.BOTH, expand=True)
+            self.phones_tree.column(col, width=width, minwidth=48, stretch=(col in {"phone", "status"}))
+        self.phones_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrolling.attach_scrollbar(self.phones_tree)
+        self.phones_tree.bind("<Double-1>", lambda _e: self._edit_selected_binding())
+
+        phone_menu = tk.Menu(self.phones_tree, tearoff=0)
+        phone_menu.add_command(label="Проверить IP и страну", command=self._probe_selected)
+        phone_menu.add_command(label="Настроить привязку…", command=self._edit_selected_binding)
+        phone_menu.add_command(label="Применить на телефон", command=self._apply_selected)
+        phone_menu.add_command(label="Сменить IP (Ротация)", command=self._rotate_selected)
+        phone_menu.add_command(label="Диагностика и починка…", command=self._diagnose_selected)
+        self.phones_tree.bind(
+            "<Button-2>" if self.tk.call("tk", "windowingsystem") == "aqua" else "<Button-3>",
+            lambda e: (
+                row := self.phones_tree.identify_row(e.y),
+                row and self.phones_tree.selection_set(row),
+                phone_menu.tk_popup(e.x_root, e.y_root),
+            ),
+        )
 
         phone_actions = ttk.Frame(phones_tab, padding=(0, 10, 0, 0))
         phone_actions.pack(fill=tk.X)
@@ -444,21 +503,26 @@ class NetworkView(ttk.Frame):
         cascades_tab = ttk.Frame(self.inner_tabs, padding=(0, 10, 0, 0))
         self.inner_tabs.add(cascades_tab, text="Каскады и серверы")
 
+        cascades_panel = ttk.Frame(cascades_tab, style="Panel.TFrame", padding=10)
+        cascades_panel.pack(fill=tk.BOTH, expand=True)
+
         c_cols = ("name", "protocol", "entry", "exit", "country", "active", "notes")
-        self.cascades_tree = ttk.Treeview(cascades_tab, columns=c_cols, show="headings", selectmode="browse")
+        self.cascades_tree = ttk.Treeview(cascades_panel, columns=c_cols, show="headings", selectmode="browse")
         c_headings = {
-            "name": ("Название", 180),
-            "protocol": ("Протокол", 120),
-            "entry": ("Мост (Entry)", 165),
-            "exit": ("Выход (Exit)", 165),
-            "country": ("Страна", 80),
-            "active": ("Активен", 75),
-            "notes": ("Заметки", 220),
+            "name": ("Название", 150),
+            "protocol": ("Протокол", 100),
+            "entry": ("Мост (Entry)", 140),
+            "exit": ("Выход (Exit)", 140),
+            "country": ("Страна", 65),
+            "active": ("Активен", 65),
+            "notes": ("Заметки", 160),
         }
         for col, (title, width) in c_headings.items():
             self.cascades_tree.heading(col, text=title)
-            self.cascades_tree.column(col, width=width, minwidth=60, stretch=(col in {"name", "notes"}))
-        self.cascades_tree.pack(fill=tk.BOTH, expand=True)
+            self.cascades_tree.column(col, width=width, minwidth=50, stretch=(col in {"name", "notes"}))
+        self.cascades_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrolling.attach_scrollbar(self.cascades_tree)
+        self.cascades_tree.bind("<Double-1>", lambda _e: self._edit_cascade())
 
         c_actions = ttk.Frame(cascades_tab, padding=(0, 10, 0, 0))
         c_actions.pack(fill=tk.X)
@@ -679,15 +743,26 @@ class NetworkView(ttk.Frame):
         if adb is None:
             return
         serial = serials[0]
-        report = self.service.diagnose_phone(adb, serial)
-        self.refresh()
-        _DiagnosticsDialog(
-            self,
-            self._get_device_label(serial),
-            report,
-            on_fix=lambda fid: self.service.apply_fix(adb, serial, fid),
-            on_rerun=lambda: self._rerun_diag(adb, serial),
-        )
+        self.status_label.configure(text="Выполняется диагностика сети…")
+
+        def task() -> None:
+            report = self.service.diagnose_phone(adb, serial)
+
+            def show() -> None:
+                if not self.winfo_exists():
+                    return
+                self.refresh()
+                _DiagnosticsDialog(
+                    self,
+                    self._get_device_label(serial),
+                    report,
+                    on_fix=lambda fid: self.service.apply_fix(adb, serial, fid),
+                    on_rerun=lambda: self._rerun_diag(adb, serial),
+                )
+
+            self.after(0, show)
+
+        self._executor.submit(task)
 
     def _rerun_diag(self, adb: AdbClient, serial: str) -> DiagnosticReport:
         report = self.service.diagnose_phone(adb, serial)

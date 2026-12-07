@@ -3,15 +3,52 @@
 from __future__ import annotations
 
 import tkinter as tk
-from tkinter import messagebox, simpledialog, ttk
+from tkinter import messagebox, ttk
 from typing import TYPE_CHECKING
 
-from desktop import theme
+from desktop import scrolling, theme
 from desktop.device_groups import DeviceGroupError
+from desktop.edit_shortcuts import bind_edit_shortcuts
 
 if TYPE_CHECKING:
     from desktop.park_view import ParkView
     from desktop.preview_grid import PreviewGrid
+
+
+def _ask_group_name(parent: tk.Misc, title: str, prompt: str, *, initialvalue: str = "") -> str | None:
+    """Тёмный модальный диалог ввода названия группы вместо системного simpledialog."""
+    win = tk.Toplevel(parent)
+    win.title(title)
+    win.transient(parent)
+    win.configure(background=theme.BACKGROUND)
+    win.resizable(False, False)
+    result: dict[str, str | None] = {"value": None}
+
+    body = ttk.Frame(win, padding=16)
+    body.pack(fill=tk.BOTH, expand=True)
+    ttk.Label(body, text=prompt, style="Header.TLabel").pack(anchor=tk.W, pady=(0, 8))
+
+    var = tk.StringVar(win, value=initialvalue)
+    entry = ttk.Entry(body, textvariable=var, width=32, style="Search.TEntry")
+    entry.pack(fill=tk.X, pady=(0, 12))
+    bind_edit_shortcuts(entry)
+    entry.select_range(0, tk.END)
+
+    def submit(_event: tk.Event | None = None) -> None:
+        result["value"] = var.get()
+        win.destroy()
+
+    btns = ttk.Frame(body)
+    btns.pack(fill=tk.X)
+    ttk.Button(btns, text="Отмена", style="Quiet.TButton", command=win.destroy).pack(side=tk.RIGHT, padx=(8, 0))
+    ttk.Button(btns, text="Сохранить", style="Primary.TButton", command=submit).pack(side=tk.RIGHT)
+
+    win.bind("<Return>", submit)
+    win.bind("<Escape>", lambda _e: win.destroy())
+    win.grab_set()
+    entry.focus_set()
+    win.wait_window()
+    return result["value"]
 
 
 class GroupManagerDialog(tk.Toplevel):
@@ -42,46 +79,45 @@ class GroupManagerDialog(tk.Toplevel):
             pass
 
         self.bind("<Escape>", lambda _e: self.destroy())
+        self.configure(background=theme.BACKGROUND)
 
         # Верхний заголовок
-        header = ttk.Frame(self, padding="10 8 10 4")
+        header = ttk.Frame(self, padding=(14, 12, 14, 8))
         header.pack(fill=tk.X)
         ttk.Label(
             header,
             text="Сохранённые группы телефонов",
-            font=theme.BOLD_FONT,
-            style="Header.TLabel",
+            style="Title.TLabel",
         ).pack(side=tk.LEFT)
 
         # Основная область: слева группы, справа состав
-        panes = ttk.Frame(self, padding="10 4 10 4")
+        panes = ttk.Frame(self, padding=(14, 4, 14, 8))
         panes.pack(fill=tk.BOTH, expand=True)
 
-        left_frame = ttk.LabelFrame(panes, text="Группы", padding=6)
-        left_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 6))
+        left_frame = ttk.Frame(panes, style="Panel.TFrame", padding=10)
+        left_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 8))
+        ttk.Label(left_frame, text="Группы", style="Header.Surface.TLabel").pack(anchor=tk.W, pady=(0, 6))
 
         self.group_listbox = tk.Listbox(
             left_frame,
             selectmode=tk.SINGLE,
             exportselection=False,
             font=theme.BODY_FONT,
-            bg=theme.RECESS,
+            bg=theme.SURFACE,
             fg=theme.TEXT,
-            selectbackground=theme.ACCENT,
-            selectforeground=theme.ACCENT_INK,
+            selectbackground=theme.SELECTED,
+            selectforeground=theme.TEXT,
             relief=tk.FLAT,
-            highlightthickness=1,
-            highlightcolor=theme.ACCENT,
-            highlightbackground=theme.BORDER,
+            highlightthickness=0,
+            bd=0,
         )
-        group_scroll = ttk.Scrollbar(left_frame, orient=tk.VERTICAL, command=self.group_listbox.yview)
-        self.group_listbox.configure(yscrollcommand=group_scroll.set)
         self.group_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        group_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        scrolling.attach_scrollbar(self.group_listbox)
         self.group_listbox.bind("<<ListboxSelect>>", self._on_group_selected)
 
-        right_frame = ttk.LabelFrame(panes, text="Состав выбранной группы", padding=6)
-        right_frame.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True, padx=(6, 0))
+        right_frame = ttk.Frame(panes, style="Panel.TFrame", padding=10)
+        right_frame.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True, padx=(8, 0))
+        ttk.Label(right_frame, text="Состав выбранной группы", style="Header.Surface.TLabel").pack(anchor=tk.W, pady=(0, 6))
 
         self.members_tree = ttk.Treeview(
             right_frame,
@@ -93,10 +129,8 @@ class GroupManagerDialog(tk.Toplevel):
         self.members_tree.heading("serial", text="ID (Serial)", anchor=tk.W)
         self.members_tree.column("name", width=140, minwidth=100, anchor=tk.W)
         self.members_tree.column("serial", width=120, minwidth=80, anchor=tk.W)
-        members_scroll = ttk.Scrollbar(right_frame, orient=tk.VERTICAL, command=self.members_tree.yview)
-        self.members_tree.configure(yscrollcommand=members_scroll.set)
         self.members_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        members_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        scrolling.attach_scrollbar(self.members_tree)
 
         # Нижняя панель действий
         btn_bar = ttk.Frame(self, padding="10 6 10 4")
@@ -212,7 +246,7 @@ class GroupManagerDialog(tk.Toplevel):
                 parent=self,
             )
             return
-        name = simpledialog.askstring("Создать группу", "Название новой группы:", parent=self)
+        name = _ask_group_name(self, "Создать группу", "Название новой группы:")
         if not name:
             return
         try:
@@ -226,11 +260,11 @@ class GroupManagerDialog(tk.Toplevel):
         if not group:
             messagebox.showinfo("Переименовать группу", "Выберите группу в списке.", parent=self)
             return
-        new_name = simpledialog.askstring(
+        new_name = _ask_group_name(
+            self,
             "Переименовать группу",
             "Новое название группы:",
             initialvalue=group,
-            parent=self,
         )
         if not new_name or new_name.strip() == group:
             return

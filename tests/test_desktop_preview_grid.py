@@ -132,7 +132,7 @@ def test_initialization_and_empty_state(tk_root):
     assert len(grid._cards) == 0
 
     # Проверяем наличие кнопки и списка
-    assert grid._open_btn.cget("text") == "Открыть выбранные"
+    assert grid._open_btn.cget("text") == "Открыть экраны"
     assert grid._left_pane.winfo_children()[0].cget("text") == "Устройства"
 
 
@@ -278,7 +278,7 @@ def test_frame_removed_on_loss_of_readiness(tk_root):
     assert grid._previews.get("USB_1") is None
     assert grid._cards["USB_1"]._photo_ref is None
     assert grid._cards["USB_1"]._preview_label.cget("text") == grid._cards["USB_1"].unauthorized_text
-    assert grid._cards["USB_1"]._header.status_label.cget("text") == "Нет допуска"
+    assert grid._cards["USB_1"]._header.status_label.cget("text") == "● Нет допуска"
 
     # Переход в offline
     dev_offline = make_device("USB_1", is_ready=False, state="offline")
@@ -403,10 +403,10 @@ def test_adaptive_grid_columns(tk_root):
     grid._on_canvas_configure(FakeEvent(200))
     assert grid._columns == 1
 
-    grid._on_canvas_configure(FakeEvent(320))
+    grid._on_canvas_configure(FakeEvent(350))
     assert grid._columns == 2
 
-    grid._on_canvas_configure(FakeEvent(500))
+    grid._on_canvas_configure(FakeEvent(520))
     assert grid._columns == 3
 
 
@@ -545,23 +545,25 @@ def test_search_by_model_and_serial(tk_root):
     dev3 = make_device("USB_CCC", model="Pixel 8")
     grid.set_devices([dev1, dev2, dev3])
 
-    assert grid._count_label.cget("text") == "Всего: 3"
+    assert grid._count_label.cget("text") == "Все · 3"
     assert len(grid.visible_devices) == 3
 
     # Поиск по подстроке модели
     grid.set_search("pixel")
     assert [d.serial for d in grid.visible_devices] == ["USB_AAA", "USB_CCC"]
-    assert "2 из 3" in grid._count_label.cget("text")
+    assert len(grid.visible_devices) == 2
+    assert grid._count_label.cget("text") == "Все · 3"
 
     # Поиск по серийному номеру
     grid.set_search("bbb")
     assert [d.serial for d in grid.visible_devices] == ["USB_BBB"]
-    assert "1 из 3" in grid._count_label.cget("text")
+    assert len(grid.visible_devices) == 1
+    assert grid._count_label.cget("text") == "Все · 3"
 
     # Сброс поиска
     grid.set_search("")
     assert len(grid.visible_devices) == 3
-    assert grid._count_label.cget("text") == "Всего: 3"
+    assert grid._count_label.cget("text") == "Все · 3"
 
 
 def test_filter_by_readiness(tk_root):
@@ -576,17 +578,19 @@ def test_filter_by_readiness(tk_root):
     # Фильтр только готовых
     grid.set_filter("ready")
     assert [d.serial for d in grid.visible_devices] == ["USB_R1", "USB_R2"]
-    assert "2 из 3" in grid._count_label.cget("text")
+    assert len(grid.visible_devices) == 2
+    assert grid._count_label.cget("text") == "Все · 3"
 
     # Фильтр неготовых
     grid.set_filter("not_ready")
     assert [d.serial for d in grid.visible_devices] == ["USB_U1"]
-    assert "1 из 3" in grid._count_label.cget("text")
+    assert len(grid.visible_devices) == 1
+    assert grid._count_label.cget("text") == "Все · 3"
 
     # Возврат ко всем
     grid.set_filter("all")
     assert len(grid.visible_devices) == 3
-    assert grid._count_label.cget("text") == "Всего: 3"
+    assert grid._count_label.cget("text") == "Все · 3"
 
 
 def test_select_visible_only_ready_and_preserves_hidden(tk_root):
@@ -787,7 +791,8 @@ def test_empty_state_when_filter_matches_no_devices(tk_root):
     grid.set_search("non_existent_model_xyz")
     assert len(grid.visible_devices) == 0
     assert grid._empty_label.cget("text") == "Нет устройств, соответствующих фильтру"
-    assert "0 из 1" in grid._count_label.cget("text")
+    assert len(grid.visible_devices) == 0
+    assert grid._count_label.cget("text") == "Все · 1"
 
 
 def test_close_selected_respects_the_filter_and_keeps_the_selection(tk_root):
@@ -892,10 +897,10 @@ def test_set_device_names_search_list_and_cards(tk_root, monkeypatch):
     assert [d.serial for d in grid.visible_devices] == ["USB_1"]
 
     with monkeypatch.context() as patch:
-        patch.setattr(card1._name_label, "winfo_width", lambda: 80)
+        patch.setattr(card1._name_label, "winfo_width", lambda: 60)
         card1._update_title()
         assert card1._name_label.cget("text").endswith("…")
-        assert card1._name_font.measure(card1._name_label.cget("text")) <= 76
+        assert card1._name_font.measure(card1._name_label.cget("text")) <= 56
         assert card1._battery_label.cget("text") == "78%"
 
     # Сброс имен возвращает исходный вид
@@ -914,7 +919,7 @@ def test_set_preview_source_labels_and_active_data(tk_root):
     grid.set_preview_source("USB_1", "video")
     assert card.source_text == "Ожидание"
     assert card.preview_source == "video"
-    assert card._header.status_label.cget("text") == "Ожидание"
+    assert card._header.status_label.cget("text") == "● Ожидание"
     assert card.status == "Готов · USB"
 
     # Получение активного кадра переключает метку в 'Видео'
@@ -1230,8 +1235,8 @@ def test_row_and_card_colors_only_checked_accent_and_unavailable_muted(tk_root):
     ready_card = grid._cards["READY_1"]
     unauth_card = grid._cards["UNAUTH_1"]
     assert ready_card.cget("bg") == theme.SURFACE
-    assert ready_card._header.status_label.cget("fg") == theme.TEXT
-    assert unauth_card._header.status_label.cget("fg") == theme.MUTED
+    assert ready_card._header.status_label.cget("fg") == theme.SUCCESS
+    assert unauth_card._header.status_label.cget("fg") == theme.WARNING
     assert unauth_card._name_label.cget("fg") == theme.MUTED
 
     # Hover по неотмеченной карточке не выделяет её как отмеченную

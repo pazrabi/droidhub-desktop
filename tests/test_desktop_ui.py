@@ -1132,39 +1132,39 @@ def test_ui_hub_devices_additive_fields_and_legacy_fallback(tk_root):
 
             vals = [app.hub_tree.item(item, "values") for item in items]
 
-            # dev1: "USB, Tailscale", "🟢 Онлайн"
+            # dev1: "USB, Tailscale", "● Онлайн"
             assert vals[0][0] == "Dev Both"
-            assert vals[0][1] == "🟢 Онлайн"
+            assert vals[0][1] == "● Онлайн"
             assert vals[0][5] == "USB, Tailscale"
 
-            # dev2: "USB", "🟢 Онлайн"
+            # dev2: "USB", "● Онлайн"
             assert vals[1][0] == "Dev USB Only"
-            assert vals[1][1] == "🟢 Онлайн"
+            assert vals[1][1] == "● Онлайн"
             assert vals[1][5] == "USB"
 
-            # dev3: "Tailscale", "🟢 Онлайн"
+            # dev3: "Tailscale", "● Онлайн"
             assert vals[2][0] == "Dev TS Only"
-            assert vals[2][1] == "🟢 Онлайн"
+            assert vals[2][1] == "● Онлайн"
             assert vals[2][5] == "Tailscale"
 
-            # dev4: "Офлайн", "⚪ Офлайн"
+            # dev4: "Офлайн", "○ Офлайн"
             assert vals[3][0] == "Dev Offline"
-            assert vals[3][1] == "⚪ Офлайн"
+            assert vals[3][1] == "○ Офлайн"
             assert vals[3][5] == "Офлайн"
 
             # dev5: USB-батарея делает устройство онлайн
             assert vals[4][0] == "Dev Battery"
-            assert vals[4][1] == "🟢 Онлайн"
+            assert vals[4][1] == "● Онлайн"
             assert vals[4][5] == "Офлайн"
 
             # dev6: legacy USB
             assert vals[5][0] == "Dev Legacy USB"
-            assert vals[5][1] == "🟢 Онлайн"
+            assert vals[5][1] == "● Онлайн"
             assert vals[5][5] == "USB"
 
             # dev7: legacy Tailscale online
             assert vals[6][0] == "Dev Legacy TS"
-            assert vals[6][1] == "🟢 Онлайн"
+            assert vals[6][1] == "● Онлайн"
             assert vals[6][5] == "Tailscale"
 
             app.on_close()

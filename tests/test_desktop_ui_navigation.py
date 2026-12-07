@@ -137,6 +137,10 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
             "Настройка USB…",
             "Шлюз стенда · Симуляция…",
             "Справка",
+            "---",
+            "Список устройств (USB)…",
+            "Удалённый сервер (Hub)…",
+            "Привязки USB и Hub…",
         ]
         self.assertEqual(items, expected_items)
 
@@ -367,13 +371,13 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
             card2 = self.app.park_view._cards.get("USB_PHONE_2")
             self.assertIsNotNone(card2)
             self.assertEqual(self.app.park_view.get_device("USB_PHONE_2").status, "Нет связи")
-            self.assertEqual(card2._header.status_label.cget("text"), "Нет связи")
+            self.assertEqual(card2._header.status_label.cget("text"), "● Нет связи")
 
             # Кабель подключен обратно: статус карточки возвращается в «Готов · USB»
             self.app.show_park()
             self.app._render_devices([dev1, dev2])
             self.assertEqual(self.app.park_view.get_device("USB_PHONE_2").status, "Готов · USB")
-            self.assertEqual(card2._header.status_label.cget("text"), "Готов")
+            self.assertEqual(card2._header.status_label.cget("text"), "● Готов")
             start.assert_called_once_with(slot2)
             self.assertEqual(inspector.active_serial, "USB_PHONE_2")
 
@@ -537,15 +541,15 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
         self.assertEqual(remote_card.battery, 0)
         self.assertEqual(remote_card.status, "Hub · Онлайн")
         self.assertEqual([device.serial for device in grid.preview_targets()], ["USB_ALPHA"])
-        self.assertEqual(grid._badge_ready.cget("text"), "Готовы по USB: 1")
-        self.assertEqual(grid._badge_attention.cget("text"), "Внимание: 0")
+        self.assertEqual(grid._badge_ready.cget("text"), "Готовы · 1")
+        self.assertEqual(grid._badge_attention.cget("text"), "Внимание · 0")
         grid.set_filter("not_ready")
         self.assertEqual(grid.visible_devices, [])
 
         self.app._show_hub_error("network unavailable")
         self.assertIs(grid._cards["hub:hub_02"], remote_card)
         self.assertEqual(remote_card.status, "Hub · Данные устарели")
-        self.assertEqual(grid._badge_attention.cget("text"), "Внимание: 1")
+        self.assertEqual(grid._badge_attention.cget("text"), "Внимание · 1")
         self.assertEqual([device.serial for device in grid.visible_devices], ["hub:hub_02"])
         self.assertEqual(usb_card._hub_status, "stale")
         grid.set_filter("all")
