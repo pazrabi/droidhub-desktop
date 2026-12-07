@@ -1,4 +1,4 @@
-"""Специализированный многодневный прогрев Google-аккаунтов с привязкой к региону и обстановке телефона."""
+"""Специализированный многодневный прогрев Google-аккаунтов с 2FA, контролем IP, аккаунта и обстановки."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from pathlib import Path
 import random
 import re
 from threading import Lock
+import time
 from typing import TYPE_CHECKING, Callable
 
 from desktop.account_warmup import (
@@ -20,8 +21,9 @@ from desktop.account_warmup import (
     STEP_NETWORK_PREFLIGHT,
     STEP_WARMUP,
     AccountCredentials,
+    _extract_content_edit_texts,
+    _find_action_button,
     _get_screen_dimensions,
-    _perform_auth,
     _safe_sleep,
 )
 from desktop.adb_client import AdbClient
@@ -29,6 +31,13 @@ from desktop.link_storage import get_default_storage_dir
 from desktop.readiness_scenario import PROBE_FAILED, ProbeError, STEP_TRANSPORT, USB_SESSION_CHANGED
 from desktop.readiness_usb_probe import USBReadinessProbe
 from desktop.vault_store import ACCOUNT_FOLDERS, VaultError, VaultStore
+from desktop.warmup_helpers import (
+    TelegramNotifier,
+    detect_other_google_emails,
+    extract_totp_secret,
+    generate_totp_code,
+    parse_google_accounts,
+)
 
 if TYPE_CHECKING:
     from desktop.network_service import NetworkService
@@ -41,8 +50,43 @@ ENV_MISMATCH = "ENV_MISMATCH"
 WARMUP_DAY_COOLDOWN = "WARMUP_DAY_COOLDOWN"
 WARMUP_REGION_LOCKED = "WARMUP_REGION_LOCKED"
 WARMUP_DEVICE_MISMATCH = "WARMUP_DEVICE_MISMATCH"
+AUTH_NOT_CONFIRMED = "AUTH_NOT_CONFIRMED"
+AUTH_2FA_REQUIRED = "AUTH_2FA_REQUIRED"
+ACCOUNT_MISMATCH = "ACCOUNT_MISMATCH"
 
 _PLAN_LOCK = Lock()
+
+_2FA_KEYWORDS = (
+    "2-step verification",
+    "authenticator",
+    "google authenticator",
+    "enter code",
+    "enter the 6-digit code",
+    "6-digit code",
+    "двухэтапная аутентификация",
+    "код подтверждения",
+    "введите код",
+    "приложение google authenticator",
+)
+
+_PASSWORD_KEYWORDS = (
+    "enter your password",
+    "введите пароль",
+    "пароль",
+    "password",
+)
+
+_CONSENT_BUTTONS = (
+    "I agree",
+    "Принимаю",
+    "Accept",
+    "More",
+    "Ещё",
+    "Skip",
+    "Пропустить",
+    "Yes, I'm in",
+    "Да",
+)
 
 
 @dataclass(frozen=True)
@@ -366,7 +410,6 @@ class GoogleWarmupPlanStore:
                     raise ProbeError(WARMUP_DEVICE_MISMATCH)
 
             if completed >= target_days:
-                # Аккаунт уже прошёл полный курс отлеги: выполняем поддерживающую сессию
                 return target_days, get_day_rule(target_days, target_days), True
 
             if not force_session and plan.get("last_session_date") == today_str:
@@ -527,6 +570,221 @@ def _check_and_align_environment(
     }
 
 
+def _dump_ui(probe: USBReadinessProbe, device_id: str, transport: str) -> str:
+    """Снимает XML-дамп текущего экрана через uiautomator."""
+    try:
+        probe.shell(
+            device_id,
+            ["uiautomator", "dump", "/data/local/tmp/window_dump.xml"],
+            timeout=6.0,
+            expected_transport_id=transport,
+        )
+        raw = probe.shell(
+            device_id,
+            ["cat", "/data/local/tmp/window_dump.xml"],
+            timeout=4.0,
+            expected_transport_id=transport,
+        )
+        return raw if isinstance(raw, str) else ""
+    except Exception:
+        return ""
+
+
+def _get_google_accounts(probe: USBReadinessProbe, device_id: str, transport: str) -> list[str]:
+    try:
+        out = probe.shell(
+            device_id, ["dumpsys", "account"], timeout=5.0, expected_transport_id=transport,
+        )
+        return parse_google_accounts(out)
+    except Exception:
+        return []
+
+
+def _has_google_account(accounts: list[str], target_email: str) -> bool:
+    target_norm = target_email.strip().lower()
+    return any(acc.lower() == target_norm for acc in accounts)
+
+
+def _perform_google_sign_in(
+    probe: USBReadinessProbe,
+    device_id: str,
+    transport: str,
+    account: AccountCredentials,
+    *,
+    totp_secret: str | None,
+    auth_route: str,
+    notifier: TelegramNotifier,
+    cancelled: Callable[[], bool],
+) -> bool:
+    """Выполняет вход в Google-аккаунт с поддержкой 2FA TOTP и проверкой результата."""
+    if not account.login:
+        return True
+
+    existing_accounts = _get_google_accounts(probe, device_id, transport)
+    if _has_google_account(existing_accounts, account.login):
+        return True
+
+    if existing_accounts:
+        notifier.send(
+            f"⚠️ [{device_id}] На телефоне уже есть другие Google-аккаунты: "
+            f"{', '.join(existing_accounts)}. Добавляю целевой {account.login}."
+        )
+
+    screen_w, screen_h = _get_screen_dimensions(probe, device_id, transport)
+
+    # Запуск экрана добавления Google-аккаунта
+    if auth_route == "android_settings":
+        probe.shell(
+            device_id,
+            ["am", "start", "-a", "android.settings.ADD_ACCOUNT_SETTINGS", "--esa", "account_types", "com.google"],
+            timeout=6.0,
+            expected_transport_id=transport,
+        )
+    else:
+        has_chrome = probe.package_installed(
+            device_id, package="com.android.chrome", timeout=5.0, expected_transport_id=transport,
+        )
+        pkg = "com.android.chrome" if has_chrome else None
+        probe.open_url(
+            device_id, "https://accounts.google.com/AddSession", package=pkg, timeout=6.0, expected_transport_id=transport,
+        )
+
+    if not _safe_sleep(3.5, cancelled):
+        return False
+
+    # --- Этап 1: Ввод Email ---
+    xml_email = _dump_ui(probe, device_id, transport)
+    fields = _extract_content_edit_texts(xml_email)
+    if fields:
+        probe.input_tap(device_id, fields[0][0], fields[0][1], timeout=4.0, expected_transport_id=transport)
+    elif "com.google.android.gms" in xml_email or "WebView" in xml_email:
+        probe.input_tap(device_id, screen_w // 2, int(screen_h * 0.34), timeout=4.0, expected_transport_id=transport)
+    else:
+        probe.input_key(device_id, 61, timeout=4.0, expected_transport_id=transport)
+
+    if not _safe_sleep(0.6, cancelled):
+        return False
+    probe.input_text(device_id, account.login, timeout=5.0, expected_transport_id=transport)
+    if not _safe_sleep(0.6, cancelled):
+        return False
+
+    next_btn = _find_action_button(xml_email, ("Далее", "Next", "Продолжить", "Continue"))
+    if next_btn:
+        probe.input_tap(device_id, next_btn[0], next_btn[1], timeout=4.0, expected_transport_id=transport)
+    elif "com.google.android.gms" in xml_email:
+        probe.input_tap(device_id, int(screen_w * 0.82), int(screen_h * 0.96), timeout=4.0, expected_transport_id=transport)
+    else:
+        probe.input_key(device_id, 66, timeout=4.0, expected_transport_id=transport)
+
+    if not _safe_sleep(3.5, cancelled):
+        return False
+
+    # --- Этап 2: Ввод пароля ---
+    if account.password:
+        xml_pass = _dump_ui(probe, device_id, transport)
+        pass_fields = _extract_content_edit_texts(xml_pass)
+        if pass_fields:
+            probe.input_tap(device_id, pass_fields[0][0], pass_fields[0][1], timeout=4.0, expected_transport_id=transport)
+        elif any(kw in xml_pass.lower() for kw in _PASSWORD_KEYWORDS) or "com.google.android.gms" in xml_pass:
+            probe.input_tap(device_id, screen_w // 2, int(screen_h * 0.36), timeout=4.0, expected_transport_id=transport)
+        else:
+            probe.input_key(device_id, 61, timeout=4.0, expected_transport_id=transport)
+
+        if not _safe_sleep(0.6, cancelled):
+            return False
+        probe.input_text(device_id, account.password, timeout=5.0, expected_transport_id=transport)
+        if not _safe_sleep(0.6, cancelled):
+            return False
+
+        pass_btn = _find_action_button(xml_pass, ("Далее", "Next", "Войти", "Sign in", "Продолжить"))
+        if pass_btn:
+            probe.input_tap(device_id, pass_btn[0], pass_btn[1], timeout=4.0, expected_transport_id=transport)
+        elif "com.google.android.gms" in xml_pass:
+            probe.input_tap(device_id, int(screen_w * 0.82), int(screen_h * 0.96), timeout=4.0, expected_transport_id=transport)
+        else:
+            probe.input_key(device_id, 66, timeout=4.0, expected_transport_id=transport)
+
+        if not _safe_sleep(4.0, cancelled):
+            return False
+
+    # --- Этап 3: Проверка 2FA (TOTP) ---
+    xml_after = _dump_ui(probe, device_id, transport)
+    if any(kw in xml_after.lower() for kw in _2FA_KEYWORDS):
+        if totp_secret:
+            code = generate_totp_code(totp_secret)
+            code_fields = _extract_content_edit_texts(xml_after)
+            if code_fields:
+                probe.input_tap(device_id, code_fields[0][0], code_fields[0][1], timeout=4.0, expected_transport_id=transport)
+            else:
+                probe.input_tap(device_id, screen_w // 2, int(screen_h * 0.38), timeout=4.0, expected_transport_id=transport)
+            if not _safe_sleep(0.5, cancelled):
+                return False
+            probe.input_text(device_id, code, timeout=4.0, expected_transport_id=transport)
+            if not _safe_sleep(0.5, cancelled):
+                return False
+            btn_2fa = _find_action_button(xml_after, ("Далее", "Next", "Подтвердить", "Verify"))
+            if btn_2fa:
+                probe.input_tap(device_id, btn_2fa[0], btn_2fa[1], timeout=4.0, expected_transport_id=transport)
+            else:
+                probe.input_key(device_id, 66, timeout=4.0, expected_transport_id=transport)
+            if not _safe_sleep(4.0, cancelled):
+                return False
+        else:
+            notifier.send(
+                f"🔐 [{device_id}] Запрошен код 2FA для {account.login}, но 32-символьный ключ "
+                "не найден в заметках Хранилища. Ожидаю 90 сек для ручного подтверждения..."
+            )
+            deadline_2fa = time.monotonic() + 90.0
+            confirmed_2fa = False
+            while time.monotonic() < deadline_2fa:
+                if cancelled():
+                    return False
+                if _has_google_account(_get_google_accounts(probe, device_id, transport), account.login):
+                    confirmed_2fa = True
+                    break
+                if not _safe_sleep(5.0, cancelled):
+                    return False
+            if not confirmed_2fa:
+                raise ProbeError(AUTH_2FA_REQUIRED)
+
+    # --- Этап 4: Принятие соглашений Google ---
+    for _ in range(3):
+        if cancelled():
+            return False
+        xml_consent = _dump_ui(probe, device_id, transport)
+        consent_btn = _find_action_button(xml_consent, _CONSENT_BUTTONS)
+        if not consent_btn:
+            break
+        probe.input_tap(device_id, consent_btn[0], consent_btn[1], timeout=4.0, expected_transport_id=transport)
+        if not _safe_sleep(2.5, cancelled):
+            return False
+
+    # --- Этап 5: Строгая проверка, что целевой аккаунт действительно вошёл ---
+    if auth_route == "android_settings":
+        final_accounts = _get_google_accounts(probe, device_id, transport)
+        if not _has_google_account(final_accounts, account.login):
+            notifier.send(
+                f"🚨 [{device_id}] Не удалось подтвердить вход в Google-аккаунт {account.login} "
+                f"(текущие аккаунты на телефоне: {', '.join(final_accounts) or 'нет'})."
+            )
+            raise ProbeError(AUTH_NOT_CONFIRMED)
+    else:
+        probe.open_url(
+            device_id, "https://myaccount.google.com/", package="com.android.chrome", timeout=6.0, expected_transport_id=transport,
+        )
+        if not _safe_sleep(3.0, cancelled):
+            return False
+        xml_verify = _dump_ui(probe, device_id, transport)
+        wrong_emails = detect_other_google_emails(xml_verify, account.login)
+        if wrong_emails and account.login.lower() not in xml_verify.lower():
+            notifier.send(
+                f"🚨 [{device_id}] В браузере активен другой аккаунт ({', '.join(wrong_emails)}) "
+                f"вместо {account.login}."
+            )
+            raise ProbeError(ACCOUNT_MISMATCH)
+    return True
+
+
 def run_phone_geo_setup(
     probe: USBReadinessProbe,
     device_id: str,
@@ -627,14 +885,18 @@ def run_google_warmup(
     account_entry_id: str,
     region: str = "US",
     target_days: int = 7,
+    session_minutes: int = 5,
+    auth_route: str = "android_settings",
     strict_env: bool = True,
     force_session: bool = False,
+    tg_notify: bool = True,
     network_service: NetworkService | None = None,
     plan_store: GoogleWarmupPlanStore | None = None,
+    notifier: TelegramNotifier | None = None,
     cancelled: Callable[[], bool],
     on_step: Callable[[dict], None] | None = None,
 ) -> dict:
-    """Многодневный прогрев Google-аккаунта по правилам региона (US / BG) и отлеги."""
+    """Многодневный прогрев Google-аккаунта с контролем IP, аккаунта, 2FA и уведомлениями в Telegram."""
     if cancelled():
         return {"device_id": device_id, "route": "usb", "status": "cancelled", "safe_retry": True}
 
@@ -644,7 +906,10 @@ def run_google_warmup(
         return {"device_id": device_id, "route": "usb", "status": "failed", "code": PROBE_FAILED, "safe_retry": True}
 
     days_goal = max(1, min(30, int(target_days)))
+    minutes_goal = max(1, min(60, int(session_minutes)))
+    clean_auth_route = (auth_route or "android_settings").strip().lower()
     plans = plan_store or GoogleWarmupPlanStore()
+    tg = notifier if notifier is not None else TelegramNotifier(enabled=tg_notify)
     steps: list[dict] = []
     result: dict = {"device_id": device_id, "route": "usb", "steps": steps, "safe_retry": True}
 
@@ -692,14 +957,18 @@ def run_google_warmup(
     if transport is None:
         return result
 
-    # 2. Получение аккаунта из Хранилища
+    # 2. Получение аккаунта и 2FA-ключа из Хранилища
+    totp_secret: str | None = None
+
     def load_vault_account() -> AccountCredentials:
+        nonlocal totp_secret
         try:
             entry = VaultStore().get(account_entry_id)
         except VaultError:
             entry = None
         if entry is None or entry.folder not in ACCOUNT_FOLDERS or not entry.login:
             raise ProbeError(ACCOUNT_NOT_ASSIGNED)
+        totp_secret = extract_totp_secret(entry.notes)
         return AccountCredentials(entry.login, entry.password)
 
     account: AccountCredentials | None = evaluate(STEP_ACCOUNT_LOOKUP, load_vault_account)
@@ -721,22 +990,25 @@ def run_google_warmup(
         return result
     current_day, rule, already_completed = plan_info
 
-    # 4. Проверка выходного IP и страны в модуле «Сеть»
-    def check_network() -> dict:
+    # 4. Начальная проверка выходного IP и страны в модуле «Сеть»
+    def check_network_once(*, max_age_seconds: int = 300) -> dict:
         from desktop.network_service import NetworkService
 
         svc = network_service or NetworkService()
         adb_path = getattr(probe, "adb_path", None) or getattr(probe, "_adb_path", None)
         adb = AdbClient(adb_path) if isinstance(adb_path, str) and adb_path else None
-        verdict = svc.check_scenario_network_preflight(device_id, profile.code, adb=adb)
+        verdict = svc.check_scenario_network_preflight(
+            device_id, profile.code, adb=adb, max_age_seconds=max_age_seconds,
+        )
         if not verdict.ok:
             raise ProbeError(NETWORK_COUNTRY_MISMATCH)
         return {"country_code": verdict.country_code}
 
-    if evaluate(STEP_NETWORK_PREFLIGHT, check_network) is None:
+    if evaluate(STEP_NETWORK_PREFLIGHT, check_network_once) is None:
+        tg.send(f"🚨 [{device_id}] Прогрев {profile.code} не запущен: страна IP не соответствует {profile.code}.")
         return result
 
-    # 5. Проверка и выравнивание обстановки телефона (часовой пояс + язык)
+    # 5. Проверка и выравнивание обстановки телефона (часовой пояс + локаль + формат времени)
     env_info = evaluate(
         STEP_ENV_CHECK,
         lambda: _check_and_align_environment(
@@ -744,89 +1016,180 @@ def run_google_warmup(
         ),
     )
     if env_info is None:
+        tg.send(f"🚨 [{device_id}] Ошибка обстановки телефона для региона {profile.code} (ENV_MISMATCH).")
         return result
 
-    # 6. Запуск Chrome на странице Google
+    tg.send(
+        f"▶️ [{device_id}] Старт прогрева Google ({profile.code}) — "
+        f"День {current_day}/{days_goal} ({rule.phase}), ~{minutes_goal} мин."
+    )
+
+    # 6. Запуск Chrome или Настроек и 7. Авторизация с подтверждением аккаунта
     browser_pkg: str | None = None
 
-    def launch_browser() -> bool:
+    def launch_and_check() -> bool:
         nonlocal browser_pkg
         has_chrome = probe.package_installed(
             device_id, package="com.android.chrome", timeout=5.0, expected_transport_id=transport,
         )
         browser_pkg = "com.android.chrome" if has_chrome else None
-        target_url = (
-            "https://accounts.google.com/AddSession"
-            if rule.require_login_flow
-            else f"https://www.google.com/?hl={profile.hl}&gl={profile.gl}"
-        )
-        probe.open_url(device_id, target_url, package=browser_pkg, timeout=6.0, expected_transport_id=transport)
         return True
 
-    if not evaluate(STEP_APP_LAUNCH, launch_browser):
+    if not evaluate(STEP_APP_LAUNCH, launch_and_check):
         return result
 
-    if not _safe_sleep(3.0, cancelled):
-        return {**result, "status": "cancelled", "step": STEP_AUTH}
-
-    # 7. Авторизация в Google (на День 1 или при необходимости)
-    def auth_step() -> bool:
-        if not rule.require_login_flow:
-            return True
-        return _perform_auth(probe, device_id, transport, "browser", account, cancelled)
-
-    if not evaluate(STEP_AUTH, auth_step):
+    if not evaluate(
+        STEP_AUTH,
+        lambda: _perform_google_sign_in(
+            probe,
+            device_id,
+            transport,
+            account,
+            totp_secret=totp_secret,
+            auth_route=clean_auth_route,
+            notifier=tg,
+            cancelled=cancelled,
+        ),
+    ):
         return result
 
-    # 8. Поведенческий прогрев по правилам текущего дня
-    def perform_day_warmup() -> bool:
+    # 8. Постоянный контроль IP и активного аккаунта во время прогрева
+    def guard_ip_and_account() -> None:
+        # 8.1 Контроль IP (с ситуативной паузой на восстановление при сбое)
+        ip_ok = False
+        for attempt in range(3):
+            if cancelled():
+                return
+            try:
+                check_network_once(max_age_seconds=45)
+                ip_ok = True
+                if attempt > 0:
+                    tg.send(f"✅ [{device_id}] IP ({profile.code}) восстановлен, продолжаю прогрев.")
+                break
+            except ProbeError:
+                if attempt == 0:
+                    tg.send(
+                        f"⚠️ [{device_id}] Сбой/смена IP во время прогрева ({profile.code}). "
+                        "Ставлю на паузу 15 сек и жду восстановления..."
+                    )
+                if not _safe_sleep(15.0, cancelled):
+                    return
+        if not ip_ok:
+            tg.send(f"🛑 [{device_id}] IP ({profile.code}) не восстановился. Останавливаю прогрев.")
+            raise ProbeError(NETWORK_COUNTRY_MISMATCH)
+
+        # 8.2 Контроль активного аккаунта (не пускаем в левый аккаунт)
+        if clean_auth_route == "android_settings":
+            sys_accounts = _get_google_accounts(probe, device_id, transport)
+            if not _has_google_account(sys_accounts, account.login):
+                tg.send(f"🚨 [{device_id}] Целевой аккаунт {account.login} пропал с устройства!")
+                raise ProbeError(ACCOUNT_MISMATCH)
+        xml_now = _dump_ui(probe, device_id, transport)
+        wrong_emails = detect_other_google_emails(xml_now, account.login)
+        if wrong_emails and account.login.lower() not in xml_now.lower():
+            tg.send(
+                f"🚨 [{device_id}] Обнаружен чужой аккаунт ({', '.join(wrong_emails)}) "
+                f"вместо {account.login}. Останавливаю прогрев."
+            )
+            raise ProbeError(ACCOUNT_MISMATCH)
+
+    # 9. Длительный многофазный прогрев на session_minutes минут
+    def perform_heavy_day_warmup() -> bool:
         screen_w, screen_h = _get_screen_dimensions(probe, device_id, transport)
-        topics = random.sample(profile.search_topics, min(rule.search_count, len(profile.search_topics)))
+        session_deadline = time.monotonic() + minutes_goal * 60.0
+        topics = list(profile.search_topics)
+        random.shuffle(topics)
+        topic_idx = 0
 
-        for query in topics:
+        while True:
             if cancelled():
                 return False
+
+            guard_ip_and_account()
+            if cancelled():
+                return False
+
+            # Фаза А: Поиск в Google + переход по результату выдачи + чтение сайта
+            query = topics[topic_idx % len(topics)]
+            topic_idx += 1
             search_url = f"https://www.google.com/search?hl={profile.hl}&gl={profile.gl}&q={query.replace(' ', '+')}"
             probe.open_url(device_id, search_url, package=browser_pkg, timeout=6.0, expected_transport_id=transport)
-            if not _safe_sleep(random.uniform(2.5, 4.5), cancelled):
+            if not _safe_sleep(random.uniform(3.0, 5.0), cancelled):
                 return False
 
-            for _ in range(max(1, rule.scroll_cycles // 2)):
+            for _ in range(2):
                 if cancelled():
                     return False
-                start_x = random.randint(int(screen_w * 0.4), int(screen_w * 0.65))
-                start_y = random.randint(int(screen_h * 0.72), int(screen_h * 0.86))
-                end_y = random.randint(int(screen_h * 0.25), int(screen_h * 0.40))
+                sx = random.randint(int(screen_w * 0.4), int(screen_w * 0.65))
+                sy = random.randint(int(screen_h * 0.72), int(screen_h * 0.85))
+                ey = random.randint(int(screen_h * 0.28), int(screen_h * 0.42))
                 probe.input_swipe(
-                    device_id, start_x, start_y, start_x + random.randint(-30, 30), end_y,
-                    duration_ms=random.randint(250, 500), timeout=4.0, expected_transport_id=transport,
+                    device_id, sx, sy, sx + random.randint(-25, 25), ey,
+                    duration_ms=random.randint(300, 550), timeout=4.0, expected_transport_id=transport,
                 )
-                if not _safe_sleep(random.uniform(2.0, 4.0), cancelled):
+                if not _safe_sleep(random.uniform(2.5, 4.5), cancelled):
                     return False
 
-        if rule.visit_news:
-            if cancelled():
+            # Тап по результату поиска в центральной области и чтение открытой страницы
+            link_x = random.randint(int(screen_w * 0.25), int(screen_w * 0.68))
+            link_y = random.randint(int(screen_h * 0.35), int(screen_h * 0.62))
+            probe.input_tap(device_id, link_x, link_y, timeout=4.0, expected_transport_id=transport)
+            if not _safe_sleep(random.uniform(4.0, 7.0), cancelled):
                 return False
-            news_url = f"https://news.google.com/?hl={profile.locale}&gl={profile.code}&ceid={profile.ceid}"
-            probe.open_url(device_id, news_url, package=browser_pkg, timeout=6.0, expected_transport_id=transport)
-            if not _safe_sleep(random.uniform(3.0, 5.0), cancelled):
+            probe.input_swipe(
+                device_id,
+                screen_w // 2, int(screen_h * 0.75), screen_w // 2, int(screen_h * 0.32),
+                duration_ms=420, timeout=4.0, expected_transport_id=transport,
+            )
+            if not _safe_sleep(random.uniform(3.0, 6.0), cancelled):
+                return False
+            probe.input_key(device_id, 4, timeout=4.0, expected_transport_id=transport)
+            if not _safe_sleep(1.5, cancelled):
                 return False
 
-        if rule.visit_youtube:
-            if cancelled():
-                return False
-            yt_url = f"https://www.youtube.com/?gl={profile.code}&hl={profile.hl}"
-            probe.open_url(device_id, yt_url, package=browser_pkg, timeout=6.0, expected_transport_id=transport)
-            if not _safe_sleep(random.uniform(3.5, 6.0), cancelled):
-                return False
+            # Фаза Б: Google News (начиная со 2-го дня)
+            if rule.visit_news and time.monotonic() < session_deadline:
+                news_url = f"https://news.google.com/?hl={profile.locale}&gl={profile.code}&ceid={profile.ceid}"
+                probe.open_url(device_id, news_url, package=browser_pkg, timeout=6.0, expected_transport_id=transport)
+                if not _safe_sleep(random.uniform(4.0, 6.5), cancelled):
+                    return False
+                probe.input_swipe(
+                    device_id,
+                    screen_w // 2, int(screen_h * 0.75), screen_w // 2, int(screen_h * 0.30),
+                    duration_ms=450, timeout=4.0, expected_transport_id=transport,
+                )
+                if not _safe_sleep(random.uniform(3.0, 5.0), cancelled):
+                    return False
 
-        if rule.visit_maps:
-            if cancelled():
-                return False
-            maps_url = f"https://www.google.com/maps/search/{profile.maps_query}/?hl={profile.hl}"
-            probe.open_url(device_id, maps_url, package=browser_pkg, timeout=6.0, expected_transport_id=transport)
-            if not _safe_sleep(random.uniform(3.0, 5.0), cancelled):
-                return False
+            # Фаза В: YouTube (начиная с 4-го дня)
+            if rule.visit_youtube and time.monotonic() < session_deadline:
+                has_yt = probe.package_installed(
+                    device_id, package="com.google.android.youtube", timeout=5.0, expected_transport_id=transport,
+                )
+                if has_yt:
+                    probe.launch_app(device_id, "com.google.android.youtube", timeout=6.0, expected_transport_id=transport)
+                else:
+                    yt_url = f"https://www.youtube.com/?gl={profile.code}&hl={profile.hl}"
+                    probe.open_url(device_id, yt_url, package=browser_pkg, timeout=6.0, expected_transport_id=transport)
+                if not _safe_sleep(random.uniform(5.0, 8.0), cancelled):
+                    return False
+                probe.input_swipe(
+                    device_id,
+                    screen_w // 2, int(screen_h * 0.75), screen_w // 2, int(screen_h * 0.32),
+                    duration_ms=400, timeout=4.0, expected_transport_id=transport,
+                )
+                if not _safe_sleep(random.uniform(4.0, 7.0), cancelled):
+                    return False
+
+            # Фаза Г: Google Maps (начиная с 4-го дня)
+            if rule.visit_maps and time.monotonic() < session_deadline:
+                maps_url = f"https://www.google.com/maps/search/{profile.maps_query}/?hl={profile.hl}"
+                probe.open_url(device_id, maps_url, package=browser_pkg, timeout=6.0, expected_transport_id=transport)
+                if not _safe_sleep(random.uniform(4.0, 6.5), cancelled):
+                    return False
+
+            if time.monotonic() >= session_deadline:
+                break
 
         plans.record_session(
             account_entry_id,
@@ -837,9 +1200,12 @@ def run_google_warmup(
             phase=rule.phase,
             already_completed=already_completed,
         )
+        tg.send(
+            f"✅ [{device_id}] День {current_day}/{days_goal} прогрева Google ({profile.code}) завершён!"
+        )
         return True
 
-    warmup_ok = evaluate(STEP_WARMUP, perform_day_warmup)
+    warmup_ok = evaluate(STEP_WARMUP, perform_heavy_day_warmup)
     if cancelled():
         result["status"] = "cancelled"
     elif warmup_ok:

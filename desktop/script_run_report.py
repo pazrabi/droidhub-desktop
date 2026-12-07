@@ -75,6 +75,9 @@ ERROR_DESCRIPTIONS: dict[str, str] = {
     "WARMUP_DAY_COOLDOWN": "Сессия прогрева за сегодня уже выполнена (соблюдается отлега по дням)",
     "WARMUP_REGION_LOCKED": "Регион прогрева не совпадает с ранее начатым планом аккаунта",
     "WARMUP_DEVICE_MISMATCH": "Аккаунт привязан к другому телефону в текущем плане отлеги",
+    "AUTH_NOT_CONFIRMED": "Не удалось подтвердить вход в целевой Google-аккаунт на телефоне",
+    "AUTH_2FA_REQUIRED": "Запрошен код 2FA (добавьте 32-символьный ключ в заметки Хранилища или подтвердите вручную)",
+    "ACCOUNT_MISMATCH": "На телефоне или в браузере активен другой Google-аккаунт",
 }
 
 TERMINAL_TARGET_STATUSES = frozenset({"succeeded", "failed", "cancelled"})

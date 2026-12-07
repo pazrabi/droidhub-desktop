@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import itertools
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -10,7 +11,10 @@ from unittest.mock import MagicMock, patch
 
 from desktop.adb_client import DeviceInfo
 from desktop.google_warmup import (
+    ACCOUNT_MISMATCH,
+    AUTH_NOT_CONFIRMED,
     ENV_MISMATCH,
+    STEP_AUTH,
     STEP_ENV_CHECK,
     STEP_PLAN_CHECK,
     WARMUP_DAY_COOLDOWN,
@@ -26,6 +30,16 @@ from desktop.network_store import NetworkStore, PhoneExitState
 from desktop.readiness_scenario import ProbeError
 from desktop.scenario_registry import SCENARIOS
 from desktop.vault_store import VaultEntry
+from desktop.warmup_helpers import (
+    TelegramNotifyConfig,
+    TelegramNotifier,
+    detect_other_google_emails,
+    extract_totp_secret,
+    generate_totp_code,
+    load_telegram_config,
+    parse_google_accounts,
+    save_telegram_config,
+)
 
 
 def _make_network_service(temp_dir: str, serial: str, country: str) -> NetworkService:
@@ -149,6 +163,8 @@ class TestRunGoogleWarmup(unittest.TestCase):
                 return "en-US\n"
             if args == ["wm", "size"]:
                 return "Physical size: 1080x2400\n"
+            if args == ["dumpsys", "account"]:
+                return "  Account {name=us.user@gmail.com, type=com.google}\n"
             return ""
 
         self.probe.shell.side_effect = fake_shell
@@ -156,8 +172,12 @@ class TestRunGoogleWarmup(unittest.TestCase):
         with TemporaryDirectory() as temp:
             net_svc = _make_network_service(temp, "DEV_US", "US")
             plans = GoogleWarmupPlanStore(Path(temp) / "plans.json")
+            tg = MagicMock(spec=TelegramNotifier)
 
-            with patch("desktop.google_warmup.VaultStore") as vault:
+            with (
+                patch("desktop.google_warmup.VaultStore") as vault,
+                patch("desktop.google_warmup.time.monotonic", side_effect=itertools.chain([0.0], itertools.repeat(9999.0))),
+            ):
                 vault.return_value.get.return_value = VaultEntry(
                     entry_id, 1, "google", "US Main", login="us.user@gmail.com", password="secret",
                 )
@@ -167,13 +187,15 @@ class TestRunGoogleWarmup(unittest.TestCase):
                     account_entry_id=entry_id,
                     region="US",
                     target_days=7,
+                    session_minutes=1,
                     strict_env=True,
                     network_service=net_svc,
                     plan_store=plans,
+                    notifier=tg,
                     cancelled=lambda: False,
                 )
 
-            self.assertEqual(res["status"], "succeeded")
+            self.assertEqual(res["status"], "succeeded", res)
             self.assertNotIn("account", res)
             plan = plans.get(entry_id)
             self.assertIsNotNone(plan)
@@ -200,8 +222,12 @@ class TestRunGoogleWarmup(unittest.TestCase):
         with TemporaryDirectory() as temp:
             net_svc = _make_network_service(temp, "DEV_US", "US")
             plans = GoogleWarmupPlanStore(Path(temp) / "plans.json")
+            tg = MagicMock(spec=TelegramNotifier)
 
-            with patch("desktop.google_warmup.VaultStore") as vault:
+            with (
+                patch("desktop.google_warmup.VaultStore") as vault,
+                patch("desktop.google_warmup.time.monotonic", side_effect=itertools.chain([0.0], itertools.repeat(9999.0))),
+            ):
                 vault.return_value.get.return_value = VaultEntry(
                     entry_id, 1, "google", "US Main", login="us.user@gmail.com", password="secret",
                 )
@@ -211,9 +237,11 @@ class TestRunGoogleWarmup(unittest.TestCase):
                     account_entry_id=entry_id,
                     region="US",
                     target_days=7,
+                    session_minutes=1,
                     strict_env=True,
                     network_service=net_svc,
                     plan_store=plans,
+                    notifier=tg,
                     cancelled=lambda: False,
                 )
 
@@ -236,13 +264,19 @@ class TestRunGoogleWarmup(unittest.TestCase):
                 return "de-DE\n"
             if args == ["wm", "size"]:
                 return "Physical size: 1080x2400\n"
+            if args == ["dumpsys", "account"]:
+                return "  Account {name=de.user@gmail.com, type=com.google}\n"
             return ""
 
         self.probe.shell.side_effect = fake_de_shell
         with TemporaryDirectory() as temp:
             net_svc = _make_network_service(temp, "DEV_US", "DE")
             plans = GoogleWarmupPlanStore(Path(temp) / "plans.json")
-            with patch("desktop.google_warmup.VaultStore") as vault:
+            tg = MagicMock(spec=TelegramNotifier)
+            with (
+                patch("desktop.google_warmup.VaultStore") as vault,
+                patch("desktop.google_warmup.time.monotonic", side_effect=itertools.chain([0.0], itertools.repeat(9999.0))),
+            ):
                 vault.return_value.get.return_value = VaultEntry(
                     entry_id, 1, "google", "DE Main", login="de.user@gmail.com", password="secret",
                 )
@@ -252,12 +286,14 @@ class TestRunGoogleWarmup(unittest.TestCase):
                     account_entry_id=entry_id,
                     region="DE",
                     target_days=7,
+                    session_minutes=1,
                     strict_env=True,
                     network_service=net_svc,
                     plan_store=plans,
+                    notifier=tg,
                     cancelled=lambda: False,
                 )
-            self.assertEqual(res["status"], "succeeded")
+            self.assertEqual(res["status"], "succeeded", res)
             urls = [call.args[1] for call in self.probe.open_url.call_args_list]
             self.assertTrue(any("hl=de&gl=de" in u for u in urls))
 
@@ -304,11 +340,163 @@ class TestRunGoogleWarmup(unittest.TestCase):
             comboboxes = [w for w in view._custom_controls if isinstance(w, ttk.Combobox)]
             spinboxes = [w for w in view._custom_controls if isinstance(w, ttk.Spinbox)]
             checkbuttons = [w for w in view._custom_controls if isinstance(w, ttk.Checkbutton)]
-            self.assertEqual(len(comboboxes), 1)
-            self.assertEqual(len(spinboxes), 1)
-            self.assertEqual(len(checkbuttons), 2)
+            self.assertEqual(len(comboboxes), 2)
+            self.assertEqual(len(spinboxes), 2)
+            self.assertEqual(len(checkbuttons), 3)
         finally:
             root.destroy()
+
+
+class TestWarmupHelpersAndGuards(unittest.TestCase):
+    def test_totp_extraction_and_rfc6238_generation(self) -> None:
+        notes = "Резервная почта: backup@mail.com\n2fa: JBSW Y3DP EHPK 3PXP JBSW Y3DP EHPK 3PXP\n"
+        secret = extract_totp_secret(notes)
+        self.assertEqual(secret, "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP")
+        assert secret is not None
+        code = generate_totp_code(secret, for_time=1700000000.0)
+        self.assertEqual(len(code), 6)
+        self.assertTrue(code.isdigit())
+        # RFC 6238 / 4226 известный вектор: ключ "12345678901234567890" (GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ) на t=59 -> 287082
+        self.assertEqual(generate_totp_code("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", for_time=59.0), "287082")
+
+    def test_google_account_and_email_detection(self) -> None:
+        dumpsys_out = (
+            "  Accounts: 2\n"
+            "    Account {name=us.target@gmail.com, type=com.google}\n"
+            "    Account {name=other@gmail.com, type=com.google}\n"
+            "    Account {name=local, type=com.whatsapp}\n"
+        )
+        accounts = parse_google_accounts(dumpsys_out)
+        self.assertEqual(accounts, ["us.target@gmail.com", "other@gmail.com"])
+        xml = '<node text="Signed in as wrong.user@gmail.com" />'
+        self.assertEqual(detect_other_google_emails(xml, "us.target@gmail.com"), ["wrong.user@gmail.com"])
+
+    def test_telegram_config_save_and_load(self) -> None:
+        with TemporaryDirectory() as temp:
+            cfg_path = Path(temp) / "tg.json"
+            save_telegram_config("123:ABC", "999999", cfg_path)
+            loaded = load_telegram_config(cfg_path)
+            self.assertTrue(loaded.configured)
+            self.assertEqual(loaded.bot_token, "123:ABC")
+            self.assertEqual(loaded.chat_id, "999999")
+
+    def test_sign_in_with_2fa_and_account_verification(self) -> None:
+        probe = MagicMock()
+        probe.adb_path = "/tmp/adb"
+        probe.check_transport.return_value = DeviceInfo(
+            serial="DEV_2FA", state="device", state_display="Готов",
+            is_network=False, connection_type="USB", is_ready=True,
+            usb_info="usb:1-1", transport_id="t-1",
+        )
+        probe.package_installed.return_value = True
+
+        state = {"signed_in": False, "dump_step": 0}
+
+        def fake_shell(device_id: str, args: list[str], **kwargs) -> str:
+            if args == ["getprop", "persist.sys.timezone"]:
+                return "America/New_York\n"
+            if args == ["settings", "get", "system", "system_locales"]:
+                return "en-US\n"
+            if args == ["wm", "size"]:
+                return "Physical size: 1080x2400\n"
+            if args == ["dumpsys", "account"]:
+                if state["signed_in"]:
+                    return "  Account {name=us.2fa@gmail.com, type=com.google}\n"
+                return "  Accounts: 0\n"
+            if args[:2] == ["cat", "/data/local/tmp/window_dump.xml"]:
+                state["dump_step"] += 1
+                if state["dump_step"] == 1:
+                    return '<node class="android.widget.EditText" bounds="[100,400][900,500]" />'
+                if state["dump_step"] == 2:
+                    return '<node text="Enter your password" class="android.widget.EditText" bounds="[100,400][900,500]" />'
+                if state["dump_step"] == 3:
+                    state["signed_in"] = True
+                    return '<node text="Google Authenticator 6-digit code" class="android.widget.EditText" bounds="[100,400][900,500]" />'
+                return '<node text="Signed in us.2fa@gmail.com" />'
+            return ""
+
+        probe.shell.side_effect = fake_shell
+        entry_id = "e" * 32
+        secret_32 = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+
+        with TemporaryDirectory() as temp:
+            net_svc = _make_network_service(temp, "DEV_2FA", "US")
+            plans = GoogleWarmupPlanStore(Path(temp) / "plans.json")
+            tg = MagicMock(spec=TelegramNotifier)
+            with (
+                patch("desktop.google_warmup.VaultStore") as vault,
+                patch("desktop.google_warmup._safe_sleep", side_effect=lambda s, c: not c()),
+                patch("desktop.google_warmup.time.monotonic", side_effect=itertools.chain([0.0], itertools.repeat(9999.0))),
+            ):
+                vault.return_value.get.return_value = VaultEntry(
+                    entry_id, 1, "google", "US 2FA",
+                    login="us.2fa@gmail.com", password="secret", notes=f"2fa: {secret_32}",
+                )
+                res = run_google_warmup(
+                    probe, "DEV_2FA", account_entry_id=entry_id, region="US",
+                    target_days=7, session_minutes=1, strict_env=True,
+                    network_service=net_svc, plan_store=plans, notifier=tg, cancelled=lambda: False,
+                )
+            self.assertEqual(res["status"], "succeeded", res)
+            # Убеждаемся, что 6-значный код 2FA был введён через input_text
+            entered_texts = [c.args[1] for c in probe.input_text.call_args_list]
+            self.assertIn("us.2fa@gmail.com", entered_texts)
+            self.assertIn("secret", entered_texts)
+            self.assertTrue(any(len(t) == 6 and t.isdigit() for t in entered_texts))
+
+    def test_situational_ip_recovery_and_wrong_account_guard(self) -> None:
+        probe = MagicMock()
+        probe.adb_path = "/tmp/adb"
+        probe.check_transport.return_value = DeviceInfo(
+            serial="DEV_GUARD", state="device", state_display="Готов",
+            is_network=False, connection_type="USB", is_ready=True,
+            usb_info="usb:1-1", transport_id="t-1",
+        )
+        probe.package_installed.return_value = True
+
+        def fake_shell(device_id: str, args: list[str], **kwargs) -> str:
+            if args == ["getprop", "persist.sys.timezone"]:
+                return "America/New_York\n"
+            if args == ["settings", "get", "system", "system_locales"]:
+                return "en-US\n"
+            if args == ["wm", "size"]:
+                return "Physical size: 1080x2400\n"
+            if args == ["dumpsys", "account"]:
+                return "  Account {name=us.ok@gmail.com, type=com.google}\n"
+            if args[:2] == ["cat", "/data/local/tmp/window_dump.xml"]:
+                return '<node text="Account us.ok@gmail.com" />'
+            return ""
+
+        probe.shell.side_effect = fake_shell
+        entry_id = "f" * 32
+
+        with TemporaryDirectory() as temp:
+            plans = GoogleWarmupPlanStore(Path(temp) / "plans.json")
+            tg = MagicMock(spec=TelegramNotifier)
+            mock_net = MagicMock()
+            # 1-й вызов (preflight): ОК; 2-й вызов (guard в прогреве): сбой IP; 3-й вызов: IP восстановился!
+            mock_net.check_scenario_network_preflight.side_effect = [
+                MagicMock(ok=True, country_code="US"),
+                MagicMock(ok=False, country_code="RU"),
+                MagicMock(ok=True, country_code="US"),
+            ]
+            with (
+                patch("desktop.google_warmup.VaultStore") as vault,
+                patch("desktop.google_warmup._safe_sleep", side_effect=lambda s, c: not c()),
+                patch("desktop.google_warmup.time.monotonic", side_effect=itertools.chain([0.0], itertools.repeat(9999.0))),
+            ):
+                vault.return_value.get.return_value = VaultEntry(
+                    entry_id, 1, "google", "US Guard", login="us.ok@gmail.com", password="secret",
+                )
+                res = run_google_warmup(
+                    probe, "DEV_GUARD", account_entry_id=entry_id, region="US",
+                    target_days=7, session_minutes=1, strict_env=True,
+                    network_service=mock_net, plan_store=plans, notifier=tg, cancelled=lambda: False,
+                )
+            self.assertEqual(res["status"], "succeeded", res)
+            sent_messages = " ".join(c.args[0] for c in tg.send.call_args_list)
+            self.assertIn("Сбой/смена IP", sent_messages)
+            self.assertIn("восстановлен", sent_messages)
 
 
 if __name__ == "__main__":
