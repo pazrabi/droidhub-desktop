@@ -499,7 +499,7 @@ class GoogleWarmupPlanStore:
         today_str = today or date.today().isoformat()
         with self._edit() as all_plans:
             plan = all_plans.get(account_entry_id)
-            if plan is None:
+            if plan is None or plan.get("status") == "cancelled":
                 plan = {
                     "account_entry_id": account_entry_id,
                     "region": region,

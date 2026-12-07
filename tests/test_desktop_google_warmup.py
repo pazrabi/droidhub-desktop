@@ -580,9 +580,13 @@ class TestWarmupHelpersAndGuards(unittest.TestCase):
             self.assertEqual(launched[0][1]["account_entry_id"], entry_id)
             self.assertEqual(launched[0][1]["target_days"], 14)
 
-            # Отмена убирает план из незавершённых
+            # Отмена убирает план из незавершённых и позволяет сразу начать новый план с дня 1
             store.cancel_plan(entry_id)
             self.assertEqual(store.unfinished(), [])
+            restart_day, restart_rule, restart_done = store.prepare_session(
+                entry_id, device_id="DEV_OTHER", region="DE", target_days=7, today="2026-12-01",
+            )
+            self.assertEqual((restart_day, restart_rule.phase, restart_done), (1, "day1_init", False))
 
     def test_wait_and_dump_ui_skips_loading_spinner_and_detects_keyboard(self) -> None:
         probe = MagicMock()
