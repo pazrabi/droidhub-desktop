@@ -31,14 +31,11 @@ from desktop.readiness_scenario import ProbeError
 from desktop.scenario_registry import SCENARIOS
 from desktop.vault_store import VaultEntry
 from desktop.warmup_helpers import (
-    TelegramNotifyConfig,
     TelegramNotifier,
     detect_other_google_emails,
     extract_totp_secret,
     generate_totp_code,
-    load_telegram_config,
     parse_google_accounts,
-    save_telegram_config,
 )
 
 
@@ -371,14 +368,21 @@ class TestWarmupHelpersAndGuards(unittest.TestCase):
         xml = '<node text="Signed in as wrong.user@gmail.com" />'
         self.assertEqual(detect_other_google_emails(xml, "us.target@gmail.com"), ["wrong.user@gmail.com"])
 
-    def test_telegram_config_save_and_load(self) -> None:
-        with TemporaryDirectory() as temp:
-            cfg_path = Path(temp) / "tg.json"
-            save_telegram_config("123:ABC", "999999", cfg_path)
-            loaded = load_telegram_config(cfg_path)
-            self.assertTrue(loaded.configured)
-            self.assertEqual(loaded.bot_token, "123:ABC")
-            self.assertEqual(loaded.chat_id, "999999")
+    def test_telegram_notifier_uses_builtin_load_destination(self) -> None:
+        fake_dest = MagicMock()
+        with patch("desktop.warmup_helpers.load_destination", return_value=fake_dest) as loader:
+            notifier = TelegramNotifier(enabled=True)
+            loader.assert_called_once_with(allow_prompt=False)
+            self.assertTrue(notifier.enabled)
+            self.assertTrue(notifier.send("Тестовый алерт прогрева"))
+            fake_dest.send.assert_called_once_with("Тестовый алерт прогрева")
+
+        from desktop.telegram_notifications import TelegramError
+
+        with patch("desktop.warmup_helpers.load_destination", side_effect=TelegramError("not configured")):
+            disabled = TelegramNotifier(enabled=True)
+            self.assertFalse(disabled.enabled)
+            self.assertFalse(disabled.send("Не должно падать"))
 
     def test_sign_in_with_2fa_and_account_verification(self) -> None:
         probe = MagicMock()

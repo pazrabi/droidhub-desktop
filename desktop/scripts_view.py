@@ -390,37 +390,7 @@ class ScriptsView(ttk.Frame):
                 )
                 picker.pack(side=tk.LEFT, padx=(8, 0))
                 self._custom_controls.append(picker)
-            elif name == "tg_notify":
-                tg_btn = ttk.Button(
-                    row, text="Настроить Telegram…",
-                    command=lambda btn=control: self._configure_telegram(btn),
-                )
-                tg_btn.pack(side=tk.LEFT, padx=(8, 0))
-                self._custom_controls.append(tg_btn)
         self._custom_options.pack(fill=tk.X)
-
-    def _configure_telegram(self, anchor: ttk.Widget) -> None:
-        from tkinter import simpledialog
-        from desktop.warmup_helpers import load_telegram_config, save_telegram_config
-
-        current = load_telegram_config()
-        token = simpledialog.askstring(
-            "Telegram-уведомления",
-            "Введите Bot Token (из @BotFather):",
-            initialvalue=current.bot_token,
-            parent=anchor,
-        )
-        if token is None:
-            return
-        chat_id = simpledialog.askstring(
-            "Telegram-уведомления",
-            "Введите ваш Chat ID (например из @userinfobot):",
-            initialvalue=current.chat_id,
-            parent=anchor,
-        )
-        if chat_id is None:
-            return
-        save_telegram_config(token, chat_id)
 
     def _use_saved_account(self, entry: ttk.Widget, field: tk.Variable) -> None:
         if self._get_saved_account is not None:

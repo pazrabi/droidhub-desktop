@@ -1,22 +1,15 @@
-"""Вспомогательные модули для прогрева: 2FA TOTP, Telegram-уведомления и проверка аккаунтов."""
+"""Вспомогательные модули для прогрева: 2FA TOTP, проверка аккаунтов и штатные Telegram-уведомления."""
 
 from __future__ import annotations
 
 import base64
-from dataclasses import dataclass
 import hashlib
 import hmac
-import json
-import os
-from pathlib import Path
 import re
 import struct
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
 
-from desktop.link_storage import get_default_storage_dir
+from desktop.telegram_notifications import TelegramDestination, TelegramError, load_destination
 
 _TOTP_CANDIDATE_RE = re.compile(r"(?:^|[^A-Za-z0-9])([A-Za-z2-7][A-Za-z2-7\s\-]{14,79}[A-Za-z2-7])(?:$|[^A-Za-z0-9])")
 _GOOGLE_ACCOUNT_RE = re.compile(r"Account\s*\{\s*name=([^,\s\}]+)\s*,\s*type=com\.google\s*\}")
@@ -31,7 +24,6 @@ def extract_totp_secret(text: str) -> str | None:
         cleaned_line = line.strip()
         if not cleaned_line:
             continue
-        # Убираем возможный префикс вроде '2fa:' или 'totp:'
         if ":" in cleaned_line:
             head, tail = cleaned_line.split(":", 1)
             if head.strip().lower() in {"2fa", "totp", "secret", "key", "otp", "ключ"}:
@@ -87,82 +79,27 @@ def detect_other_google_emails(xml_text: str, target_email: str) -> list[str]:
     return others
 
 
-@dataclass(frozen=True)
-class TelegramNotifyConfig:
-    bot_token: str = ""
-    chat_id: str = ""
-
-    @property
-    def configured(self) -> bool:
-        return bool(self.bot_token.strip() and self.chat_id.strip())
-
-
-def telegram_config_path(path: str | Path | None = None) -> Path:
-    return (
-        Path(path).expanduser()
-        if path is not None
-        else get_default_storage_dir() / "telegram_notify.json"
-    )
-
-
-def load_telegram_config(path: str | Path | None = None) -> TelegramNotifyConfig:
-    """Загружает настройки Telegram из переменных окружения или локального конфига."""
-    env_token = os.environ.get("DROIDHUB_TG_BOT_TOKEN", "").strip()
-    env_chat = os.environ.get("DROIDHUB_TG_CHAT_ID", "").strip()
-    if env_token and env_chat:
-        return TelegramNotifyConfig(bot_token=env_token, chat_id=env_chat)
-
-    cfg_path = telegram_config_path(path)
-    if cfg_path.is_file():
-        try:
-            data = json.loads(cfg_path.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                token = str(data.get("bot_token") or env_token).strip()
-                chat = str(data.get("chat_id") or env_chat).strip()
-                return TelegramNotifyConfig(bot_token=token, chat_id=chat)
-        except (OSError, json.JSONDecodeError):
-            pass
-    return TelegramNotifyConfig(bot_token=env_token, chat_id=env_chat)
-
-
-def save_telegram_config(bot_token: str, chat_id: str, path: str | Path | None = None) -> Path:
-    """Сохраняет настройки Telegram-бота локально с ограниченными правами."""
-    cfg_path = telegram_config_path(path)
-    cfg_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = cfg_path.with_suffix(".tmp")
-    payload = {"bot_token": bot_token.strip(), "chat_id": chat_id.strip()}
-    tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
-    try:
-        os.chmod(tmp, 0o600)
-    except OSError:
-        pass
-    tmp.replace(cfg_path)
-    return cfg_path
-
-
 class TelegramNotifier:
-    """Отправляет уведомления о ходе и сбоях прогрева в Telegram."""
+    """Отправляет уведомления прогрева через штатный модуль `desktop.telegram_notifications`."""
 
-    def __init__(self, config: TelegramNotifyConfig | None = None, *, enabled: bool = True) -> None:
-        self._config = config if config is not None else load_telegram_config()
+    def __init__(self, destination: TelegramDestination | None = None, *, enabled: bool = True) -> None:
         self._enabled = enabled
+        self._destination = destination
+        if enabled and self._destination is None:
+            try:
+                self._destination = load_destination(allow_prompt=False)
+            except TelegramError:
+                self._destination = None
 
     @property
     def enabled(self) -> bool:
-        return self._enabled and self._config.configured
+        return self._enabled and self._destination is not None
 
-    def send(self, message: str, *, timeout: float = 5.0) -> bool:
-        if not self.enabled or not message.strip():
+    def send(self, message: str) -> bool:
+        if not self.enabled or self._destination is None or not message.strip():
             return False
-        url = f"https://api.telegram.org/bot{self._config.bot_token}/sendMessage"
-        data = urllib.parse.urlencode({
-            "chat_id": self._config.chat_id,
-            "text": message[:3900],
-            "disable_web_page_preview": "true",
-        }).encode("utf-8")
-        req = urllib.request.Request(url, data=data, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return 200 <= getattr(resp, "status", 200) < 300
-        except (urllib.error.URLError, OSError, ValueError):
+            self._destination.send(message[:3900])
+            return True
+        except TelegramError:
             return False
