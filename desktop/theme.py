@@ -190,13 +190,15 @@ def _install_rounded_controls(root: tk.Tk, style: ttk.Style) -> None:
         backdrop: str = BACKGROUND,
         radius: int = 8,
         *,
-        size: int = 64,
+        size: int | None = None,
     ) -> ImageTk.PhotoImage:
         # ttk tiles the center of 9-slice images rather than stretching it.
-        # A larger tile keeps panels and wide controls fast on macOS Aqua.
-        key = (colors[0], colors[1], backdrop, radius, size)
+        # Large tiles on Panel frames keep macOS Aqua fast, while controls keep
+        # their natural minimum size.
+        resolved = size or (radius * 2 + 4)
+        key = (colors[0], colors[1], backdrop, radius, resolved)
         if key not in images:
-            images[key] = _rounded_image(root, colors[0], colors[1], radius, size=size, backdrop=backdrop)
+            images[key] = _rounded_image(root, colors[0], colors[1], radius, size=resolved, backdrop=backdrop)
         return images[key]
 
     # Rounded panels with exact backdrop matching and large center tiles
@@ -212,8 +214,8 @@ def _install_rounded_controls(root: tk.Tk, style: ttk.Style) -> None:
     for pname, pfill, pborder, pback, pradius in panel_specs:
         el = f"DroidHub.{pname}.background"
         style.element_create(
-            el, "image", skin((pfill, pborder), pback, radius=pradius, size=256),
-            border=pradius, padding=0, sticky="nsew",
+            el, "image", skin((pfill, pborder), pback, radius=pradius, size=128),
+            border=pradius, width=0, height=0, padding=0, sticky="nsew",
         )
         style.layout(pname, [(el, {"sticky": "nsew"})])
         style.configure(pname, background=pfill)
