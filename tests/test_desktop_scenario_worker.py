@@ -37,6 +37,11 @@ if args == ["version"]:
 elif args == ["devices", "-l"]:
     print("List of devices attached")
     print(f"PHONE_A device usb:1-1 transport_id:{session}")
+    print("PHONE_B device usb:1-2 transport_id:99")
+elif args == ["-t", "99", "shell", "getprop", "ro.build.version.release"]:
+    print("14")
+elif args == ["-t", "99", "shell", "dumpsys", "battery"]:
+    print("level: 75")
 elif args == ["-t", session, "shell", "getprop", "ro.build.version.release"]:
     with (root / "getprop.log").open("a") as log:
         print(os.environ.get("DROIDHUB_TEST_SUBMISSION", "getprop"), file=log)
@@ -217,3 +222,15 @@ def test_worker_persists_and_checks_adb_server_instance(launcher, tmp_path):
     assert report["execution_plan"]["adb_server_instance"] == instance
     assert report["targets"][0]["result"]["code"] == "USB_SESSION_CHANGED"
     assert not (tmp_path / "getprop.log").exists()
+
+
+def test_other_device_dispatches_while_same_device_waits(launcher, tmp_path):
+    first = launcher("start", *_SCOPE, "--request-id", "hold-a")['run_id']
+    _wait_for_live_step(launcher, first, tmp_path)
+    waiting = launcher("start", *_SCOPE, "--request-id", "wait-a")['run_id']
+    other = launcher("start", "--device", "PHONE_B", "--confirm", "PHONE_B")['run_id']
+    assert _wait_for_terminal(launcher, other)['status'] == 'succeeded'
+    assert launcher('status', waiting)['status'] == 'queued'
+    assert launcher('status', first)['status'] == 'running'
+    (tmp_path / 'release').touch()
+    assert _wait_for_terminal(launcher, waiting)['status'] == 'succeeded'

@@ -77,6 +77,34 @@ def main() -> int:
         from desktop.scenario_worker import worker_main
 
         return worker_main(Path(sys.argv[2]))
+    if sys.argv[1:2] == ["--autonomy"]:
+        from desktop.autonomy import main as autonomy_main
+
+        def hub_check():
+            reader = _bundled_hub_reader()
+            if reader is not None:
+                return reader()
+            store = HubConnectionStore()
+            settings = store.load()
+            if not settings.connect_on_startup:
+                raise HubSettingsError("Подключение Hub отключено.")
+            url = settings.url or DEFAULT_HUB_URL
+            return HubClient(url, store.read_token(url)).list_devices()
+
+        executable = Path(sys.executable)
+        bundled_adb = executable.parent.parent / "Resources" / "tools" / "adb"
+        return autonomy_main(sys.argv[2:], hub_check=hub_check,
+                             default_adb=bundled_adb if bundled_adb.is_file() else None)
+    if sys.argv[1:] in (["--check-vault"], ["--check-vault-noninteractive"]):
+        from desktop.vault_store import VaultError, VaultStore
+
+        try:
+            grouped = VaultStore(allow_prompt=sys.argv[1] == "--check-vault").folders()
+        except VaultError as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        print(f"Записей в хранилище: {sum(map(len, grouped.values()))}.")
+        return 0
     if sys.argv[1:] == ["--build-info"]:
         try:
             metadata = installed_build_metadata()

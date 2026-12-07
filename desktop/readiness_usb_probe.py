@@ -41,11 +41,11 @@ class USBReadinessProbe:
         self._run = runner if runner is not None else subprocess.run
         self._transport_ids = None if transport_ids is None else dict(transport_ids)
         self._adb_server_instance = adb_server_instance
+        self._input_journal = input_journal
 
     @property
     def adb_path(self) -> str:
         return self._adb_path
-        self._input_journal = input_journal
 
     def _check_adb_server(self, deadline: float) -> None:
         if self._adb_server_instance is not None:
@@ -209,6 +209,19 @@ class USBReadinessProbe:
         self, device_id: str, *, timeout: float, expected_transport_id: str | None = None,
     ) -> tuple[int, int]:
         """Проверить PNG в памяти и вернуть только его ширину и высоту."""
+        _, size = self._validated_frame(device_id, timeout=timeout, expected_transport_id=expected_transport_id)
+        return size
+
+    def capture_failure_frame(
+        self, device_id: str, *, timeout: float, expected_transport_id: str,
+    ) -> bytes:
+        """Return a validated PNG. The caller decides whether and where to retain it."""
+        raw, _ = self._validated_frame(device_id, timeout=timeout, expected_transport_id=expected_transport_id)
+        return raw
+
+    def _validated_frame(
+        self, device_id: str, *, timeout: float, expected_transport_id: str | None,
+    ) -> tuple[bytes, tuple[int, int]]:
         from PIL import Image
 
         deadline = monotonic() + timeout
@@ -233,7 +246,7 @@ class USBReadinessProbe:
             raise ProbeError(INVALID_FRAME) from None
         if monotonic() >= deadline:
             raise ProbeError(TIMEOUT)
-        return width, height
+        return raw, (width, height)
 
     def boot_status(
         self, device_id: str, *, timeout: float, expected_transport_id: str | None = None,
@@ -495,6 +508,11 @@ class USBReadinessProbe:
             device_id, ["dumpsys", "power"], timeout=timeout, expected_transport_id=expected_transport_id,
         )
         return re.search(r"(?m)^\s*mWakefulness=Awake\s*$", power) is not None
+
+    def request_keyguard_dismissal(self, device_id: str, *, timeout: float, expected_transport_id: str) -> None:
+        """Ask Android to dismiss the keyguard, with Android enforcing any required credentials."""
+        self._write_shell(device_id, "dismiss_keyguard", ["wm", "dismiss-keyguard"], timeout=timeout,
+                          expected_transport_id=expected_transport_id)
 
     def open_android_settings(self, device_id: str, *, timeout: float, expected_transport_id: str) -> None:
         self._write_shell(

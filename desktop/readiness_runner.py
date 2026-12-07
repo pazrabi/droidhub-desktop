@@ -14,6 +14,9 @@ from desktop.run_store import RunStore
 from desktop.scenario_registry import SCENARIOS
 
 
+TARGET_WORKERS = 2
+
+
 class ReadinessRunner:
     def __init__(
         self, store: RunStore, check_target=None,
@@ -127,7 +130,7 @@ class ReadinessRunner:
     ) -> None:
         error = None
         try:
-            with ThreadPoolExecutor(max_workers=2, thread_name_prefix="UsbScenarioTarget") as pool:
+            with ThreadPoolExecutor(max_workers=TARGET_WORKERS, thread_name_prefix="UsbScenarioTarget") as pool:
                 futures = [pool.submit(self._run_target, run_id, device_id, check) for device_id in targets]
                 for future in futures:
                     try:

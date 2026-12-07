@@ -2,19 +2,22 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import json
 from pathlib import Path
-import re
+from ipaddress import ip_address
 from shlex import quote
 import socket
 import subprocess
 from time import monotonic, sleep
 from urllib.error import URLError
+from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
 from desktop.adb_client import AdbClient, AdbClientError
+from desktop.android_ui import AndroidUIError, Shell, UITree, dismiss_popup, wait_for_screen
 from desktop.android_network import inspect_android_network
 from desktop.device_input import DeviceInputBusyError, claim_device_input
 from desktop.input_journal import InputJournalError
@@ -183,14 +186,17 @@ def _adb_shell(adb: AdbClient, transport: str, *args: str, timeout: float = 7.0)
     return proc.returncode, proc.stdout.decode("utf-8", errors="replace").strip()
 
 
-def _probe_geo_on_device(adb: AdbClient, transport: str) -> tuple[tuple[str, str, str, str, str], str] | None:
+def _probe_geo_on_device(adb: AdbClient, transport: str, *, proxy: str = "") -> tuple[tuple[str, str, str, str, str], str] | None:
     """Пробует получить внешний IP и страну с телефона (через curl или toybox nc)."""
+    proxy_args = ["--proxy", f"http://{proxy}"] if proxy else []
     for url, kind in _GEO_ENDPOINTS:
-        rc, out = _adb_shell(adb, transport, "curl", "-s", "-L", "--max-time", "6", url, timeout=8.0)
+        rc, out = _adb_shell(adb, transport, "curl", "-s", "-L", "--max-time", "6", *proxy_args, quote(url), timeout=8.0)
         if rc == 0 and out:
             parsed = _parse_geo_payload(out, kind)
             if parsed is not None:
                 return parsed, f"adb_curl:{kind}"
+    if proxy:
+        return None
     # Фоллбэк для Android без curl: HTTP-запрос через встроенный toybox nc
     http_req = (
         'printf "GET /json/?fields=status,country,countryCode,city,isp,query HTTP/1.1\\r\\n'
@@ -205,85 +211,38 @@ def _probe_geo_on_device(adb: AdbClient, transport: str) -> tuple[tuple[str, str
     return None
 
 
-def _parse_bounds_center(bounds_str: str) -> tuple[int, int] | None:
-    match = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", bounds_str.strip())
-    if not match:
-        return None
-    x1, y1, x2, y2 = map(int, match.groups())
-    return (x1 + x2) // 2, (y1 + y2) // 2
-
-
-def _dump_ui_xml(adb: AdbClient, transport: str) -> str:
-    remote = "/sdcard/droidhub_net_ui.xml"
-    _adb_shell(adb, transport, "uiautomator", "dump", remote, timeout=8.0)
-    rc, xml = _adb_shell(adb, transport, "cat", remote, timeout=5.0)
-    return xml if rc == 0 else ""
-
-
-def _find_node_bounds(xml: str, resource_id: str) -> tuple[str, tuple[int, int] | None]:
-    pattern = re.compile(
-        r'<node\b[^>]*resource-id="' + re.escape(resource_id) + r'"[^>]*>',
-        re.IGNORECASE,
+def _v2box_connected(tree: UITree) -> bool:
+    node = tree.find(resource_id=f"{V2BOX_PACKAGE}:id/tv_status2", package=V2BOX_PACKAGE)
+    status = node.text.strip().casefold() if node else ""
+    return ("подключено" in status and "не подключено" not in status) or (
+        "connected" in status and "disconnected" not in status and "not connected" not in status
     )
-    match = pattern.search(xml)
-    if not match:
-        return "", None
-    tag = match.group(0)
-    text_m = re.search(r'text="([^"]*)"', tag)
-    bounds_m = re.search(r'bounds="([^"]*)"', tag)
-    text_val = text_m.group(1) if text_m else ""
-    center = _parse_bounds_center(bounds_m.group(1)) if bounds_m else None
-    return text_val, center
 
 
-def ensure_v2box_connected(adb: AdbClient, transport: str) -> tuple[bool, str]:
-    """Открывает V2Box и нажимает кнопку подключения, если VPN ещё не активен."""
-    _adb_shell(
-        adb,
-        transport,
-        "monkey",
-        "-p",
-        V2BOX_PACKAGE,
-        "-c",
-        "android.intent.category.LAUNCHER",
-        "1",
-        timeout=8.0,
-    )
-    sleep(1.5)
-    xml = _dump_ui_xml(adb, transport)
-    if not xml:
-        return False, "Не удалось прочитать экран V2Box по ADB."
-
-    status_text, _ = _find_node_bounds(xml, f"{V2BOX_PACKAGE}:id/tv_status2")
-    low = status_text.lower()
-    if "подключено" in low and "не подключено" not in low:
-        return True, "V2Box уже подключён."
-    if "connected" in low and "disconnected" not in low:
-        return True, "V2Box уже подключён."
-
-    _, btn_center = _find_node_bounds(xml, f"{V2BOX_PACKAGE}:id/buttonConnect2")
-    if btn_center is None:
-        return False, "Кнопка подключения V2Box не найдена на экране."
-
-    _adb_shell(adb, transport, "input", "tap", str(btn_center[0]), str(btn_center[1]), timeout=5.0)
-    sleep(1.5)
-
-    # Обработка системного диалога разрешения VPN при первом запуске
-    after_xml = _dump_ui_xml(adb, transport)
-    if "com.android.vpndialogs" in after_xml or "android:id/button1" in after_xml:
-        btn_text, ok_center = _find_node_bounds(after_xml, "android:id/button1")
-        if ok_center is not None and btn_text.strip().upper() in {"OK", "ОК", "ALLOW", "РАЗРЕШИТЬ"}:
-            _adb_shell(adb, transport, "input", "tap", str(ok_center[0]), str(ok_center[1]), timeout=5.0)
-            sleep(1.5)
-            after_xml = _dump_ui_xml(adb, transport)
-
-    final_status, _ = _find_node_bounds(after_xml, f"{V2BOX_PACKAGE}:id/tv_status2")
-    final_low = final_status.lower()
-    if ("подключено" in final_low and "не подключено" not in final_low) or (
-        "connected" in final_low and "disconnected" not in final_low
-    ):
+def ensure_v2box_connected(shell: Shell, tap: Callable[[int, int], None]) -> tuple[bool, str]:
+    """Подтвердить подключение в V2Box, соблюдая границы системного VPN-диалога."""
+    button_id = f"{V2BOX_PACKAGE}:id/buttonConnect2"
+    try:
+        shell(["monkey", "-p", V2BOX_PACKAGE, "-c", "android.intent.category.LAUNCHER", "1"], 8.0)
+        tree = wait_for_screen(shell, lambda tree: _v2box_connected(tree) or tree.find(
+            resource_id=button_id, package=V2BOX_PACKAGE,
+        ) is not None)
+        if _v2box_connected(tree):
+            return True, "V2Box уже подключён."
+        button = tree.find(resource_id=button_id, package=V2BOX_PACKAGE)
+        if button.center is None:
+            return False, "Кнопка подключения V2Box недоступна."
+        tap(*button.center)
+        dialog = "com.android.vpndialogs"
+        after = wait_for_screen(shell, lambda tree: _v2box_connected(tree) or tree.find(package=dialog) is not None)
+        if not _v2box_connected(after):
+            if not dismiss_popup(after, package=dialog, resource_id="android:id/button1",
+                                 labels=frozenset({"ok", "ок", "allow", "разрешить"}), tap=tap):
+                return False, "Подтвердите запрос VPN на телефоне."
+            wait_for_screen(shell, _v2box_connected)
         return True, "V2Box запущен и подключён."
-    return True, "Профиль отправлен, кнопка подключения V2Box нажата."
+    except AndroidUIError:
+        return False, "Подключение в V2Box не подтверждено. Проверьте экран телефона."
 
 
 def _probe_geo_via_http_proxy(endpoint: str) -> tuple[tuple[str, str, str, str, str], str] | None:
@@ -458,11 +417,27 @@ class NetworkService:
                     if rc != 0 or "Status: ok" not in output.splitlines():
                         return False, "Исход передачи VLESS-профиля неизвестен. Проверьте V2Box на телефоне."
                     journal.finish(serial, intent, "confirmed")
+
+                    def shell(args: list[str], timeout: float) -> str:
+                        _check_proxy_server(instance)
+                        rc, output = _adb_shell(adb, transport, *args, timeout=timeout)
+                        _check_proxy_server(instance)
+                        if rc != 0:
+                            raise AndroidUIError("Команда V2Box не завершилась.")
+                        return output
+
+                    def tap(x: int, y: int) -> None:
+                        if _target(adb.list_devices(), serial) != transport:
+                            raise USBProxyError("USB-подключение изменилось при настройке V2Box.")
+                        _check_proxy_server(instance)
+                        tap_intent = journal.begin(serial, "v2box_tap")
+                        shell(["input", "tap", str(x), str(y)], 5.0)
+                        journal.finish(serial, tap_intent, "confirmed")
+
+                    connected, message = ensure_v2box_connected(shell, tap)
+                    return connected, f"VLESS-профиль отправлен в V2Box. {message}"
             except (USBProxyError, DeviceInputBusyError, InputJournalError, AdbClientError, OSError) as exc:
                 return False, str(exc) or "Телефон не найден по USB."
-            sleep(0.8)
-            _, conn_msg = ensure_v2box_connected(adb, transport)
-            return True, f"VLESS-профиль отправлен в V2Box. {conn_msg}"
 
         return False, f"Режим {binding.mode} пока требует ручной настройки на телефоне."
 
@@ -471,17 +446,72 @@ class NetworkService:
         binding = self.store.get_binding(serial)
         if binding is None or not binding.rotation_url:
             return False, "Для телефона не задан URL ротации IP."
+        if adb is None:
+            return False, "Подключите телефон по USB, чтобы подтвердить выходной IP."
+
+        def observe(transport: str, instance: str):
+            _check_proxy_server(instance)
+            if _target(adb.list_devices(), serial) != transport:
+                raise USBProxyError("USB-подключение изменилось во время ротации.")
+            proxy = _setting(adb, transport, "http_proxy") if binding.mode == "http_proxy" else ""
+            if binding.mode == "http_proxy":
+                cascade = self.store.get_cascade(binding.cascade_id) if binding.cascade_id else self.store.get_active_cascade()
+                expected = binding.endpoint or (f"{cascade.entry_host}:{cascade.entry_port}" if cascade else "")
+                if proxy != expected or not validate_proxy_endpoint(proxy):
+                    return None
+            if binding.mode == "vless_cascade":
+                inspection = inspect_android_network(adb, serial)
+                if inspection.snapshot is None or inspection.snapshot.connectivity.vpn is not True:
+                    return None
+                _check_proxy_server(instance)
+            geo = _probe_geo_on_device(adb, transport, proxy=proxy)
+            _check_proxy_server(instance)
+            if _target(adb.list_devices(), serial) != transport:
+                raise USBProxyError("USB-подключение изменилось во время ротации.")
+            if geo is None:
+                return None
+            try:
+                ip_address(geo[0][0])
+            except ValueError:
+                return None
+            return geo
+
         try:
-            req = Request(binding.rotation_url, headers={"User-Agent": "DroidHub-Rotate/1.0"})
-            with urlopen(req, timeout=10.0) as resp:
-                status = getattr(resp, "status", 200)
-                if status >= 400:
-                    return False, f"Сервер ротации вернул HTTP {status}."
-        except (OSError, URLError, ValueError) as exc:
-            return False, f"Ошибка запроса ротации: {exc}"
-        if adb is not None:
-            self.probe_phone(adb, serial)
-        return True, "Запрос ротации IP выполнен."
+            endpoint = urlsplit(binding.rotation_url)
+            if endpoint.scheme not in {"http", "https"} or not endpoint.hostname:
+                return False, "Укажите URL ротации в формате HTTP или HTTPS."
+            if binding.mode not in {"direct", "vless_cascade", "http_proxy"}:
+                return False, "Для этого режима сеть телефона не может подтвердить ротацию."
+            with claim_device_input(serial):
+                devices, instance = _capture_proxy_inventory(adb)
+                if instance is None:
+                    return False, "Не удалось подтвердить экземпляр ADB."
+                transport = _target(devices, serial)
+                before = observe(transport, instance)
+                if before is None:
+                    return False, "До ротации внешний IP с телефона не подтверждён."
+                request = Request(binding.rotation_url, headers={"User-Agent": "DroidHub-Rotate/1.0"})
+                with urlopen(request, timeout=10.0) as response:
+                    if not 200 <= response.status < 300:
+                        return False, f"Сервер ротации вернул HTTP {response.status}."
+                for attempt in range(3):
+                    if attempt:
+                        sleep(1.0)
+                    after = observe(transport, instance)
+                    if after and ip_address(after[0][0]) != ip_address(before[0][0]):
+                        (ip, cc, country, city, isp), method = after
+                        previous = self.store.get_exit_state(serial) or PhoneExitState(serial=serial)
+                        self.store.save_exit_state(replace(
+                            previous, exit_ip=ip, country_code=cc, country_name=country, city=city, isp=isp,
+                            probe_method=method, checked_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                            last_error="",
+                        ))
+                        return True, f"Телефон подтвердил смену выходного IP: {ip}."
+        except (USBProxyError, DeviceInputBusyError, InputJournalError, AdbClientError) as exc:
+            return False, str(exc)
+        except (OSError, ValueError):
+            return False, "Не удалось завершить запрос или подтвердить ротацию IP."
+        return False, "Сервер принял запрос, но смена выходного IP телефона не подтверждена."
 
     def diagnose_phone(self, adb: AdbClient, serial: str) -> DiagnosticReport:
         """Проводит пошаговую диагностику сети телефона и предлагает действия по починке."""

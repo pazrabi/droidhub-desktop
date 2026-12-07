@@ -94,8 +94,11 @@ class VaultView(ttk.Frame):
         self.copy_id_button.pack(side=tk.LEFT)
         self.delete_button = ttk.Button(actions, text="Удалить", command=self._delete, style="Danger.TButton")
         self.delete_button.pack(side=tk.RIGHT)
-        self.status = ttk.Label(self, style="Status.TLabel")
-        self.status.pack(fill=tk.X, pady=(8, 0))
+        status_bar = ttk.Frame(self)
+        status_bar.pack(fill=tk.X, pady=(8, 0))
+        self.status = ttk.Label(status_bar, style="Status.TLabel", wraplength=500)
+        self.status.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.retry_button = ttk.Button(status_bar, text="Повторить загрузку", command=self.refresh)
         self._show_entry()
 
     def activate(self) -> None:
@@ -143,8 +146,14 @@ class VaultView(ttk.Frame):
         self.new_button.state(["!disabled"] if folder in FOLDERS and self.store.available else ["disabled"])
         text, style = "Выберите папку аккаунтов.", "Status.TLabel"
         try:
+            entries_by_folder = self.store.folders()
+            self.retry_button.pack_forget()
+            for key, label in FOLDERS.items():
+                self.folders.item(key, text=f"{label} ({len(entries_by_folder[key])})")
+            account_count = sum(len(entries_by_folder[key]) for key in ACCOUNT_FOLDERS)
+            self.folders.item("accounts", text=f"Аккаунты ({account_count})")
             if folder in FOLDERS:
-                self._entries = {entry.id: entry for entry in self.store.list_entries(folder)}
+                self._entries = {entry.id: entry for entry in entries_by_folder[folder]}
                 for entry in self._entries.values():
                     self.records.insert("", "end", iid=entry.id, text=entry.title)
                 if select in self._entries:
@@ -154,6 +163,10 @@ class VaultView(ttk.Frame):
         except VaultError as exc:
             text, style = str(exc), "Danger.TLabel"
             self.new_button.state(["disabled"])
+            for key, label in FOLDERS.items():
+                self.folders.item(key, text=label)
+            self.folders.item("accounts", text="Аккаунты")
+            self.retry_button.pack(side=tk.RIGHT)
         self.status.configure(text=text, style=style)
         self._show_entry()
 

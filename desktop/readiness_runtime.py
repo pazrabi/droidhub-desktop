@@ -6,7 +6,7 @@ from contextlib import contextmanager, nullcontext
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from desktop.binaries import find_adb
 from desktop.device_input import DeviceInputBusyError, claim_device_input
@@ -27,8 +27,35 @@ def claim_journal_writer(path: str | Path, *, store: RunStore | None = None):
     lock_path = journal_path.with_name(f"{journal_path.name}.lock")
     with claim_file_lock(lock_path):
         if store is not None:
+            recover_dispatch_owners(path, store)
+            if store.dispatch_owners():
+                raise ReadinessBusyError("Другой USB-сценарий уже выполняется.")
             store.recover_interrupted_runs()
         yield
+
+
+def scenario_lease_path(path: str | Path, run_id: str) -> Path:
+    journal = Path(path)
+    if len(run_id) != 36 or str(UUID(run_id)) != run_id:
+        raise ValueError("Некорректный идентификатор задачи в очереди.")
+    return journal.with_name(f"{journal.name}.{run_id}.worker-lock")
+
+
+def recover_dispatch_owners(path: str | Path, store: RunStore) -> None:
+    """Settle abandoned executions while holding the admission lock."""
+    for run_id in store.dispatch_owners():
+        lease = scenario_lease_path(path, run_id)
+        try:
+            with claim_file_lock(lease, create=False):
+                store.recover_interrupted_runs(dispatch_owner=run_id)
+        except ReadinessBusyError:
+            continue
+        except FileNotFoundError:
+            store.recover_interrupted_runs(dispatch_owner=run_id)
+        try:
+            lease.unlink(missing_ok=True)
+        except PermissionError:
+            pass  # An observer may still have the file open on Windows.
 
 
 def run_check(path: str | Path, serials: list[str], *, min_battery: int) -> dict:

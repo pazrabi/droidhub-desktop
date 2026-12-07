@@ -60,7 +60,7 @@ class _MacProtector:
                 return key
         except (HubSettingsError, ValueError):
             pass
-        raise VaultError("Ключ хранилища недоступен в Связке ключей macOS.")
+        raise VaultError("Ключ хранилища недоступен в Связке ключей macOS. Разрешите DroidHub доступ к ключу и повторите загрузку.")
 
     def seal(self, data: bytes) -> bytes:
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -182,6 +182,14 @@ class VaultStore:
     @property
     def available(self) -> bool:
         return self._protector is not None
+
+    def folders(self) -> dict[str, list[VaultEntry]]:
+        grouped = {folder: [] for folder in FOLDERS}
+        for entry in self._load().values():
+            grouped[entry.folder].append(entry)
+        for entries in grouped.values():
+            entries.sort(key=lambda entry: (entry.title.casefold(), entry.id))
+        return grouped
 
     def list_entries(self, folder: str) -> list[VaultEntry]:
         if folder not in FOLDERS:

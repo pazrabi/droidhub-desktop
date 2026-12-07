@@ -18,7 +18,7 @@ from desktop.scenario_scope import validate_execution_plan, validate_transport_i
 
 SCHEMA_VERSION = 1
 _SQLITE_TIMEOUT = 5.0
-_MAX_WAITING_RUNS = 16
+_MAX_WAITING_RUNS = 80
 _EVENT_ID = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _EVENT_CODE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 
@@ -86,6 +86,10 @@ CREATE TABLE IF NOT EXISTS run_dispatch_queue (
     run_id TEXT NOT NULL UNIQUE REFERENCES runs(run_id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS run_dispatch_owners (
+    run_id TEXT PRIMARY KEY REFERENCES runs(run_id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS run_targets (
     run_id    TEXT NOT NULL REFERENCES runs(run_id),
     device_id TEXT NOT NULL,
@@ -104,6 +108,7 @@ CREATE TABLE IF NOT EXISTS run_events (
     created_at  INTEGER NOT NULL,
     FOREIGN KEY (run_id, device_id) REFERENCES run_targets (run_id, device_id) ON DELETE CASCADE
 );
+CREATE INDEX IF NOT EXISTS run_targets_device ON run_targets(device_id, run_id);
 CREATE INDEX IF NOT EXISTS run_events_run_cursor ON run_events(run_id, cursor);
 """
 
@@ -353,11 +358,6 @@ class RunStore:
                 self._conn.execute("ROLLBACK")
                 raise
 
-    def first_queued_run(self) -> str | None:
-        with self._lock:
-            row = self._conn.execute("SELECT run_id FROM run_dispatch_queue ORDER BY position LIMIT 1").fetchone()
-            return None if row is None else row["run_id"]
-
     def waiting_runs(self) -> list[str]:
         with self._lock:
             return [row["run_id"] for row in self._conn.execute("SELECT run_id FROM run_dispatch_queue")]
@@ -366,16 +366,36 @@ class RunStore:
         with self._lock:
             return self._conn.execute("SELECT 1 FROM run_dispatch_queue WHERE run_id=?", (run_id,)).fetchone() is not None
 
-    def dispatch_queued_run(self, run_id: str) -> bool:
-        """Dispatch the head under the journal's execution lock."""
+    def dispatch_owners(self) -> list[str]:
+        with self._lock:
+            return [row["run_id"] for row in self._conn.execute("SELECT run_id FROM run_dispatch_owners")]
+
+    def dispatch_queued_run(self, run_id: str, *, owner_budget: int, workers_per_run: int) -> bool:
+        """Promote a waiter under the admission lock when all its devices are next in line."""
         with self._lock, self._conn:
-            dispatched = self._conn.execute(
-                "DELETE FROM run_dispatch_queue WHERE run_id=? AND position=(SELECT MIN(position) FROM run_dispatch_queue)",
-                (run_id,),
-            ).rowcount
-            if dispatched:
-                self._conn.execute("UPDATE runs SET status='running' WHERE run_id=?", (run_id,))
-            return bool(dispatched)
+            queue = self._conn.execute("SELECT position FROM run_dispatch_queue WHERE run_id=?", (run_id,)).fetchone()
+            if queue is None:
+                return False
+            blocked = self._conn.execute(
+                """SELECT 1 FROM run_targets target JOIN run_targets other USING (device_id)
+                   LEFT JOIN run_dispatch_queue waiting ON waiting.run_id=other.run_id
+                   LEFT JOIN run_dispatch_owners active ON active.run_id=other.run_id
+                   WHERE target.run_id=? AND (waiting.position < ? OR active.run_id IS NOT NULL) LIMIT 1""",
+                (run_id, queue["position"]),
+            ).fetchone()
+            if blocked:
+                return False
+            reservations = self._conn.execute(
+                """SELECT COUNT(*) AS devices FROM run_targets WHERE run_id=?
+                   OR run_id IN (SELECT run_id FROM run_dispatch_owners) GROUP BY run_id""", (run_id,),
+            )
+            if sum(min(row["devices"], workers_per_run) for row in reservations) > owner_budget:
+                return False
+            if not self._conn.execute("DELETE FROM run_dispatch_queue WHERE run_id=?", (run_id,)).rowcount:
+                return False
+            self._conn.execute("INSERT INTO run_dispatch_owners(run_id) VALUES (?)", (run_id,))
+            self._conn.execute("UPDATE runs SET status='running' WHERE run_id=?", (run_id,))
+            return True
 
     def interrupt_queued_run(self, run_id: str) -> None:
         """Resolve a queued run whose submitting worker owns no lease."""
@@ -524,7 +544,7 @@ class RunStore:
         """Совместимая точка восстановления для существующего GUI."""
         self.recover_interrupted_runs()
 
-    def recover_interrupted_runs(self) -> None:
+    def recover_interrupted_runs(self, *, dispatch_owner: str | None = None) -> None:
         """Завершить цели известных USB-сценариев под блокировкой писателя."""
         scenario_ids = tuple(SCENARIOS)
         placeholders = ", ".join("?" for _ in scenario_ids)
@@ -534,8 +554,9 @@ class RunStore:
                 runs = self._conn.execute(
                     f"SELECT run_id FROM runs WHERE scenario IN ({placeholders}) "
                     "AND status IN ('queued', 'running') "
-                    "AND run_id NOT IN (SELECT run_id FROM run_dispatch_queue)",
-                    scenario_ids,
+                    "AND run_id NOT IN (SELECT run_id FROM run_dispatch_queue) "
+                    "AND (run_id=? OR (? IS NULL AND run_id NOT IN (SELECT run_id FROM run_dispatch_owners)))",
+                    (*scenario_ids, dispatch_owner, dispatch_owner),
                 ).fetchall()
                 for run in runs:
                     run_id = run["run_id"]
@@ -548,6 +569,8 @@ class RunStore:
                         (self._compute_run_status(targets), run_id),
                     )
                     self._conn.execute("DELETE FROM run_cancel_requests WHERE run_id=?", (run_id,))
+                if dispatch_owner is not None:
+                    self._conn.execute("DELETE FROM run_dispatch_owners WHERE run_id=?", (dispatch_owner,))
                 self._conn.commit()
             except BaseException:
                 self._conn.rollback()

@@ -127,7 +127,7 @@ def test_vault_shows_secrets_by_default_and_passes_compatible_proxies(store, tk_
         picked = choose_http_proxy(root, store)
         assert picker.call_args.args[1] == [record]
     saved = []
-    dialog = _BindingDialog(root, "FIXTURE", "Test phone", None, [], saved.append, lambda _: picked)
+    dialog = _BindingDialog(root, "FIXTURE", "Test phone", None, [], lambda binding, _: saved.append(binding), lambda _: picked)
     dialog._use_saved_proxy()
     assert saved == []
     dialog._save()
@@ -139,7 +139,7 @@ def test_vault_shows_secrets_by_default_and_passes_compatible_proxies(store, tk_
         picker.return_value.result = vless.id
         picked_vless = choose_vless_proxy(root, store)
         assert picker.call_args.args[1] == [vless]
-    dialog = _BindingDialog(root, "FIXTURE", "Test phone", None, [], saved.append, get_saved_vless=lambda _: picked_vless)
+    dialog = _BindingDialog(root, "FIXTURE", "Test phone", None, [], lambda binding, _: saved.append(binding), get_saved_vless=lambda _: picked_vless)
     dialog._use_saved_vless()
     assert len(saved) == 1
     dialog._save()
