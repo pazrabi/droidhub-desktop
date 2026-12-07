@@ -14,7 +14,13 @@ from uuid import uuid4
 from desktop.active_scenarios import ScenarioActivity, load_activity
 from desktop.active_scenarios_view import ActiveScenariosView
 from desktop.diagnostic_phone_picker import DiagnosticPhonePicker
-from desktop.google_warmup import GoogleWarmupPlanStore, WarmupPlanStoreError, dispatch_due_warmup_plans
+from desktop.google_warmup import (
+    GoogleWarmupPlanStore,
+    WarmupPlanStoreError,
+    dispatch_due_warmup_plans,
+    get_warmup_checkpoint,
+    mark_warmup_checkpoint_resumed,
+)
 from desktop.readiness_scenario import (
     FULL_DIAGNOSTICS,
     PHONE_DIAGNOSTICS,
@@ -84,6 +90,7 @@ class ScenarioSection:
             on_retry=self._retry_readiness,
             on_new_run=self._new_readiness_run,
             get_saved_account=self._choose_saved_account,
+            on_resume_checkpoint=self._resume_warmup_checkpoint,
         )
         self.history_view = RunHistoryView(
             self.tab_scripts,
@@ -545,6 +552,18 @@ class ScenarioSection:
             self._refresh_phone_card()
             self._show_readiness_error(exc)
             return
+        if snapshot and snapshot.get("scenario") == "google_warmup" and snapshot["status"] in {"queued", "running"}:
+            enriched_targets = []
+            has_cp = False
+            for target in snapshot.get("targets", []):
+                cp = get_warmup_checkpoint(target["device_id"])
+                if cp is not None:
+                    has_cp = True
+                    enriched_targets.append({**target, "warmup_checkpoint": cp})
+                else:
+                    enriched_targets.append(target)
+            if has_cp:
+                snapshot = {**snapshot, "targets": enriched_targets}
         if snapshot != self._readiness_run:
             previous_targets = {
                 target["device_id"]: target for target in (self._readiness_run or {}).get("targets", [])
@@ -567,6 +586,9 @@ class ScenarioSection:
             self._refresh_phone_card()
         if snapshot and snapshot["status"] in {"queued", "running"}:
             self._readiness_poll_timer = self.root.after(125, self._poll_readiness, run_id)
+
+    def _resume_warmup_checkpoint(self, serial: str) -> None:
+        mark_warmup_checkpoint_resumed(serial)
 
     def _cancel_readiness(self) -> None:
         if self._readiness_run:

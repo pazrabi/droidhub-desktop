@@ -89,10 +89,16 @@ class ScriptRunReport(ttk.LabelFrame):
     """Ход выполнения и итог сценария по каждой цели."""
 
     def __init__(
-        self, parent: tk.Misc, *, on_retry: Callable[[str], None], on_new_run: Callable[[], None] | None,
+        self,
+        parent: tk.Misc,
+        *,
+        on_retry: Callable[[str], None],
+        on_new_run: Callable[[], None] | None,
+        on_resume_checkpoint: Callable[[str], None] | None = None,
     ) -> None:
         super().__init__(parent, text=" Выполнение и отчёт ", padding="14 12 14 14")
         self.on_retry = on_retry
+        self.on_resume_checkpoint = on_resume_checkpoint
         self._retry_buttons: dict[str, ttk.Button] = {}
 
         # Верхняя статусная панель выполнения
@@ -394,9 +400,28 @@ class ScriptRunReport(ttk.LabelFrame):
             )
             lbl_fail.pack(anchor=tk.W, pady=(2, 0))
 
-        # Действие: Повторить только для этого телефона (если safe_retry разрешён)
+        # Действие: Пауза ручного подтверждения или повтор после завершения
         action_line = ttk.Frame(row_frame)
         action_line.pack(fill=tk.X, pady=(4, 0))
+
+        checkpoint = target.get("warmup_checkpoint") if is_run_active else None
+        if isinstance(checkpoint, Mapping):
+            msg = str(checkpoint.get("message") or "Требуется действие на телефоне (капча/2FA)")
+            ttk.Label(
+                details_frame,
+                text=f"⏸ Пауза: {msg}",
+                style="Warning.TLabel",
+                font=theme.SMALL_FONT,
+                wraplength=700,
+                justify=tk.LEFT,
+            ).pack(anchor=tk.W, pady=(2, 0))
+            if self.on_resume_checkpoint is not None:
+                ttk.Button(
+                    action_line,
+                    text="Продолжить (проверка пройдена)",
+                    style="Primary.TButton",
+                    command=lambda d=device_id: self.on_resume_checkpoint(d),
+                ).pack(side=tk.RIGHT)
 
         if safe_retry and (status in ("failed", "cancelled")):
             btn_retry = ttk.Button(

@@ -84,12 +84,23 @@ _LOCK_SCREEN_KEYWORDS = (
 _CHALLENGE_KEYWORDS = (
     "verify it's you",
     "подтвердите, что это вы",
+    "подтвердите свою личность",
+    "докажите, что вы не робот",
+    "confirm you're not a robot",
+    "prove you're not a robot",
+    "show you're not a robot",
+    "i'm not a robot",
+    "я не робот",
     "captcha",
+    "recaptcha",
+    "rc-anchor",
     "enter a phone number",
     "введите номер телефона",
     "type the text you hear or see",
     "введите текст с картинки",
 )
+
+_HUMAN_CHECKPOINT_TIMEOUT_SECONDS = 600.0
 
 _CHROME_FRE_BUTTONS = (
     "Accept & continue",
@@ -973,6 +984,160 @@ def _has_google_account(accounts: list[str], target_email: str) -> bool:
     return any(acc.lower() == target_norm for acc in accounts)
 
 
+def warmup_checkpoint_path(device_id: str, *, base_dir: Path | None = None) -> Path:
+    """Путь к файлу паузы ручного подтверждения (капча / 2FA / PIN) для устройства."""
+    safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", (device_id or "device").strip()) or "device"
+    root = Path(base_dir) if base_dir is not None else get_default_storage_dir()
+    return root / f"warmup_pause_{safe}.json"
+
+
+def _write_checkpoint_json(path: Path, payload: dict) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with NamedTemporaryFile(mode="w", dir=path.parent, encoding="utf-8", delete=False) as tmp:
+        temp_path = Path(tmp.name)
+        try:
+            json.dump(payload, tmp, ensure_ascii=False)
+            tmp.flush()
+            temp_path.replace(path)
+        finally:
+            temp_path.unlink(missing_ok=True)
+
+
+def write_warmup_checkpoint(
+    device_id: str,
+    *,
+    account_login: str,
+    reason: str,
+    code: str,
+    message: str,
+    base_dir: Path | None = None,
+) -> None:
+    path = warmup_checkpoint_path(device_id, base_dir=base_dir)
+    _write_checkpoint_json(
+        path,
+        {
+            "device_id": device_id,
+            "account_login": account_login,
+            "reason": reason,
+            "code": code,
+            "message": message,
+            "resumed": False,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        },
+    )
+
+
+def get_warmup_checkpoint(device_id: str, *, base_dir: Path | None = None) -> dict | None:
+    path = warmup_checkpoint_path(device_id, base_dir=base_dir)
+    try:
+        raw = path.read_text(encoding="utf-8")
+        data = json.loads(raw)
+        if isinstance(data, dict):
+            return data
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def mark_warmup_checkpoint_resumed(device_id: str, *, base_dir: Path | None = None) -> bool:
+    path = warmup_checkpoint_path(device_id, base_dir=base_dir)
+    data = get_warmup_checkpoint(device_id, base_dir=base_dir)
+    if data is None:
+        return False
+    data["resumed"] = True
+    try:
+        _write_checkpoint_json(path, data)
+    except OSError:
+        return False
+    return True
+
+
+def _consume_warmup_checkpoint_resumed(device_id: str, *, base_dir: Path | None = None) -> bool:
+    path = warmup_checkpoint_path(device_id, base_dir=base_dir)
+    data = get_warmup_checkpoint(device_id, base_dir=base_dir)
+    if not data or not data.get("resumed"):
+        return False
+    data["resumed"] = False
+    try:
+        _write_checkpoint_json(path, data)
+    except OSError:
+        pass
+    return True
+
+
+def clear_warmup_checkpoint(device_id: str, *, base_dir: Path | None = None) -> None:
+    try:
+        warmup_checkpoint_path(device_id, base_dir=base_dir).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _is_challenge_screen(xml_text: str) -> bool:
+    lowered = (xml_text or "").lower()
+    return any(kw in lowered for kw in _CHALLENGE_KEYWORDS)
+
+
+def _wait_for_human_checkpoint(
+    probe: USBReadinessProbe,
+    device_id: str,
+    transport: str,
+    *,
+    account_login: str,
+    reason: str,
+    code: str,
+    human_message: str,
+    auth_route: str,
+    notifier: TelegramNotifier,
+    cancelled: Callable[[], bool],
+    is_still_checkpoint: Callable[[str], bool],
+    screen_h: int = 1600,
+    checkpoint_dir: Path | None = None,
+    timeout: float | None = None,
+) -> tuple[str, str]:
+    """Приостанавливает вход на месте до завершения ручного действия (капча/PIN/2FA) и продолжает дальше."""
+    wait_seconds = _HUMAN_CHECKPOINT_TIMEOUT_SECONDS if timeout is None else max(0.0, float(timeout))
+    notifier.send(f"⏸ [{device_id}] {human_message}")
+    write_warmup_checkpoint(
+        device_id,
+        account_login=account_login,
+        reason=reason,
+        code=code,
+        message=human_message,
+        base_dir=checkpoint_dir,
+    )
+    deadline = monotonic() + wait_seconds
+    try:
+        while True:
+            if cancelled():
+                return "cancelled", ""
+            if monotonic() >= deadline:
+                raise ProbeError(code)
+            for _ in range(5):
+                if cancelled() or monotonic() >= deadline:
+                    break
+                if _consume_warmup_checkpoint_resumed(device_id, base_dir=checkpoint_dir):
+                    break
+                if not _safe_sleep(0.5, cancelled):
+                    return "cancelled", ""
+            if cancelled():
+                return "cancelled", ""
+            if auth_route == "android_settings" and _has_google_account(
+                _get_google_accounts(probe, device_id, transport), account_login,
+            ):
+                return "signed_in", ""
+            xml_now = _wait_and_dump_ui(
+                probe, device_id, transport, cancelled=cancelled, timeout=10.0, screen_h=screen_h,
+            )
+            if cancelled():
+                return "cancelled", ""
+            if xml_now and not is_still_checkpoint(xml_now):
+                return "resumed", xml_now
+            if monotonic() >= deadline:
+                raise ProbeError(code)
+    finally:
+        clear_warmup_checkpoint(device_id, base_dir=checkpoint_dir)
+
+
 def _perform_google_sign_in(
     probe: USBReadinessProbe,
     device_id: str,
@@ -983,6 +1148,7 @@ def _perform_google_sign_in(
     auth_route: str,
     notifier: TelegramNotifier,
     cancelled: Callable[[], bool],
+    checkpoint_dir: Path | None = None,
 ) -> bool:
     """Выполняет вход в Google-аккаунт с ожиданием прогрузки, 2FA TOTP и строгой проверкой."""
     if not account.login:
@@ -1012,21 +1178,28 @@ def _perform_google_sign_in(
         probe, device_id, transport, cancelled=cancelled, timeout=20.0, screen_h=screen_h,
     )
     if any(kw in xml_email.lower() for kw in _LOCK_SCREEN_KEYWORDS):
-        notifier.send(
-            f"🔒 [{device_id}] Телефон запросил PIN/разблокировку для добавления Google-аккаунта "
-            f"{account.login}. Жду 60 сек..."
+        status_pin, xml_after_pin = _wait_for_human_checkpoint(
+            probe, device_id, transport,
+            account_login=account.login,
+            reason="lock_screen",
+            code=AUTH_NOT_CONFIRMED,
+            human_message=(
+                f"Телефон запросил PIN/разблокировку для добавления {account.login}. "
+                "Разблокируйте телефон — сценарий автоматически продолжит вход."
+            ),
+            auth_route=auth_route,
+            notifier=notifier,
+            cancelled=cancelled,
+            is_still_checkpoint=lambda x: any(kw in x.lower() for kw in _LOCK_SCREEN_KEYWORDS),
+            screen_h=screen_h,
+            checkpoint_dir=checkpoint_dir,
+            timeout=min(120.0, _HUMAN_CHECKPOINT_TIMEOUT_SECONDS),
         )
-        deadline_pin = monotonic() + 60.0
-        while monotonic() < deadline_pin:
-            if cancelled():
-                return False
-            if not _safe_sleep(4.0, cancelled):
-                return False
-            xml_email = _wait_and_dump_ui(
-                probe, device_id, transport, cancelled=cancelled, timeout=8.0, screen_h=screen_h,
-            )
-            if not any(kw in xml_email.lower() for kw in _LOCK_SCREEN_KEYWORDS):
-                break
+        if status_pin == "cancelled":
+            return False
+        if status_pin == "signed_in":
+            return True
+        xml_email = xml_after_pin
 
     # Если Chrome/Google показал выбор аккаунта — выбираем "Добавить аккаунт" / целевой аккаунт
     use_another = _find_action_button(
@@ -1076,115 +1249,159 @@ def _perform_google_sign_in(
     if not _safe_sleep(3.5, cancelled):
         return False
 
-    # --- Этап 2: Ввод пароля ---
+    # --- Этап 2: Ввод пароля (с паузой при капче и продолжением со следующего экрана) ---
+    xml_pending = ""
     if account.password:
         xml_pass = _wait_and_dump_ui(
             probe, device_id, transport, cancelled=cancelled, timeout=18.0, screen_h=screen_h,
         )
-        if any(kw in xml_pass.lower() for kw in _CHALLENGE_KEYWORDS):
-            notifier.send(f"🧩 [{device_id}] На экране логина {account.login} появилась капча/проверка телефона.")
-            raise ProbeError(AUTH_CHALLENGE_REQUIRED)
-        if not _is_auth_foreground(probe, device_id, transport, auth_route):
-            notifier.send(f"⚠️ [{device_id}] Фокус ушёл с экрана входа Google до ввода пароля {account.login}.")
-            raise ProbeError(AUTH_NOT_CONFIRMED)
+        if _is_challenge_screen(xml_pass):
+            status_cp, xml_resumed = _wait_for_human_checkpoint(
+                probe, device_id, transport,
+                account_login=account.login,
+                reason="challenge",
+                code=AUTH_CHALLENGE_REQUIRED,
+                human_message=(
+                    f"Появилась капча/проверка для {account.login}. "
+                    "Пройдите её на телефоне и нажмите «Далее» — вход продолжится с этого места."
+                ),
+                auth_route=auth_route,
+                notifier=notifier,
+                cancelled=cancelled,
+                is_still_checkpoint=_is_challenge_screen,
+                screen_h=screen_h,
+                checkpoint_dir=checkpoint_dir,
+            )
+            if status_cp == "cancelled":
+                return False
+            if status_cp == "signed_in":
+                return True
+            xml_pass = xml_resumed
 
-        _tap_input_field(
-            probe, device_id, transport, xml_pass, screen_w, screen_h,
-            default_y_ratio=0.42, cancelled=cancelled,
+        lowered_pass = xml_pass.lower()
+        has_password_prompt = (
+            any(kw in lowered_pass for kw in _PASSWORD_KEYWORDS)
+            or (
+                bool(_extract_content_edit_texts(xml_pass, screen_h=screen_h))
+                and not any(kw in lowered_pass for kw in _2FA_KEYWORDS)
+            )
         )
-        if not _safe_sleep(0.6, cancelled):
-            return False
-        probe.input_text(
-            device_id, account.password, timeout=_input_text_timeout(account.password), expected_transport_id=transport,
-        )
-        if not _safe_sleep(0.6, cancelled):
-            return False
+        if has_password_prompt:
+            if not _is_auth_foreground(probe, device_id, transport, auth_route):
+                notifier.send(f"⚠️ [{device_id}] Фокус ушёл с экрана входа Google до ввода пароля {account.login}.")
+                raise ProbeError(AUTH_NOT_CONFIRMED)
 
-        pass_btn = _find_action_button(xml_pass, ("Далее", "Next", "Войти", "Sign in", "Продолжить"))
-        if pass_btn:
-            if pass_btn[1] >= int(screen_h * 0.65) and _is_keyboard_active(probe, device_id, transport):
-                probe.input_key(device_id, 4, timeout=6.0, expected_transport_id=transport)
-                if not _safe_sleep(0.4, cancelled):
-                    return False
-            probe.input_tap(device_id, pass_btn[0], pass_btn[1], timeout=6.0, expected_transport_id=transport)
-        else:
-            probe.input_key(device_id, 66, timeout=6.0, expected_transport_id=transport)
-
-        if not _safe_sleep(4.0, cancelled):
-            return False
-
-    # --- Этап 3: Проверка 2FA (TOTP) и челленджей ---
-    xml_after = _wait_and_dump_ui(
-        probe, device_id, transport, cancelled=cancelled, timeout=15.0, screen_h=screen_h,
-    )
-    if any(kw in xml_after.lower() for kw in _2FA_KEYWORDS):
-        if totp_secret:
-            code = generate_totp_code(totp_secret)
             _tap_input_field(
-                probe, device_id, transport, xml_after, screen_w, screen_h,
+                probe, device_id, transport, xml_pass, screen_w, screen_h,
                 default_y_ratio=0.42, cancelled=cancelled,
             )
-            if not _safe_sleep(0.5, cancelled):
+            if not _safe_sleep(0.6, cancelled):
                 return False
-            probe.input_text(device_id, code, timeout=10.0, expected_transport_id=transport)
-            if not _safe_sleep(0.5, cancelled):
+            probe.input_text(
+                device_id, account.password, timeout=_input_text_timeout(account.password), expected_transport_id=transport,
+            )
+            if not _safe_sleep(0.6, cancelled):
                 return False
-            btn_2fa = _find_action_button(xml_after, ("Далее", "Next", "Подтвердить", "Verify"))
-            if btn_2fa:
-                if btn_2fa[1] >= int(screen_h * 0.65) and _is_keyboard_active(probe, device_id, transport):
+
+            pass_btn = _find_action_button(xml_pass, ("Далее", "Next", "Войти", "Sign in", "Продолжить"))
+            if pass_btn:
+                if pass_btn[1] >= int(screen_h * 0.65) and _is_keyboard_active(probe, device_id, transport):
                     probe.input_key(device_id, 4, timeout=6.0, expected_transport_id=transport)
                     if not _safe_sleep(0.4, cancelled):
                         return False
-                probe.input_tap(device_id, btn_2fa[0], btn_2fa[1], timeout=6.0, expected_transport_id=transport)
+                probe.input_tap(device_id, pass_btn[0], pass_btn[1], timeout=6.0, expected_transport_id=transport)
             else:
                 probe.input_key(device_id, 66, timeout=6.0, expected_transport_id=transport)
+
             if not _safe_sleep(4.0, cancelled):
                 return False
         else:
-            notifier.send(
-                f"🔐 [{device_id}] Запрошен код 2FA для {account.login}, но 32-символьный ключ "
-                "не найден в заметках Хранилища. Ожидаю 90 сек для ручного подтверждения..."
-            )
-            deadline_2fa = monotonic() + 90.0
-            confirmed_2fa = False
-            while monotonic() < deadline_2fa:
-                if cancelled():
-                    return False
-                if _has_google_account(_get_google_accounts(probe, device_id, transport), account.login):
-                    confirmed_2fa = True
-                    break
-                if not _safe_sleep(5.0, cancelled):
-                    return False
-            if not confirmed_2fa:
-                raise ProbeError(AUTH_2FA_REQUIRED)
-    elif any(kw in xml_after.lower() for kw in _CHALLENGE_KEYWORDS):
-        notifier.send(
-            f"🧩 [{device_id}] Google запросил доп. подтверждение (капча/телефон) для {account.login}. Жду 90 сек..."
-        )
-        deadline_ch = monotonic() + 90.0
-        confirmed_ch = False
-        while monotonic() < deadline_ch:
-            if cancelled():
-                return False
-            if _has_google_account(_get_google_accounts(probe, device_id, transport), account.login):
-                confirmed_ch = True
-                break
-            if not _safe_sleep(5.0, cancelled):
-                return False
-        if not confirmed_ch:
-            raise ProbeError(AUTH_CHALLENGE_REQUIRED)
+            xml_pending = xml_pass
 
-    # --- Этап 4: Принятие соглашений Google ---
-    for _ in range(3):
+    # --- Этап 3–4: 2FA (TOTP или пауза), доп. капча/проверки и соглашения Google ---
+    for step_idx in range(4):
         if cancelled():
             return False
-        xml_consent = _dump_ui(probe, device_id, transport)
-        consent_btn = _find_action_button(xml_consent, _CONSENT_BUTTONS)
-        if not consent_btn:
-            break
-        probe.input_tap(device_id, consent_btn[0], consent_btn[1], timeout=4.0, expected_transport_id=transport)
-        if not _safe_sleep(2.5, cancelled):
-            return False
+        xml_cur = xml_pending if (step_idx == 0 and xml_pending) else _wait_and_dump_ui(
+            probe, device_id, transport, cancelled=cancelled, timeout=15.0, screen_h=screen_h,
+        )
+        xml_pending = ""
+        if any(kw in xml_cur.lower() for kw in _2FA_KEYWORDS):
+            if totp_secret:
+                code = generate_totp_code(totp_secret)
+                _tap_input_field(
+                    probe, device_id, transport, xml_cur, screen_w, screen_h,
+                    default_y_ratio=0.42, cancelled=cancelled,
+                )
+                if not _safe_sleep(0.5, cancelled):
+                    return False
+                probe.input_text(device_id, code, timeout=10.0, expected_transport_id=transport)
+                if not _safe_sleep(0.5, cancelled):
+                    return False
+                btn_2fa = _find_action_button(xml_cur, ("Далее", "Next", "Подтвердить", "Verify"))
+                if btn_2fa:
+                    if btn_2fa[1] >= int(screen_h * 0.65) and _is_keyboard_active(probe, device_id, transport):
+                        probe.input_key(device_id, 4, timeout=6.0, expected_transport_id=transport)
+                        if not _safe_sleep(0.4, cancelled):
+                            return False
+                    probe.input_tap(device_id, btn_2fa[0], btn_2fa[1], timeout=6.0, expected_transport_id=transport)
+                else:
+                    probe.input_key(device_id, 66, timeout=6.0, expected_transport_id=transport)
+                if not _safe_sleep(4.0, cancelled):
+                    return False
+                continue
+            status_2fa, xml_after_2fa = _wait_for_human_checkpoint(
+                probe, device_id, transport,
+                account_login=account.login,
+                reason="2fa",
+                code=AUTH_2FA_REQUIRED,
+                human_message=(
+                    f"Запрошен код 2FA для {account.login} (ключ в Хранилище не указан). "
+                    "Подтвердите вход на телефоне — скрипт автоматически продолжит."
+                ),
+                auth_route=auth_route,
+                notifier=notifier,
+                cancelled=cancelled,
+                is_still_checkpoint=lambda x: any(kw in x.lower() for kw in _2FA_KEYWORDS),
+                screen_h=screen_h,
+                checkpoint_dir=checkpoint_dir,
+            )
+            if status_2fa == "cancelled":
+                return False
+            if status_2fa == "signed_in":
+                return True
+            xml_pending = xml_after_2fa
+            continue
+        if _is_challenge_screen(xml_cur):
+            status_ch, xml_after_ch = _wait_for_human_checkpoint(
+                probe, device_id, transport,
+                account_login=account.login,
+                reason="challenge",
+                code=AUTH_CHALLENGE_REQUIRED,
+                human_message=(
+                    f"Google запросил капчу/проверку телефона для {account.login}. "
+                    "Пройдите проверку на телефоне — сценарий продолжит с этого места."
+                ),
+                auth_route=auth_route,
+                notifier=notifier,
+                cancelled=cancelled,
+                is_still_checkpoint=_is_challenge_screen,
+                screen_h=screen_h,
+                checkpoint_dir=checkpoint_dir,
+            )
+            if status_ch == "cancelled":
+                return False
+            if status_ch == "signed_in":
+                return True
+            xml_pending = xml_after_ch
+            continue
+        consent_btn = _find_action_button(xml_cur, _CONSENT_BUTTONS)
+        if consent_btn:
+            probe.input_tap(device_id, consent_btn[0], consent_btn[1], timeout=6.0, expected_transport_id=transport)
+            if not _safe_sleep(2.5, cancelled):
+                return False
+            continue
+        break
 
     # --- Этап 5: Строгая проверка, что целевой аккаунт действительно вошёл ---
     if auth_route == "android_settings":
@@ -1479,6 +1696,7 @@ def run_google_warmup(
             auth_route=clean_auth_route,
             notifier=tg,
             cancelled=cancelled,
+            checkpoint_dir=plans._path.parent,
         ),
     ):
         return result

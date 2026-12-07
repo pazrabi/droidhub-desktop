@@ -27,6 +27,8 @@ from desktop.google_warmup import (
     _wait_and_dump_ui,
     dispatch_due_warmup_plans,
     get_day_rule,
+    get_warmup_checkpoint,
+    mark_warmup_checkpoint_resumed,
     run_google_warmup,
     run_phone_geo_setup,
 )
@@ -643,6 +645,7 @@ class TestWarmupHelpersAndGuards(unittest.TestCase):
             tg = MagicMock(spec=TelegramNotifier)
             with (
                 patch("desktop.google_warmup.VaultStore") as vault,
+                patch("desktop.google_warmup._HUMAN_CHECKPOINT_TIMEOUT_SECONDS", 0.0),
                 patch("desktop.google_warmup._safe_sleep", return_value=True),
                 patch("desktop.account_warmup._safe_sleep", return_value=True),
             ):
@@ -678,6 +681,142 @@ class TestWarmupHelpersAndGuards(unittest.TestCase):
             xml = _wait_and_dump_ui(probe, "DEV1", "t-1", cancelled=lambda: False, timeout=10.0, screen_h=1600)
         self.assertIn("identifierId", xml)
         self.assertFalse(_is_auth_foreground(probe, "DEV1", "t-1", "android_settings"))
+
+    def test_captcha_pause_resumes_directly_into_password_without_restarting(self) -> None:
+        probe = MagicMock()
+        probe.adb_path = "/tmp/adb"
+        probe.check_transport.return_value = DeviceInfo(
+            serial="DEV_RESUME", state="device", state_display="Готов",
+            is_network=False, connection_type="USB", is_ready=True,
+            usb_info="usb:1-1", transport_id="t-1",
+        )
+        probe.package_installed.return_value = True
+
+        state = {"signed_in": False, "dump_step": 0, "am_starts": 0}
+        real_captcha_xml = (
+            '<hierarchy><node text="Подтвердите свою личность" />'
+            '<node text="Докажите, что вы не робот" />'
+            '<node resource-id="recaptcha-anchor" class="android.widget.CheckBox" bounds="[74,792][130,850]" />'
+            '<node text="Далее" content-desc="" class="android.widget.Button" bounds="[504,1392][680,1448]" /></hierarchy>'
+        )
+
+        with TemporaryDirectory() as temp:
+            net_svc = _make_network_service(temp, "DEV_RESUME", "US")
+            plans = GoogleWarmupPlanStore(Path(temp) / "plans.json")
+            tg = MagicMock(spec=TelegramNotifier)
+            checkpoint_seen = []
+
+            def fake_shell(_dev, args, **_kwargs):
+                if args[:2] == ["am", "start"]:
+                    state["am_starts"] += 1
+                    return "Complete"
+                if args == ["getprop", "persist.sys.timezone"]:
+                    return "America/New_York\n"
+                if args == ["settings", "get", "system", "system_locales"]:
+                    return "en-US\n"
+                if args == ["wm", "size"]:
+                    return "Physical size: 720x1600\n"
+                if args == ["dumpsys", "account"]:
+                    if state["signed_in"]:
+                        return "  Account {name=us.resume@gmail.com, type=com.google}\n"
+                    return "  Accounts: 0\n"
+                if args[:2] == ["cat", "/data/local/tmp/window_dump.xml"]:
+                    state["dump_step"] += 1
+                    if state["dump_step"] == 1:
+                        return '<hierarchy><node resource-id="identifierId" class="android.widget.EditText" bounds="[50,626][670,736]" /><node text="Далее" content-desc="" class="android.widget.Button" bounds="[504,1392][680,1448]" /></hierarchy>'
+                    if state["dump_step"] == 2:
+                        return real_captcha_xml
+                    if state["dump_step"] == 3:
+                        cp = get_warmup_checkpoint("DEV_RESUME", base_dir=Path(temp))
+                        if cp is not None:
+                            checkpoint_seen.append(cp)
+                        return real_captcha_xml
+                    if state["dump_step"] == 4:
+                        return '<hierarchy><node text="Enter your password" class="android.widget.EditText" bounds="[50,626][670,736]" /><node text="Далее" content-desc="" class="android.widget.Button" bounds="[504,1392][680,1448]" /></hierarchy>'
+                    state["signed_in"] = True
+                    return '<hierarchy><node text="Signed in" /></hierarchy>'
+                return ""
+
+            probe.shell.side_effect = fake_shell
+            entry_id = "3" * 32
+            with (
+                patch("desktop.google_warmup.VaultStore") as vault,
+                patch("desktop.google_warmup._safe_sleep", side_effect=lambda _s, c: not c()),
+                patch("desktop.account_warmup._safe_sleep", side_effect=lambda _s, c: not c()),
+                patch("desktop.google_warmup.time.monotonic", side_effect=itertools.chain([0.0], itertools.repeat(9999.0))),
+            ):
+                vault.return_value.get.return_value = VaultEntry(
+                    entry_id, 1, "google", "US Resume", login="us.resume@gmail.com", password="secret-pass",
+                )
+                res = run_google_warmup(
+                    probe, "DEV_RESUME", account_entry_id=entry_id, region="US",
+                    target_days=7, strict_env=True, network_service=net_svc,
+                    plan_store=plans, notifier=tg, cancelled=lambda: False,
+                )
+            self.assertEqual(res["status"], "succeeded", res)
+            self.assertEqual(state["am_starts"], 1)
+            self.assertEqual(len(checkpoint_seen), 1)
+            self.assertEqual(checkpoint_seen[0]["reason"], "challenge")
+            self.assertIsNone(get_warmup_checkpoint("DEV_RESUME", base_dir=Path(temp)))
+            entered_texts = [c.args[1] for c in probe.input_text.call_args_list]
+            self.assertEqual(entered_texts, ["us.resume@gmail.com", "secret-pass"])
+            self.assertTrue(any("Пауза" in c.args[0] or "капча" in c.args[0] for c in tg.send.call_args_list))
+
+    def test_checkpoint_resume_button_in_script_run_report(self) -> None:
+        import tkinter as tk
+        from desktop.script_run_report import ScriptRunReport
+
+        try:
+            root = tk.Tk()
+        except tk.TclError:
+            self.skipTest("Tk display unavailable")
+        root.withdraw()
+        try:
+            resumed_devices = []
+            with TemporaryDirectory() as temp:
+                base = Path(temp)
+                from desktop.google_warmup import write_warmup_checkpoint
+
+                write_warmup_checkpoint(
+                    "DEV_UI", account_login="u@gmail.com", reason="challenge",
+                    code=AUTH_CHALLENGE_REQUIRED, message="Пройдите капчу", base_dir=base,
+                )
+                self.assertIsNotNone(get_warmup_checkpoint("DEV_UI", base_dir=base))
+                self.assertTrue(mark_warmup_checkpoint_resumed("DEV_UI", base_dir=base))
+
+                report = ScriptRunReport(
+                    root,
+                    on_retry=lambda _d: None,
+                    on_new_run=None,
+                    on_resume_checkpoint=resumed_devices.append,
+                )
+                report.render({
+                    "run_id": "run-paused",
+                    "scenario": "google_warmup",
+                    "status": "running",
+                    "params": {},
+                    "targets": [{
+                        "device_id": "DEV_UI",
+                        "status": "running",
+                        "warmup_checkpoint": {"message": "Пройдите капчу на телефоне"},
+                        "result": {"last_ok_step": "app_launch", "steps": []},
+                    }],
+                }, {})
+                buttons = []
+
+                def collect_buttons(widget):
+                    for child in widget.winfo_children():
+                        if isinstance(child, tk.Widget) and child.winfo_class() == "TButton":
+                            buttons.append(child)
+                        collect_buttons(child)
+
+                collect_buttons(report)
+                resume_btns = [b for b in buttons if "Продолжить" in str(b.cget("text"))]
+                self.assertEqual(len(resume_btns), 1)
+                resume_btns[0].invoke()
+                self.assertEqual(resumed_devices, ["DEV_UI"])
+        finally:
+            root.destroy()
 
 
 if __name__ == "__main__":

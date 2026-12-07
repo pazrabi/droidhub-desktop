@@ -1,6 +1,6 @@
 [project]
 name = "droidhub-desktop"
-version = "1.0.40"
+version = "1.0.41"
 requires-python = ">=3.11"
 
 [tool.pytest.ini_options]
