@@ -198,7 +198,7 @@ class DesktopApp(
         ):
             button = ttk.Button(
                 navigation, text=label, style="Nav.TButton",
-                command=lambda tab=page: self.notebook.select(tab),
+                command=self._show_active_scenarios if page is self.tab_scripts else lambda tab=page: self.notebook.select(tab),
             )
             button.pack(side=tk.LEFT, padx=2)
             button.bind("<Return>", lambda _event, control=button: control.invoke())
@@ -270,6 +270,8 @@ class DesktopApp(
             button.configure(style="Current.Nav.TButton" if page == selected_tab else "Nav.TButton")
         if previous_tab == str(self.inspector_panel):
             self._inspector_handoff = frozenset()
+        if previous_tab == str(self.tab_scripts):
+            self._stop_activity_poll()
         if previous_tab == str(self.vault_view):
             self.vault_view.deactivate()
         for extra in self._extra_tabs:
@@ -288,7 +290,10 @@ class DesktopApp(
             self.vault_view.activate()
         elif selected_tab == str(self.tab_scripts):
             script_tab = self.tab_scripts.select()
-            if script_tab == str(self.history_view):
+            if script_tab == str(self.active_scenarios_view):
+                self._refresh_activity_now()
+                self.active_scenarios_view.tree.focus_set()
+            elif script_tab == str(self.history_view):
                 self._refresh_run_history()
                 self.history_view.focus_set()
             elif script_tab == str(self.script_catalog_view):
@@ -374,6 +379,8 @@ class DesktopApp(
                 setattr(self, timer_attr, None)
 
         self._scenario_launch_worker.shutdown(wait=False)
+        self._stop_activity_poll()
+        self._activity_worker.shutdown(wait=False, cancel_futures=True)
 
         # 2. Очистка очередей сообщений
         for q_attr in ("_hub_queue", "_device_queue"):

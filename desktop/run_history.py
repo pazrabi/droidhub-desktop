@@ -60,6 +60,50 @@ def list_runs(
         return [dict(row) for row in rows]
 
 
+def list_scenario_activity(path: str | Path, *, plan_accounts: set[str]) -> tuple[list[dict], dict]:
+    """List all live executions and the latest report for each visible account and phone."""
+    with _read(path) as conn:
+        if conn is None:
+            return [], {}
+        live = {}
+        for row in conn.execute("""
+            SELECT r.run_id, r.scenario, r.status, r.created_at, t.device_id, t.status AS target_status,
+                   CASE WHEN r.scenario='google_warmup' AND json_valid(r.params)
+                        THEN json_extract(r.params, '$.account_entry_id') END AS account_entry_id
+            FROM runs r JOIN run_targets t USING (run_id)
+            WHERE r.status IN ('queued', 'running')
+            ORDER BY r.created_at DESC, r.run_id DESC, t.ord
+        """):
+            run = live.setdefault(row['run_id'], {
+                'run_id': row['run_id'], 'scenario': row['scenario'], 'status': row['status'],
+                'created_at': row['created_at'], 'account_entry_id': row['account_entry_id'],
+                'devices': [], 'targets_finished': 0,
+            })
+            run['devices'].append(row['device_id'])
+            if row['target_status'] in {'succeeded', 'failed', 'cancelled'}:
+                run['targets_finished'] += 1
+        for run in live.values():
+            run['devices'] = tuple(run['devices'])
+        latest = {}
+        if plan_accounts:
+            for row in conn.execute("""
+                WITH reports AS (
+                    SELECT r.run_id, r.status, r.created_at, t.device_id,
+                           CASE WHEN json_valid(r.params) THEN json_extract(r.params, '$.account_entry_id') END AS account,
+                           CASE WHEN json_valid(t.result) THEN json_extract(t.result, '$.code') END AS code
+                    FROM runs r JOIN run_targets t USING (run_id)
+                    WHERE r.scenario='google_warmup'
+                )
+                SELECT run_id, status, created_at, device_id, account, code FROM (
+                    SELECT *, ROW_NUMBER() OVER (
+                        PARTITION BY account, device_id ORDER BY created_at DESC, run_id DESC
+                    ) AS rank FROM reports WHERE account IN (SELECT value FROM json_each(?))
+                ) WHERE rank=1
+            """, (json.dumps(sorted(plan_accounts)),)):
+                latest[(row['account'], row['device_id'])] = dict(row)
+        return list(live.values()), latest
+
+
 def get_run(path: str | Path, run_id: str) -> dict | None:
     """Return the run and its ordered targets from one SQLite snapshot."""
     with _read(path) as conn:

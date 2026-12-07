@@ -222,6 +222,20 @@ def _run_dispatched(store: RunStore, path: str, adb_path: str, request: dict, ru
         store.recover_interrupted_runs(dispatch_owner=run_id)
 
 
+def reconcile_scenario_activity(path: str | Path) -> bool:
+    """Settle abandoned queue entries and runs in one locked journal pass."""
+    path = Path(path).expanduser().resolve()
+    try:
+        with claim_journal_writer(path), RunStore(str(path)) as store:
+            for waiting in store.waiting_runs():
+                _recover_waiter(store, path, waiting)
+            recover_dispatch_owners(path, store)
+            store.recover_interrupted_runs()
+    except ReadinessBusyError:
+        return False
+    return True
+
+
 def read_run(path: str | Path, run_id: str) -> dict | None:
     """Read a live run or reconcile an abandoned one after its worker releases."""
     path = Path(path).expanduser().resolve()

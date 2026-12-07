@@ -126,7 +126,7 @@ def _advance_job(job, state, slot, issues, database, adb_path, now, *, window_op
     if issues & _STOPS or (job.requires_network and issues & _NETWORK):
         return
     # The detached worker deduplicates this ID if we stop between submission and saving state.
-    identity = json.dumps([job.id, job.serial, job.scenario, job.params, slot, current['attempt']], sort_keys=True)
+    identity = json.dumps([job.id, job.serial, job.scenario, job.params, current['slot'], current['attempt']], sort_keys=True)
     request_id = 'autonomy-' + sha256(identity.encode()).hexdigest()
     try:
         current['run_id'] = start_run(database, [job.serial], scenario=job.scenario,

@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 import json
 from pathlib import Path
 import random
 import re
-from threading import Lock
+from tempfile import NamedTemporaryFile
 import time
+from time import monotonic
 from typing import TYPE_CHECKING, Callable
 
 from desktop.account_warmup import (
@@ -27,6 +29,7 @@ from desktop.account_warmup import (
     _safe_sleep,
 )
 from desktop.adb_client import AdbClient
+from desktop.file_lock import ReadinessBusyError, claim_file_lock
 from desktop.link_storage import get_default_storage_dir
 from desktop.readiness_scenario import PROBE_FAILED, ProbeError, STEP_TRANSPORT, USB_SESSION_CHANGED
 from desktop.readiness_usb_probe import USBReadinessProbe
@@ -54,7 +57,6 @@ AUTH_NOT_CONFIRMED = "AUTH_NOT_CONFIRMED"
 AUTH_2FA_REQUIRED = "AUTH_2FA_REQUIRED"
 ACCOUNT_MISMATCH = "ACCOUNT_MISMATCH"
 
-_PLAN_LOCK = Lock()
 
 _2FA_KEYWORDS = (
     "2-step verification",
@@ -342,6 +344,10 @@ def get_day_rule(day: int, target_days: int) -> DayWarmupRule:
     )
 
 
+class WarmupPlanStoreError(RuntimeError):
+    """The saved multi-day plan cannot safely be read or changed."""
+
+
 class GoogleWarmupPlanStore:
     """Хранит состояние многодневного прогрева Google-аккаунтов."""
 
@@ -353,23 +359,60 @@ class GoogleWarmupPlanStore:
         )
 
     def _read_all(self) -> dict[str, dict]:
-        if not self._path.is_file():
-            return {}
         try:
             data = json.loads(self._path.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
-        except (OSError, json.JSONDecodeError):
+        except FileNotFoundError:
             return {}
+        except (OSError, ValueError, RecursionError):
+            raise WarmupPlanStoreError("Не удалось прочитать сохранённые многодневные планы.") from None
+        if not isinstance(data, dict) or any(not isinstance(plan, dict) for plan in data.values()):
+            raise WarmupPlanStoreError("Формат сохранённых многодневных планов не распознан.")
+        return data
+
+    @contextmanager
+    def _edit(self):
+        try:
+            self._path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            deadline = monotonic() + 2.0
+            with ExitStack() as owner:
+                while True:
+                    try:
+                        owner.enter_context(claim_file_lock(self._path.with_suffix(".lock")))
+                        break
+                    except ReadinessBusyError:
+                        if monotonic() >= deadline:
+                            raise
+                        time.sleep(0.025)
+                yield self._read_all()
+        except (ReadinessBusyError, OSError):
+            raise WarmupPlanStoreError("Не удалось сохранить многодневный план. Повторите позже.") from None
 
     def _write_all(self, data: dict[str, dict]) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self._path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(self._path)
+        with NamedTemporaryFile(mode="w", dir=self._path.parent, encoding="utf-8", delete=False) as file:
+            tmp = Path(file.name)
+            try:
+                json.dump(data, file, indent=2, ensure_ascii=False)
+                file.close()
+                tmp.replace(self._path)
+            finally:
+                tmp.unlink(missing_ok=True)
 
     def get(self, account_entry_id: str) -> dict | None:
-        with _PLAN_LOCK:
-            return self._read_all().get(account_entry_id)
+        return self._read_all().get(account_entry_id)
+
+    def unfinished(self) -> list[dict]:
+        rows = []
+        for account, plan in self._read_all().items():
+            if plan.get("status") == "completed":
+                continue
+            completed, total = plan.get("completed_days"), plan.get("target_days")
+            device = plan.get("device_id")
+            if (not account or not isinstance(device, str) or not device
+                    or type(completed) is not int or type(total) is not int or completed < 0 or total <= 0):
+                raise WarmupPlanStoreError("Сохранённый многодневный план содержит некорректные данные.")
+            if completed < total:
+                rows.append({**plan, "account_entry_id": account})
+        return rows
 
     def prepare_session(
         self,
@@ -383,8 +426,7 @@ class GoogleWarmupPlanStore:
     ) -> tuple[int, DayWarmupRule, bool]:
         """Проверяет правила отлеги и возвращает (current_day, rule, already_completed)."""
         today_str = today or date.today().isoformat()
-        with _PLAN_LOCK:
-            all_plans = self._read_all()
+        with self._edit() as all_plans:
             plan = all_plans.get(account_entry_id)
             if plan is None:
                 plan = {
@@ -432,8 +474,7 @@ class GoogleWarmupPlanStore:
     ) -> dict:
         today_str = today or date.today().isoformat()
         now_iso = datetime.now(timezone.utc).isoformat()
-        with _PLAN_LOCK:
-            all_plans = self._read_all()
+        with self._edit() as all_plans:
             plan = all_plans.get(account_entry_id) or {
                 "account_entry_id": account_entry_id,
                 "region": region,
@@ -889,7 +930,7 @@ def run_google_warmup(
     auth_route: str = "android_settings",
     strict_env: bool = True,
     force_session: bool = False,
-    tg_notify: bool = True,
+    tg_notify: bool = False,
     network_service: NetworkService | None = None,
     plan_store: GoogleWarmupPlanStore | None = None,
     notifier: TelegramNotifier | None = None,

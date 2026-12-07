@@ -411,7 +411,7 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
         self.app.show_script_catalog()
         self.assertEqual(self.app.tab_scripts.select(), str(self.app.script_catalog_view))
 
-        permanent_tabs = (str(self.app.script_catalog_view), str(self.app.history_view))
+        permanent_tabs = (str(self.app.active_scenarios_view), str(self.app.script_catalog_view), str(self.app.history_view))
         self.assertEqual(self.app.tab_scripts.tabs(), permanent_tabs)
         self.assertEqual(self.app.script_catalog_view._canvas.cget("background"), theme.BACKGROUND)
 
@@ -431,6 +431,13 @@ class TestDesktopNavigationAndLifecycle(unittest.TestCase):
         self.assertEqual(self.app.tab_scripts.tabs(), expected_tabs)
         self.app.show_script_catalog()
         self.assertEqual(self.app.tab_scripts.select(), str(self.app.script_catalog_view))
+
+    def test_scripts_navigation_returns_from_catalog_to_active_scenarios(self) -> None:
+        app = self.app
+        app.show_script_catalog()
+        app._navigation_buttons[str(app.tab_scripts)].invoke()
+        self.assertEqual(app.notebook.select(), str(app.tab_scripts))
+        self.assertEqual(app.tab_scripts.select(), str(app.active_scenarios_view))
 
     def test_registered_app_check_uses_the_existing_form_and_confirmation(self) -> None:
         device = make_device("USB_ONE")

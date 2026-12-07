@@ -11,6 +11,8 @@ from tkinter import messagebox, ttk
 from typing import Any
 from uuid import uuid4
 
+from desktop.active_scenarios import ScenarioActivity, load_activity
+from desktop.active_scenarios_view import ActiveScenariosView
 from desktop.diagnostic_phone_picker import DiagnosticPhonePicker
 from desktop.readiness_scenario import (
     FULL_DIAGNOSTICS,
@@ -39,6 +41,9 @@ class ScenarioSection:
 
     def _init_scenarios(self) -> None:
         self._scenario_launch_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ScenarioLaunch")
+        self._activity_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ScenarioActivity")
+        self._activity_future: Future[ScenarioActivity] | None = None
+        self._activity_timer: str | None = None
         self._confirmed_script_scope: tuple[dict[str, str], str | None] | None = None
         self._confirmed_script_exclusions: list[dict[str, str]] = []
         self._readiness_start: Future[str] | None = None
@@ -50,6 +55,12 @@ class ScenarioSection:
     def _create_scenario_widgets(self) -> None:
         self.tab_scripts = ttk.Notebook(self.notebook, padding=(18, 10, 18, 10))
         self.notebook.add(self.tab_scripts, text="Скрипты")
+
+        self.active_scenarios_view = ActiveScenariosView(
+            self.tab_scripts, on_open=self._open_active_run, on_catalog=self.show_script_catalog,
+            on_refresh=self._refresh_activity_now,
+        )
+        self.tab_scripts.add(self.active_scenarios_view, text="Активные")
 
         self.script_catalog_view = ScriptCatalogView(
             self.tab_scripts,
@@ -83,14 +94,16 @@ class ScenarioSection:
         if scenario not in SCENARIOS:
             logger.warning("Неизвестный сценарий: %s", script_id)
             return
-        if str(self.scripts_view) in self.tab_scripts.tabs():
-            if self._readiness_poll_timer is None:
-                self.scripts_view.select_scenario(scenario)
-            title = self.tab_scripts.tab(self.scripts_view, "text") if self._readiness_poll_timer is not None else SCENARIOS[scenario].title
-            self._show_script_workspace(self.scripts_view, title)
-        else:
+        if str(self.scripts_view) not in self.tab_scripts.tabs():
             serials, excluded = self.park_view.get_launch_targets_and_excluded()
             self._open_scripts(serials, excluded, scenario=scenario)
+            return
+        if self._readiness_start is not None:
+            self._show_script_workspace(self.scripts_view, self.tab_scripts.tab(self.scripts_view, "text"))
+            return
+        self._clear_viewed_run()
+        self.scripts_view.select_scenario(scenario)
+        self._show_script_workspace(self.scripts_view, SCENARIOS[scenario].title)
 
     def show_script_catalog(self) -> None:
         """Показывает каталог скриптов во вкладке «Скрипты»."""
@@ -104,11 +117,12 @@ class ScenarioSection:
     ) -> None:
         if excluded is None and hasattr(self, "park_view"):
             excluded = self.park_view.get_last_excluded_targets()
-        self._sync_script_targets(serials, excluded=excluded)
-        if self._readiness_poll_timer is not None:
+        if self._readiness_start is not None:
             self.notebook.select(self.tab_scripts)
             self.tab_scripts.select(self.scripts_view)
             return
+        self._clear_viewed_run()
+        self._sync_script_targets(serials, excluded=excluded)
         self.scripts_view.select_scenario(scenario)
         self._show_script_workspace(self.scripts_view, SCENARIOS[scenario].title)
 
@@ -121,10 +135,57 @@ class ScenarioSection:
         self.notebook.select(self.tab_scripts)
         workspace.focus_set()
 
+    def _show_active_scenarios(self) -> None:
+        self.tab_scripts.select(self.active_scenarios_view)
+        self.notebook.select(self.tab_scripts)
+        self._refresh_activity_now()
+
     def _on_script_tab_changed(self, _event: tk.Event) -> None:
         selected = self.tab_scripts.select()
-        if selected == str(self.history_view):
-            self._refresh_run_history()
+        if self.notebook.select() == str(self.tab_scripts) and selected == str(self.active_scenarios_view):
+            self._refresh_activity_now()
+        else:
+            self._stop_activity_poll()
+            if selected == str(self.history_view):
+                self._refresh_run_history()
+
+    def _stop_activity_poll(self) -> None:
+        if self._activity_timer is not None:
+            self.root.after_cancel(self._activity_timer)
+            self._activity_timer = None
+
+    def _refresh_activity_now(self) -> None:
+        self._stop_activity_poll()
+        self._poll_activity()
+
+    def _poll_activity(self) -> None:
+        self._activity_timer = None
+        if (self._is_closing or self.notebook.select() != str(self.tab_scripts)
+                or self.tab_scripts.select() != str(self.active_scenarios_view)):
+            return
+        future = self._activity_future
+        if future is None:
+            self._activity_future = self._activity_worker.submit(load_activity, self._readiness_journal_path())
+        elif future.done():
+            self._activity_future = None
+            try:
+                activity = future.result()
+            except (RunHistoryError, OSError, RuntimeError, sqlite3.Error) as exc:
+                self.active_scenarios_view.set_error(f"Не удалось обновить список. {exc}")
+            else:
+                serials = {serial for row in activity.rows for serial in row.devices}
+                names = {}
+                for serial in serials:
+                    device = self.preview_grid.get_device(serial)
+                    if device is not None:
+                        names[serial] = device.name or device.model or serial
+                self.active_scenarios_view.set_activity(activity, names)
+            self._activity_timer = self.root.after(2000, self._poll_activity)
+            return
+        self._activity_timer = self.root.after(100, self._poll_activity)
+
+    def _open_active_run(self, run_id: str) -> None:
+        self._open_saved_run(run_id, on_error=self.active_scenarios_view.set_error)
 
     def _choose_diagnostic_phones(self) -> None:
         dialog = tk.Toplevel(self.root)
@@ -174,17 +235,18 @@ class ScenarioSection:
         self._history_rows.extend(rows[:HISTORY_PAGE_SIZE])
         self.history_view.set_runs(self._history_rows, has_more=len(rows) > HISTORY_PAGE_SIZE)
 
-    def _open_saved_run(self, run_id: str) -> None:
+    def _open_saved_run(self, run_id: str, *, on_error=None) -> None:
+        show_error = on_error or self.history_view.set_error
         if self._readiness_start is not None:
-            self.history_view.set_error("Дождитесь записи запуска в журнал.")
+            show_error("Дождитесь записи запуска в журнал.")
             return
         try:
             report = read_run(self._readiness_journal_path(), run_id)
         except (RunHistoryError, OSError, RuntimeError, sqlite3.Error) as exc:
-            self.history_view.set_error(str(exc))
+            show_error(str(exc))
             return
         if report is None:
-            self.history_view.set_error("Сохранённый запуск не найден.")
+            show_error("Сохранённый запуск не найден.")
             return
         self._stop_readiness_poll()
         self._readiness_run = report
@@ -204,6 +266,10 @@ class ScenarioSection:
     def _new_readiness_run(self) -> None:
         if self._readiness_start is not None:
             return
+        self._clear_viewed_run()
+        self.show_script_catalog()
+
+    def _clear_viewed_run(self) -> None:
         self._stop_readiness_poll()
         self._readiness_run = None
         self._confirmed_script_scope = None
@@ -211,7 +277,6 @@ class ScenarioSection:
         self.scripts_view.confirm_scope(False)
         self.scripts_view.set_run(None)
         self._refresh_phone_card()
-        self.show_script_catalog()
 
     def _readiness_journal_path(self):
         return self._storage_dir() / "script-runs.sqlite3"

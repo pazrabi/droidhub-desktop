@@ -37,3 +37,15 @@ def test_retry_is_bounded_and_stops_for_manual_reconciliation(monkeypatch, tmp_p
     assert start.call_count == 2
     assert state['maint']['done']
     assert start.call_args_list[0].kwargs['request_id'] != start.call_args_list[1].kwargs['request_id']
+
+
+def test_calendar_dates_bound_schedule_only_when_configured():
+    zone = ZoneInfo('Europe/Samara')
+    interval = {'id': 'calendar', 'serial': 'A', 'every_seconds': 60}
+    bounded = Schedule.parse({**interval, 'start_date': '2026-12-07', 'end_date': '2027-12-07'})
+    forever = Schedule.parse(interval)
+    assert bounded.slot(datetime(2026, 12, 6, tzinfo=zone), grace_seconds=180) is None
+    assert bounded.slot(datetime(2027, 12, 7, tzinfo=zone), grace_seconds=180)
+    far_future = datetime(2099, 12, 8, tzinfo=zone)
+    assert bounded.slot(far_future, grace_seconds=180) is None
+    assert forever.slot(far_future, grace_seconds=180)

@@ -190,7 +190,7 @@ SCENARIOS = MappingProxyType({
                     False, label="Пропустить паузу дня (тестовый запуск)",
                 ),
                 "tg_notify": ScenarioParameter(
-                    True, label="Отправлять уведомления и алерты в Telegram",
+                    False, label="Отправлять уведомления и алерты в Telegram",
                 ),
             }),
             catalog_description="Тяжёлый многодневный прогрев Google-аккаунта с 2FA, контролем IP, активного аккаунта и алертами в Telegram.",

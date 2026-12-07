@@ -1,7 +1,7 @@
 """Local configuration for unattended device maintenance."""
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 import json
 from pathlib import Path
 import re
@@ -18,6 +18,12 @@ def _minute(value: str) -> int:
     if not isinstance(value, str) or not re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]', value):
         raise ValueError('Укажите время в формате ЧЧ:ММ.')
     return int(value[:2]) * 60 + int(value[3:])
+
+
+def _date(value: str) -> date:
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        raise ValueError('Укажите дату в формате ГГГГ-ММ-ДД.')
+    return date.fromisoformat(value)
 
 
 def _bounded(value, minimum, maximum, field):
@@ -37,6 +43,8 @@ class Schedule:
     window: tuple[int, int] | None
     retries: int
     requires_network: bool
+    start_date: date | None = None
+    end_date: date | None = None
 
     @classmethod
     def parse(cls, row: dict):
@@ -63,10 +71,17 @@ class Schedule:
         requires_network = row.get('requires_network', False)
         if type(requires_network) is not bool:
             raise ValueError('requires_network должен быть true или false.')
+        start_date = _date(row['start_date']) if 'start_date' in row else None
+        end_date = _date(row['end_date']) if 'end_date' in row else None
+        if start_date is not None and end_date is not None and start_date > end_date:
+            raise ValueError('Дата окончания предшествует дате начала.')
         return cls(job_id, serial, scenario, params, interval, at, window,
-                   _bounded(row.get('retries', 2), 0, 5, 'retries'), requires_network)
+                   _bounded(row.get('retries', 2), 0, 5, 'retries'), requires_network, start_date, end_date)
 
     def is_active(self, now: datetime) -> bool:
+        day = now.date()
+        if (self.start_date is not None and day < self.start_date) or (self.end_date is not None and day > self.end_date):
+            return False
         if self.window is None:
             return True
         minute = now.hour * 60 + now.minute
