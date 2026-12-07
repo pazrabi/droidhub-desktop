@@ -79,6 +79,15 @@ def _rounded_image(
 
 def make_checkbox_images(master: tk.Misc, backdrop: str = SURFACE) -> tuple[ImageTk.PhotoImage, ImageTk.PhotoImage, ImageTk.PhotoImage]:
     """Return (unchecked, checked, disabled) 16x16 rounded 4px Pillow checkbox images."""
+    root = master._root()
+    cache = getattr(root, "_droidhub_checkbox_cache", None)
+    if cache is None:
+        cache = {}
+        root._droidhub_checkbox_cache = cache
+    cached = cache.get(backdrop)
+    if cached is not None:
+        return cached
+
     scale = 3
     dim = 16
     px = dim * scale
@@ -95,13 +104,15 @@ def make_checkbox_images(master: tk.Misc, backdrop: str = SURFACE) -> tuple[Imag
             )
         img = img.resize((dim, dim), Image.Resampling.LANCZOS)
         bg = Image.new("RGBA", img.size, backdrop)
-        return ImageTk.PhotoImage(Image.alpha_composite(bg, img).convert("RGB"), master=master)
+        return ImageTk.PhotoImage(Image.alpha_composite(bg, img).convert("RGB"), master=root)
 
-    return (
+    result = (
         render(BACKGROUND, "#4A4A4A"),
         render(ACCENT_FILL, ACCENT_FILL, "#FFFFFF"),
         render(SURFACE, BORDER, None),
     )
+    cache[backdrop] = result
+    return result
 
 
 def draw_nav_icon(master: tk.Misc, name: str, color: str = MUTED, size: int = 16) -> ImageTk.PhotoImage:
@@ -172,15 +183,23 @@ def _install_rounded_controls(root: tk.Tk, style: ttk.Style) -> None:
     destructive_hover = ("#412326", "#6B383D")
     destructive_pressed = ("#2A1719", "#542D31")
 
-    images: dict[tuple[str, str, str, int], ImageTk.PhotoImage] = {}
+    images: dict[tuple[str, str, str, int, int], ImageTk.PhotoImage] = {}
 
-    def skin(colors: tuple[str, str], backdrop: str = BACKGROUND, radius: int = 8) -> ImageTk.PhotoImage:
-        key = (colors[0], colors[1], backdrop, radius)
+    def skin(
+        colors: tuple[str, str],
+        backdrop: str = BACKGROUND,
+        radius: int = 8,
+        *,
+        size: int = 64,
+    ) -> ImageTk.PhotoImage:
+        # ttk tiles the center of 9-slice images rather than stretching it.
+        # A larger tile keeps panels and wide controls fast on macOS Aqua.
+        key = (colors[0], colors[1], backdrop, radius, size)
         if key not in images:
-            images[key] = _rounded_image(root, colors[0], colors[1], radius, backdrop=backdrop)
+            images[key] = _rounded_image(root, colors[0], colors[1], radius, size=size, backdrop=backdrop)
         return images[key]
 
-    # Rounded panels with exact backdrop matching
+    # Rounded panels with exact backdrop matching and large center tiles
     panel_specs = (
         ("Panel.TFrame", SURFACE, BORDER_SUBTLE, BACKGROUND, 12),
         ("Sidebar.Panel.TFrame", SURFACE, BORDER_SUBTLE, SIDEBAR, 12),
@@ -193,7 +212,7 @@ def _install_rounded_controls(root: tk.Tk, style: ttk.Style) -> None:
     for pname, pfill, pborder, pback, pradius in panel_specs:
         el = f"DroidHub.{pname}.background"
         style.element_create(
-            el, "image", skin((pfill, pborder), pback, radius=pradius),
+            el, "image", skin((pfill, pborder), pback, radius=pradius, size=256),
             border=pradius, padding=0, sticky="nsew",
         )
         style.layout(pname, [(el, {"sticky": "nsew"})])

@@ -17,6 +17,7 @@ def attach_scrollbar(widget: tk.Widget) -> ttk.Scrollbar:
         takefocus=False,
     )
     first_visible = 0.0
+    visible = False
     hide_timer: str | None = None
 
     def cancel() -> None:
@@ -27,9 +28,12 @@ def attach_scrollbar(widget: tk.Widget) -> ttk.Scrollbar:
             hide_timer = None
 
     def hide(_event: tk.Event | None = None) -> None:
+        nonlocal visible
         cancel()
-        with suppress(tk.TclError):
-            bar.place_forget()
+        if visible:
+            visible = False
+            with suppress(tk.TclError):
+                bar.place_forget()
 
     def schedule_hide(_event: tk.Event | None = None) -> None:
         nonlocal hide_timer
@@ -38,7 +42,7 @@ def attach_scrollbar(widget: tk.Widget) -> ttk.Scrollbar:
             hide_timer = bar.after(900, hide)
 
     def update(first: str, last: str) -> None:
-        nonlocal first_visible
+        nonlocal first_visible, visible
         first_f, last_f = float(first), float(last)
         with suppress(tk.TclError):
             bar.set(first_f, last_f)
@@ -47,10 +51,12 @@ def attach_scrollbar(widget: tk.Widget) -> ttk.Scrollbar:
         if first_f <= 0.0 and last_f >= 1.0:
             hide()
         elif moved and widget.winfo_ismapped():
-            with suppress(tk.TclError):
-                bar.place(relx=1.0, x=-2, rely=0.0, y=2, relheight=1.0, height=-4, width=6, anchor="ne")
-                bar.lift()
-                schedule_hide()
+            if not visible:
+                visible = True
+                with suppress(tk.TclError):
+                    bar.place(relx=1.0, x=-2, rely=0.0, y=2, relheight=1.0, height=-4, width=6, anchor="ne")
+                    bar.lift()
+            schedule_hide()
 
     widget.configure(yscrollcommand=update)
     widget.bind("<Unmap>", hide, add="+")
@@ -69,10 +75,30 @@ def enable_canvas_scroll(canvas: tk.Canvas) -> None:
         canvas.bind(f"<{key}>", lambda _event, delta=amount: canvas.yview_scroll(delta, "units"))
     for key, direction in (("Prior", -1), ("Next", 1)):
         canvas.bind(f"<{key}>", lambda _event, delta=direction: canvas.yview_scroll(delta, "pages"))
+    def _cancel_wheel(_event: tk.Event | None = None) -> None:
+        timer = getattr(canvas, "_droidhub_wheel_timer", None)
+        if timer is not None:
+            with suppress(tk.TclError):
+                canvas.after_cancel(timer)
+            canvas._droidhub_wheel_timer = None
+        canvas._droidhub_wheel_pending = 0
+
+    canvas.bind("<Unmap>", _cancel_wheel, add="+")
+    canvas.bind("<Destroy>", _cancel_wheel, add="+")
+
     if getattr(root, "_droidhub_canvas_wheel", False):
         return
     root._droidhub_canvas_wheel = True
     aqua = root.tk.call("tk", "windowingsystem") == "aqua"
+
+    def _flush_wheel(target: tk.Canvas) -> None:
+        target._droidhub_wheel_timer = None
+        pixels = getattr(target, "_droidhub_wheel_pending", 0)
+        target._droidhub_wheel_pending = 0
+        if pixels:
+            with suppress(tk.TclError):
+                if target.yview() != (0.0, 1.0):
+                    target.yview_scroll(pixels, "units")
 
     def wheel(event: tk.Event) -> str | None:
         widget = event.widget
@@ -88,9 +114,15 @@ def enable_canvas_scroll(canvas: tk.Canvas) -> None:
                     pixels = -event.delta * 4 if aqua else round(-event.delta * 36 / 120)
                 else:
                     return None
-                with suppress(tk.TclError):
-                    if widget.yview() != (0.0, 1.0):
-                        widget.yview_scroll(pixels, "units")
+                if aqua and event.delta:
+                    widget._droidhub_wheel_pending = getattr(widget, "_droidhub_wheel_pending", 0) + pixels
+                    if getattr(widget, "_droidhub_wheel_timer", None) is None:
+                        with suppress(tk.TclError):
+                            widget._droidhub_wheel_timer = widget.after(12, lambda w=widget: _flush_wheel(w))
+                else:
+                    with suppress(tk.TclError):
+                        if widget.yview() != (0.0, 1.0):
+                            widget.yview_scroll(pixels, "units")
                 return "break"
             widget = widget.master
         return None
