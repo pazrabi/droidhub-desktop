@@ -78,8 +78,8 @@ def load_destination(*, allow_prompt: bool = False) -> TelegramDestination:
     if sys.platform == 'darwin':
         try:
             record = _TelegramKeychain(allow_prompt=allow_prompt).read(_ACCOUNT)
-        except HubSettingsError:
-            raise TelegramError('Не удалось прочитать подключение Telegram из Связки ключей.') from None
+        except HubSettingsError as exc:
+            raise TelegramError(f'Не удалось прочитать подключение Telegram из Связки ключей: {exc}') from None
         if record:
             return TelegramDestination.from_json(record)
     raise TelegramError('Подключение Telegram не настроено.')

@@ -5,11 +5,14 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import logging
 import re
 import struct
 import time
 
 from desktop.telegram_notifications import TelegramDestination, TelegramError, load_destination
+
+_LOG = logging.getLogger(__name__)
 
 _TOTP_CANDIDATE_RE = re.compile(r"(?:^|[^A-Za-z0-9])([A-Za-z2-7][A-Za-z2-7\s\-]{14,79}[A-Za-z2-7])(?:$|[^A-Za-z0-9])")
 _GOOGLE_ACCOUNT_RE = re.compile(r"Account\s*\{\s*name=([^,\s\}]+)\s*,\s*type=com\.google\s*\}")
@@ -85,11 +88,14 @@ class TelegramNotifier:
     def __init__(self, destination: TelegramDestination | None = None, *, enabled: bool = True) -> None:
         self._enabled = enabled
         self._destination = destination
+        self.last_error: str | None = None
         if enabled and self._destination is None:
             try:
                 self._destination = load_destination(allow_prompt=False)
-            except TelegramError:
+            except TelegramError as exc:
                 self._destination = None
+                self.last_error = str(exc)
+                _LOG.warning("Telegram-уведомления отключены: %s", exc)
 
     @property
     def enabled(self) -> bool:
@@ -101,5 +107,7 @@ class TelegramNotifier:
         try:
             self._destination.send(message[:3900])
             return True
-        except TelegramError:
+        except TelegramError as exc:
+            self.last_error = str(exc)
+            _LOG.warning("Не удалось отправить сообщение в Telegram: %s", exc)
             return False

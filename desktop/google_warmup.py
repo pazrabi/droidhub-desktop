@@ -1121,7 +1121,7 @@ def _wait_for_human_checkpoint(
                     return "cancelled", ""
             if cancelled():
                 return "cancelled", ""
-            if auth_route == "android_settings" and _has_google_account(
+            if reason in {"lock_screen", "challenge", "2fa"} and auth_route == "android_settings" and _has_google_account(
                 _get_google_accounts(probe, device_id, transport), account_login,
             ):
                 return "signed_in", ""
@@ -1138,6 +1138,207 @@ def _wait_for_human_checkpoint(
         clear_warmup_checkpoint(device_id, base_dir=checkpoint_dir)
 
 
+def _ensure_browser_google_account(
+    probe: USBReadinessProbe,
+    device_id: str,
+    transport: str,
+    account: AccountCredentials,
+    *,
+    totp_secret: str | None,
+    notifier: TelegramNotifier,
+    cancelled: Callable[[], bool],
+    screen_w: int,
+    screen_h: int,
+    checkpoint_dir: Path | None = None,
+) -> bool:
+    """Проверяет активный аккаунт в Chrome и переключает его на целевой через AccountChooser."""
+    if not account.login:
+        return True
+    has_chrome = probe.package_installed(
+        device_id, package="com.android.chrome", timeout=5.0, expected_transport_id=transport,
+    )
+    pkg = "com.android.chrome" if has_chrome else None
+    probe.open_url(
+        device_id, "https://myaccount.google.com/", package=pkg, timeout=8.0, expected_transport_id=transport,
+    )
+    if not _safe_sleep(2.5, cancelled):
+        return False
+    _handle_chrome_first_run(probe, device_id, transport, cancelled)
+    xml_browser = _wait_and_dump_ui(
+        probe, device_id, transport, cancelled=cancelled, timeout=12.0, screen_h=screen_h,
+    )
+    if not xml_browser.strip():
+        return True
+
+    lowered = xml_browser.lower()
+    target_present = account.login.lower() in lowered
+    wrong_emails = detect_other_google_emails(xml_browser, account.login)
+    sign_in_btn = _find_action_button(xml_browser, ("Войти", "Sign in", "Добавить аккаунт", "Use another account"))
+
+    # Если Chrome показывает промо "Продолжить как <Target>" / включение синхронизации — подтверждаем в 1 тап
+    if target_present and not wrong_emails:
+        sync_hint = any(k in lowered for k in ("синхрониз", "sync", "продолжить как", "continue as"))
+        if sync_hint:
+            confirm_btn = _find_action_button(
+                xml_browser, ("Продолжить", "Continue", "Да", "Yes, I'm in", "Включить", account.login),
+            )
+            if confirm_btn:
+                probe.input_tap(device_id, confirm_btn[0], confirm_btn[1], timeout=6.0, expected_transport_id=transport)
+                if not _safe_sleep(2.5, cancelled):
+                    return False
+        if not sign_in_btn:
+            return True
+
+    # Открываем AccountChooser — если аккаунт уже есть в Android GMS, достаточно выбрать его из списка
+    chooser_url = "https://accounts.google.com/AccountChooser?continue=https://myaccount.google.com/"
+    probe.open_url(device_id, chooser_url, package=pkg, timeout=8.0, expected_transport_id=transport)
+    if not _safe_sleep(3.0, cancelled):
+        return False
+    xml_chooser = _wait_and_dump_ui(
+        probe, device_id, transport, cancelled=cancelled, timeout=15.0, screen_h=screen_h,
+    )
+    pick_btn = _find_action_button(xml_chooser, (account.login,))
+    if pick_btn:
+        probe.input_tap(device_id, pick_btn[0], pick_btn[1], timeout=6.0, expected_transport_id=transport)
+        if not _safe_sleep(3.0, cancelled):
+            return False
+        xml_after = _wait_and_dump_ui(
+            probe, device_id, transport, cancelled=cancelled, timeout=15.0, screen_h=screen_h,
+        )
+        lowered_after = xml_after.lower()
+        if _is_challenge_screen(xml_after):
+            status_cp, xml_resumed = _wait_for_human_checkpoint(
+                probe, device_id, transport,
+                account_login=account.login,
+                reason="browser_account",
+                code=AUTH_CHALLENGE_REQUIRED,
+                human_message=(
+                    f"При переключении Chrome на {account.login} появилась проверка/капча. "
+                    "Пройдите её на телефоне — скрипт продолжит автоматически."
+                ),
+                auth_route="browser",
+                notifier=notifier,
+                cancelled=cancelled,
+                is_still_checkpoint=_is_challenge_screen,
+                screen_h=screen_h,
+                checkpoint_dir=checkpoint_dir,
+            )
+            if status_cp == "cancelled":
+                return False
+            xml_after = xml_resumed
+            lowered_after = xml_after.lower()
+        if account.password and (
+            any(k in lowered_after for k in _PASSWORD_KEYWORDS)
+            or (bool(_extract_content_edit_texts(xml_after, screen_h=screen_h)) and not any(k in lowered_after for k in _2FA_KEYWORDS))
+        ):
+            _tap_input_field(
+                probe, device_id, transport, xml_after, screen_w, screen_h,
+                default_y_ratio=0.42, cancelled=cancelled,
+            )
+            if not _safe_sleep(0.5, cancelled):
+                return False
+            probe.input_text(
+                device_id, account.password, timeout=_input_text_timeout(account.password), expected_transport_id=transport,
+            )
+            if not _safe_sleep(0.5, cancelled):
+                return False
+            next_btn = _find_action_button(xml_after, ("Далее", "Next", "Войти", "Sign in", "Продолжить"))
+            if next_btn:
+                if next_btn[1] >= int(screen_h * 0.65) and _is_keyboard_active(probe, device_id, transport):
+                    probe.input_key(device_id, 4, timeout=6.0, expected_transport_id=transport)
+                    if not _safe_sleep(0.4, cancelled):
+                        return False
+                probe.input_tap(device_id, next_btn[0], next_btn[1], timeout=6.0, expected_transport_id=transport)
+            else:
+                probe.input_key(device_id, 66, timeout=6.0, expected_transport_id=transport)
+            if not _safe_sleep(3.5, cancelled):
+                return False
+            xml_after = _wait_and_dump_ui(
+                probe, device_id, transport, cancelled=cancelled, timeout=12.0, screen_h=screen_h,
+            )
+            lowered_after = xml_after.lower()
+        if any(k in lowered_after for k in _2FA_KEYWORDS) and totp_secret:
+            code = generate_totp_code(totp_secret)
+            _tap_input_field(
+                probe, device_id, transport, xml_after, screen_w, screen_h,
+                default_y_ratio=0.42, cancelled=cancelled,
+            )
+            if not _safe_sleep(0.5, cancelled):
+                return False
+            probe.input_text(device_id, code, timeout=10.0, expected_transport_id=transport)
+            if not _safe_sleep(0.5, cancelled):
+                return False
+            btn_2fa = _find_action_button(xml_after, ("Далее", "Next", "Подтвердить", "Verify"))
+            if btn_2fa:
+                probe.input_tap(device_id, btn_2fa[0], btn_2fa[1], timeout=6.0, expected_transport_id=transport)
+            else:
+                probe.input_key(device_id, 66, timeout=6.0, expected_transport_id=transport)
+            if not _safe_sleep(3.5, cancelled):
+                return False
+        confirm_after = _find_action_button(xml_after, (*_CONSENT_BUTTONS, "Продолжить", "Continue"))
+        if confirm_after:
+            probe.input_tap(device_id, confirm_after[0], confirm_after[1], timeout=6.0, expected_transport_id=transport)
+            if not _safe_sleep(2.5, cancelled):
+                return False
+
+    probe.open_url(device_id, "https://myaccount.google.com/", package=pkg, timeout=8.0, expected_transport_id=transport)
+    if not _safe_sleep(2.5, cancelled):
+        return False
+    xml_verify = _wait_and_dump_ui(
+        probe, device_id, transport, cancelled=cancelled, timeout=12.0, screen_h=screen_h,
+    )
+    if not xml_verify.strip():
+        return True
+    wrong_after = detect_other_google_emails(xml_verify, account.login)
+    signed_out = (
+        account.login.lower() not in xml_verify.lower()
+        and _find_action_button(xml_verify, ("Войти", "Sign in")) is not None
+    )
+    if (wrong_after and account.login.lower() not in xml_verify.lower()) or signed_out:
+        status_br, _ = _wait_for_human_checkpoint(
+            probe, device_id, transport,
+            account_login=account.login,
+            reason="browser_account",
+            code=ACCOUNT_MISMATCH,
+            human_message=(
+                f"В Chrome активен другой аккаунт ({', '.join(wrong_after) or 'не выполнен вход'}) "
+                f"вместо {account.login}. Выберите {account.login} в браузере — скрипт продолжит автоматически."
+            ),
+            auth_route="browser",
+            notifier=notifier,
+            cancelled=cancelled,
+            is_still_checkpoint=lambda x: bool(
+                (detect_other_google_emails(x, account.login) and account.login.lower() not in x.lower())
+                or (account.login.lower() not in x.lower() and _find_action_button(x, ("Войти", "Sign in")) is not None)
+            ),
+            screen_h=screen_h,
+            checkpoint_dir=checkpoint_dir,
+        )
+        if status_br == "cancelled":
+            return False
+    return True
+
+
+def _select_target_account_in_app(
+    probe: USBReadinessProbe,
+    device_id: str,
+    transport: str,
+    account_login: str,
+    *,
+    cancelled: Callable[[], bool],
+) -> None:
+    """Если приложение (YouTube/Gmail/Play Store) показало выбор аккаунта — выбирает целевой."""
+    if not account_login or cancelled():
+        return
+    xml_app = _dump_ui(probe, device_id, transport)
+    if not xml_app.strip():
+        return
+    btn = _find_action_button(xml_app, (account_login, "Продолжить", "Continue", "Готово", "Got it"))
+    if btn:
+        probe.input_tap(device_id, btn[0], btn[1], timeout=6.0, expected_transport_id=transport)
+        _safe_sleep(1.5, cancelled)
+
+
 def _perform_google_sign_in(
     probe: USBReadinessProbe,
     device_id: str,
@@ -1150,13 +1351,18 @@ def _perform_google_sign_in(
     cancelled: Callable[[], bool],
     checkpoint_dir: Path | None = None,
 ) -> bool:
-    """Выполняет вход в Google-аккаунт с ожиданием прогрузки, 2FA TOTP и строгой проверкой."""
+    """Выполняет вход в Google-аккаунт с ожиданием прогрузки, 2FA TOTP и проверкой браузера."""
     if not account.login:
         return True
 
+    screen_w, screen_h = _get_screen_dimensions(probe, device_id, transport)
     existing_accounts = _get_google_accounts(probe, device_id, transport)
     if _has_google_account(existing_accounts, account.login):
-        return True
+        return _ensure_browser_google_account(
+            probe, device_id, transport, account,
+            totp_secret=totp_secret, notifier=notifier, cancelled=cancelled,
+            screen_w=screen_w, screen_h=screen_h, checkpoint_dir=checkpoint_dir,
+        )
 
     if existing_accounts:
         notifier.send(
@@ -1164,7 +1370,6 @@ def _perform_google_sign_in(
             f"{', '.join(existing_accounts)}. Добавляю целевой {account.login}."
         )
 
-    screen_w, screen_h = _get_screen_dimensions(probe, device_id, transport)
     _open_google_auth_entry(probe, device_id, transport, auth_route=auth_route)
 
     if not _safe_sleep(3.5, cancelled):
@@ -1403,7 +1608,7 @@ def _perform_google_sign_in(
             continue
         break
 
-    # --- Этап 5: Строгая проверка, что целевой аккаунт действительно вошёл ---
+    # --- Этап 5: Строгая проверка, что целевой аккаунт действительно вошёл в систему и в Chrome ---
     if auth_route == "android_settings":
         final_accounts = _get_google_accounts(probe, device_id, transport)
         if not _has_google_account(final_accounts, account.login):
@@ -1412,21 +1617,11 @@ def _perform_google_sign_in(
                 f"(текущие аккаунты на телефоне: {', '.join(final_accounts) or 'нет'})."
             )
             raise ProbeError(AUTH_NOT_CONFIRMED)
-    else:
-        probe.open_url(
-            device_id, "https://myaccount.google.com/", package="com.android.chrome", timeout=6.0, expected_transport_id=transport,
-        )
-        if not _safe_sleep(3.0, cancelled):
-            return False
-        xml_verify = _dump_ui(probe, device_id, transport)
-        wrong_emails = detect_other_google_emails(xml_verify, account.login)
-        if wrong_emails and account.login.lower() not in xml_verify.lower():
-            notifier.send(
-                f"🚨 [{device_id}] В браузере активен другой аккаунт ({', '.join(wrong_emails)}) "
-                f"вместо {account.login}."
-            )
-            raise ProbeError(ACCOUNT_MISMATCH)
-    return True
+    return _ensure_browser_google_account(
+        probe, device_id, transport, account,
+        totp_secret=totp_secret, notifier=notifier, cancelled=cancelled,
+        screen_w=screen_w, screen_h=screen_h, checkpoint_dir=checkpoint_dir,
+    )
 
 
 def run_phone_geo_setup(
@@ -1555,6 +1750,8 @@ def run_google_warmup(
     tg = notifier if notifier is not None else TelegramNotifier(enabled=tg_notify)
     steps: list[dict] = []
     result: dict = {"device_id": device_id, "route": "usb", "steps": steps, "safe_retry": True}
+    if tg_notify and not tg.enabled and getattr(tg, "last_error", None):
+        result["telegram_warning"] = tg.last_error
 
     def evaluate(step: str, action: Callable[[], object]) -> object:
         if cancelled():
@@ -1820,6 +2017,7 @@ def run_google_warmup(
                     probe.open_url(device_id, yt_url, package=browser_pkg, timeout=6.0, expected_transport_id=transport)
                 if not _safe_sleep(random.uniform(5.0, 8.0), cancelled):
                     return False
+                _select_target_account_in_app(probe, device_id, transport, account.login, cancelled=cancelled)
                 probe.input_swipe(
                     device_id,
                     screen_w // 2, int(screen_h * 0.75), screen_w // 2, int(screen_h * 0.32),
@@ -1843,6 +2041,7 @@ def run_google_warmup(
                     probe.launch_app(device_id, "com.google.android.gm", timeout=6.0, expected_transport_id=transport)
                     if not _safe_sleep(random.uniform(4.0, 6.5), cancelled):
                         return False
+                    _select_target_account_in_app(probe, device_id, transport, account.login, cancelled=cancelled)
                     probe.input_swipe(
                         device_id,
                         screen_w // 2, int(screen_h * 0.70), screen_w // 2, int(screen_h * 0.30),
@@ -1859,6 +2058,7 @@ def run_google_warmup(
                     probe.launch_app(device_id, "com.android.vending", timeout=6.0, expected_transport_id=transport)
                     if not _safe_sleep(random.uniform(4.0, 6.5), cancelled):
                         return False
+                    _select_target_account_in_app(probe, device_id, transport, account.login, cancelled=cancelled)
                     probe.input_swipe(
                         device_id,
                         screen_w // 2, int(screen_h * 0.72), screen_w // 2, int(screen_h * 0.32),

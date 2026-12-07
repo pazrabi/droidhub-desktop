@@ -391,6 +391,7 @@ class TestWarmupHelpersAndGuards(unittest.TestCase):
         with patch("desktop.warmup_helpers.load_destination", side_effect=TelegramError("not configured")):
             disabled = TelegramNotifier(enabled=True)
             self.assertFalse(disabled.enabled)
+            self.assertEqual(disabled.last_error, "not configured")
             self.assertFalse(disabled.send("Не должно падать"))
 
     def test_sign_in_with_2fa_and_account_verification(self) -> None:
@@ -817,6 +818,79 @@ class TestWarmupHelpersAndGuards(unittest.TestCase):
                 self.assertEqual(resumed_devices, ["DEV_UI"])
         finally:
             root.destroy()
+
+    def test_already_signed_device_switches_wrong_browser_account_via_chooser(self) -> None:
+        probe = MagicMock()
+        probe.adb_path = "/tmp/adb"
+        probe.check_transport.return_value = DeviceInfo(
+            serial="DEV_SWITCH", state="device", state_display="Готов",
+            is_network=False, connection_type="USB", is_ready=True,
+            usb_info="usb:1-1", transport_id="t-1",
+        )
+        probe.package_installed.return_value = True
+
+        dumps = iter([
+            '<hierarchy><node text="Google Chrome" /></hierarchy>',
+            '<hierarchy><node text="other.user@gmail.com" bounds="[100,300][600,380]" /></hierarchy>',
+            '<hierarchy><node text="Choose an account" /><node text="target.user@gmail.com" clickable="true" bounds="[100,500][600,600]" /></hierarchy>',
+            '<hierarchy><node text="target.user@gmail.com" /></hierarchy>',
+            '<hierarchy><node text="Google Account target.user@gmail.com" /></hierarchy>',
+        ])
+
+        def fake_shell(_dev, args, **_kwargs):
+            if args == ["getprop", "persist.sys.timezone"]:
+                return "Europe/Berlin\n"
+            if args == ["settings", "get", "system", "system_locales"]:
+                return "de-DE\n"
+            if args == ["wm", "size"]:
+                return "Physical size: 720x1600\n"
+            if args == ["dumpsys", "account"]:
+                return (
+                    "  Account {name=other.user@gmail.com, type=com.google}\n"
+                    "  Account {name=target.user@gmail.com, type=com.google}\n"
+                )
+            if args[:2] == ["cat", "/data/local/tmp/window_dump.xml"]:
+                return next(dumps, '<hierarchy><node text="target.user@gmail.com" /></hierarchy>')
+            return ""
+
+        probe.shell.side_effect = fake_shell
+        entry_id = "4" * 32
+        with TemporaryDirectory() as temp:
+            net_svc = _make_network_service(temp, "DEV_SWITCH", "DE")
+            plans = GoogleWarmupPlanStore(Path(temp) / "plans.json")
+            tg = MagicMock(spec=TelegramNotifier)
+            with (
+                patch("desktop.google_warmup.VaultStore") as vault,
+                patch("desktop.google_warmup._safe_sleep", side_effect=lambda _s, c: not c()),
+                patch("desktop.account_warmup._safe_sleep", side_effect=lambda _s, c: not c()),
+                patch("desktop.google_warmup.time.monotonic", side_effect=itertools.chain([0.0], itertools.repeat(9999.0))),
+            ):
+                vault.return_value.get.return_value = VaultEntry(
+                    entry_id, 1, "google", "DE Switch", login="target.user@gmail.com", password="secret",
+                )
+                res = run_google_warmup(
+                    probe, "DEV_SWITCH", account_entry_id=entry_id, region="DE",
+                    target_days=7, strict_env=True, network_service=net_svc,
+                    plan_store=plans, notifier=tg, cancelled=lambda: False,
+                )
+            self.assertEqual(res["status"], "succeeded", res)
+            opened_urls = [c.args[1] for c in probe.open_url.call_args_list]
+            self.assertTrue(any("AccountChooser" in u for u in opened_urls))
+            # Нажат целевой аккаунт в AccountChooser (центр [100,500][600,600] -> (350, 550))
+            taps = [(c.args[1], c.args[2]) for c in probe.input_tap.call_args_list]
+            self.assertIn((350, 550), taps)
+
+    def test_select_target_account_in_app_taps_matching_email(self) -> None:
+        from desktop.google_warmup import _select_target_account_in_app
+
+        probe = MagicMock()
+        probe.shell.return_value = (
+            '<hierarchy><node text="Выберите аккаунт" />'
+            '<node text="de.app@gmail.com" bounds="[80,600][640,700]" /></hierarchy>'
+        )
+        with patch("desktop.google_warmup._safe_sleep", return_value=True):
+            _select_target_account_in_app(probe, "DEV1", "t-1", "de.app@gmail.com", cancelled=lambda: False)
+        probe.input_tap.assert_called_once_with("DEV1", 360, 650, timeout=6.0, expected_transport_id="t-1")
 
 
 if __name__ == "__main__":

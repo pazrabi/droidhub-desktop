@@ -46,7 +46,8 @@ def _publish(directory: Path, result: dict) -> None:
 def start_run(
     path: str | Path, serials: list[str], *, scenario: str, request_id: str | None = None,
     parent_run_id: str | None = None, adb_path: str | None = None,
-    transport_ids: dict[str, str] | None = None, execution_plan: dict | None = None, **parameters,
+    transport_ids: dict[str, str] | None = None, execution_plan: dict | None = None,
+    env_overrides: dict[str, str] | None = None, **parameters,
 ) -> str:
     """Return the new or existing run ID after the worker registers it in the journal."""
     definition = SCENARIOS.get(scenario)
@@ -85,6 +86,8 @@ def start_run(
         bundled = getattr(sys, "frozen", False)
         args = ["--scenario-worker"] if bundled else ["-m", "desktop.scenario_worker"]
         env = {**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"} if bundled else None
+        if env_overrides:
+            env = {**(env if env is not None else os.environ), **env_overrides}
         process_flags = (
             {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}
             if os.name == "nt" else {"start_new_session": True}

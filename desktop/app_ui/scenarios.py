@@ -35,6 +35,7 @@ from desktop.scenario_scope import validate_transport_ids
 from desktop.scenario_worker import cancel_run, read_run, start_run
 from desktop.script_catalog_view import ScriptCatalogView
 from desktop.scripts_view import ScriptsView
+from desktop.telegram_notifications import TelegramError, load_destination
 
 logger = logging.getLogger(__name__)
 
@@ -284,6 +285,8 @@ class ScenarioSection:
             exec_plan["adb_server_instance"] = instance
         adb = self.controller.adb_info
         self._sync_script_targets([serial])
+        tg_env = self._ensure_telegram_env_for_run("google_warmup", {"tg_notify": bool(plan.get("tg_notify", True))})
+        extra_kw: dict[str, Any] = {"env_overrides": tg_env} if tg_env else {}
         self._readiness_start = self._scenario_launch_worker.submit(
             start_run,
             self._readiness_journal_path(),
@@ -300,6 +303,7 @@ class ScenarioSection:
             strict_env=bool(plan.get("strict_env", True)),
             force_session=True,
             tg_notify=bool(plan.get("tg_notify", True)),
+            **extra_kw,
         )
         self.scripts_view.select_scenario("google_warmup")
         self._show_script_workspace(self.scripts_view, SCENARIOS["google_warmup"].title)
@@ -489,6 +493,31 @@ class ScenarioSection:
         ]
         return None
 
+    def _ensure_telegram_env_for_run(self, scenario: str, params: dict[str, Any]) -> dict[str, str] | None:
+        if scenario != "google_warmup" or not params.get("tg_notify", True):
+            return None
+        try:
+            load_destination(allow_prompt=False)
+            return None
+        except TelegramError as exc:
+            msg = str(exc)
+            if "Связке ключей" not in msg and "разрешение" not in msg:
+                logger.warning("Telegram-уведомления недоступны при запуске: %s", msg)
+                return None
+        try:
+            dest = load_destination(allow_prompt=True)
+        except TelegramError as exc:
+            logger.warning("Доступ к Telegram в Связке ключей не предоставлен: %s", exc)
+            return None
+        try:
+            load_destination(allow_prompt=False)
+            return None
+        except TelegramError:
+            return {
+                "DROIDHUB_TELEGRAM_BOT_TOKEN": dest.token,
+                "DROIDHUB_TELEGRAM_CHAT_ID": dest.chat_id,
+            }
+
     def _start_usb_scenario(
         self, serials: list[str], *, scenario: str, parent_run_id: str | None = None,
         transport_ids: dict[str, str] | None = None, adb_server_instance: str | None = None, **params,
@@ -508,11 +537,13 @@ class ScenarioSection:
         if instance is not None:
             plan["adb_server_instance"] = instance
         adb = self.controller.adb_info
+        tg_env = self._ensure_telegram_env_for_run(scenario, params)
+        launch_kwargs = {**params, "env_overrides": tg_env} if tg_env else params
         self._readiness_start = self._scenario_launch_worker.submit(
             start_run, self._readiness_journal_path(), serials,
             scenario=scenario, request_id=uuid4().hex, parent_run_id=parent_run_id,
             adb_path=adb.path if adb.found else None, transport_ids=bindings,
-            execution_plan=plan, **params,
+            execution_plan=plan, **launch_kwargs,
         )
         self._confirmed_script_scope = None
         self._confirmed_script_exclusions = []
