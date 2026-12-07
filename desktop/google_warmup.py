@@ -35,6 +35,7 @@ if TYPE_CHECKING:
 
 STEP_PLAN_CHECK = "plan_check"
 STEP_ENV_CHECK = "env_check"
+STEP_ENV_SETUP = "env_setup"
 
 ENV_MISMATCH = "ENV_MISMATCH"
 WARMUP_DAY_COOLDOWN = "WARMUP_DAY_COOLDOWN"
@@ -418,6 +419,14 @@ def _normalize_locale(value: str) -> str:
     return value.strip().replace("_", "-").lower()
 
 
+def _locale_matches(locale: str, profile: RegionProfile) -> bool:
+    primary = _normalize_locale(locale).split(",")[0].strip()
+    if not primary or primary == "null":
+        return False
+    expected_lang = profile.locale.split("-")[0].lower()
+    return primary == profile.locale.lower() or primary.startswith(f"{expected_lang}-")
+
+
 def _read_device_env(
     probe: USBReadinessProbe, device_id: str, transport: str,
 ) -> tuple[str, str]:
@@ -425,16 +434,23 @@ def _read_device_env(
     tz = probe.shell(
         device_id, ["getprop", "persist.sys.timezone"], timeout=4.0, expected_transport_id=transport,
     )
-    locale = probe.shell(
-        device_id, ["getprop", "persist.sys.locale"], timeout=4.0, expected_transport_id=transport,
+    sys_locale = probe.shell(
+        device_id, ["settings", "get", "system", "system_locales"], timeout=4.0, expected_transport_id=transport,
     )
-    if not isinstance(locale, str) or not locale.strip():
-        locale = probe.shell(
+    locale = sys_locale.strip() if isinstance(sys_locale, str) else ""
+    if not locale or locale.lower() == "null":
+        prop_locale = probe.shell(
+            device_id, ["getprop", "persist.sys.locale"], timeout=4.0, expected_transport_id=transport,
+        )
+        locale = prop_locale.strip() if isinstance(prop_locale, str) else ""
+    if not locale:
+        prod_locale = probe.shell(
             device_id, ["getprop", "ro.product.locale"], timeout=4.0, expected_transport_id=transport,
         )
+        locale = prod_locale.strip() if isinstance(prod_locale, str) else ""
     return (
         tz.strip() if isinstance(tz, str) else "",
-        locale.strip() if isinstance(locale, str) else "",
+        locale,
     )
 
 
@@ -446,12 +462,13 @@ def _check_and_align_environment(
     *,
     strict_env: bool,
 ) -> dict[str, object]:
-    """Проверяет и по возможности выравнивает часовой пояс и локаль телефона под регион."""
+    """Проверяет и автоматически выравнивает часовой пояс, локаль и формат времени под регион."""
     tz, locale = _read_device_env(probe, device_id, transport)
     tz_ok = tz in profile.allowed_timezones
+    locale_ok = _locale_matches(locale, profile)
+    changed = False
 
     if not tz_ok:
-        # Пытаемся выровнять часовой пояс стандартными средствами Android
         try:
             probe.shell(
                 device_id,
@@ -465,16 +482,37 @@ def _check_and_align_environment(
                 timeout=4.0,
                 expected_transport_id=transport,
             )
-            tz, locale = _read_device_env(probe, device_id, transport)
-            tz_ok = tz in profile.allowed_timezones
+            changed = True
         except ProbeError:
             pass
 
-    norm_locale = _normalize_locale(locale)
-    expected_lang = profile.locale.split("-")[0].lower()
-    locale_ok = bool(norm_locale) and (
-        norm_locale == profile.locale.lower() or norm_locale.startswith(f"{expected_lang}-")
-    )
+    if not locale_ok:
+        try:
+            probe.shell(
+                device_id,
+                ["settings", "put", "system", "system_locales", profile.locale],
+                timeout=4.0,
+                expected_transport_id=transport,
+            )
+            changed = True
+        except ProbeError:
+            pass
+
+    time_fmt = "12" if profile.code in ("US", "CA") else "24"
+    try:
+        probe.shell(
+            device_id,
+            ["settings", "put", "system", "time_12_24", time_fmt],
+            timeout=4.0,
+            expected_transport_id=transport,
+        )
+    except ProbeError:
+        pass
+
+    if changed:
+        tz, locale = _read_device_env(probe, device_id, transport)
+        tz_ok = tz in profile.allowed_timezones
+        locale_ok = _locale_matches(locale, profile)
 
     if strict_env and (not tz_ok or not locale_ok):
         raise ProbeError(ENV_MISMATCH)
@@ -484,8 +522,102 @@ def _check_and_align_environment(
         "timezone_ok": tz_ok,
         "locale": locale,
         "locale_ok": locale_ok,
+        "time_format": time_fmt,
         "target_region": profile.code,
     }
+
+
+def run_phone_geo_setup(
+    probe: USBReadinessProbe,
+    device_id: str,
+    *,
+    region: str = "US",
+    check_network: bool = False,
+    network_service: NetworkService | None = None,
+    cancelled: Callable[[], bool],
+    on_step: Callable[[dict], None] | None = None,
+) -> dict:
+    """Настраивает часовой пояс, язык (локаль) и формат времени телефона под выбранное гео."""
+    if cancelled():
+        return {"device_id": device_id, "route": "usb", "status": "cancelled", "safe_retry": True}
+
+    clean_region = (region or "US").strip().upper()
+    profile = REGION_PROFILES.get(clean_region)
+    if profile is None:
+        return {"device_id": device_id, "route": "usb", "status": "failed", "code": PROBE_FAILED, "safe_retry": True}
+
+    steps: list[dict] = []
+    result: dict = {"device_id": device_id, "route": "usb", "steps": steps, "safe_retry": True}
+
+    def evaluate(step: str, action: Callable[[], object]) -> object:
+        if cancelled():
+            result.update(step=step, status="cancelled")
+            return None
+        try:
+            value = action()
+            code = None
+        except ProbeError as exc:
+            value, code = None, exc.code
+        except Exception:
+            value, code = None, PROBE_FAILED
+
+        if cancelled():
+            result.update(step=step, status="cancelled")
+            return None
+
+        status = "failed" if (code or value is False) else "succeeded"
+        entry = {"id": step, "status": status}
+        if code:
+            entry["code"] = code
+        steps.append(entry)
+        if on_step is not None:
+            on_step(entry)
+        result.update(
+            step=step,
+            status=status,
+            code=code,
+            safe_retry=code not in {USB_SESSION_CHANGED, "INPUT_OUTCOME_UNKNOWN"},
+        )
+        if status == "succeeded":
+            result["last_ok_step"] = step
+        return value
+
+    def check_transport() -> str:
+        transport_id = probe.check_transport(device_id, timeout=3.0).transport_id
+        if not transport_id:
+            raise ProbeError(PROBE_FAILED)
+        return transport_id
+
+    transport = evaluate(STEP_TRANSPORT, check_transport)
+    if transport is None:
+        return result
+
+    env_info = evaluate(
+        STEP_ENV_SETUP,
+        lambda: _check_and_align_environment(
+            probe, device_id, transport, profile, strict_env=True,
+        ),
+    )
+    if env_info is None:
+        return result
+
+    if check_network:
+        def verify_ip() -> dict:
+            from desktop.network_service import NetworkService
+
+            svc = network_service or NetworkService()
+            adb_path = getattr(probe, "adb_path", None) or getattr(probe, "_adb_path", None)
+            adb = AdbClient(adb_path) if isinstance(adb_path, str) and adb_path else None
+            verdict = svc.check_scenario_network_preflight(device_id, profile.code, adb=adb)
+            if not verdict.ok:
+                raise ProbeError(NETWORK_COUNTRY_MISMATCH)
+            return {"country_code": verdict.country_code}
+
+        if evaluate(STEP_NETWORK_PREFLIGHT, verify_ip) is None:
+            return result
+
+    result["status"] = "succeeded"
+    return result
 
 
 def run_google_warmup(

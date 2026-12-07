@@ -19,6 +19,7 @@ from desktop.google_warmup import (
     GoogleWarmupPlanStore,
     get_day_rule,
     run_google_warmup,
+    run_phone_geo_setup,
 )
 from desktop.network_service import NetworkService
 from desktop.network_store import NetworkStore, PhoneExitState
@@ -259,6 +260,33 @@ class TestRunGoogleWarmup(unittest.TestCase):
             self.assertEqual(res["status"], "succeeded")
             urls = [call.args[1] for call in self.probe.open_url.call_args_list]
             self.assertTrue(any("hl=de&gl=de" in u for u in urls))
+
+    def test_phone_geo_setup_updates_timezone_locale_and_time_format(self) -> None:
+        state = {"tz": "Europe/Moscow", "locale": "ru-RU", "fmt": "24"}
+
+        def dynamic_shell(device_id: str, args: list[str], **kwargs) -> str:
+            if args == ["getprop", "persist.sys.timezone"]:
+                return state["tz"] + "\n"
+            if args == ["settings", "get", "system", "system_locales"]:
+                return state["locale"] + "\n"
+            if args[:3] == ["cmd", "alarm", "set-timezone"]:
+                state["tz"] = args[3]
+            if args[:4] == ["settings", "put", "system", "system_locales"]:
+                state["locale"] = args[4]
+            if args[:4] == ["settings", "put", "system", "time_12_24"]:
+                state["fmt"] = args[4]
+            return ""
+
+        self.probe.shell.side_effect = dynamic_shell
+        res = run_phone_geo_setup(
+            self.probe, "DEV_US", region="US", check_network=False, cancelled=lambda: False,
+        )
+        self.assertEqual(res["status"], "succeeded")
+        self.assertEqual(state["tz"], "America/New_York")
+        self.assertEqual(state["locale"], "en-US")
+        self.assertEqual(state["fmt"], "12")
+        self.assertIn("phone_geo_setup", SCENARIOS)
+        self.assertIsNone(SCENARIOS["phone_geo_setup"].max_targets)
 
         import tkinter as tk
         from tkinter import ttk

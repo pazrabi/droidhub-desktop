@@ -8,7 +8,7 @@ from types import MappingProxyType
 from typing import Callable, Mapping
 
 from desktop.account_warmup import run_vault_account_warmup
-from desktop.google_warmup import REGION_PROFILES, run_google_warmup
+from desktop.google_warmup import REGION_PROFILES, run_google_warmup, run_phone_geo_setup
 from desktop.package_check import run_package_check
 from desktop.phone_diagnostics import run_phone_diagnostics
 from desktop.readiness_scenario import (
@@ -184,6 +184,22 @@ SCENARIOS = MappingProxyType({
             catalog_description="Многодневный прогрев Google-аккаунта по правилам региона (US / BG / DE / EU / CA / TR) с проверкой IP и обстановки телефона.",
             required_capabilities=("authorized_usb", "usb_input"),
             max_targets=1,
+        ),
+        Scenario(
+            "phone_geo_setup", "1.0.0", "Настройка гео телефона", run_phone_geo_setup,
+            MappingProxyType({
+                "region": ScenarioParameter(
+                    "US",
+                    choices=tuple(REGION_PROFILES.keys()),
+                    pattern=re.compile("|".join(REGION_PROFILES.keys())),
+                    label="Целевое гео",
+                ),
+                "check_network": ScenarioParameter(
+                    False, label="Проверить совпадение IP в модуле «Сеть»",
+                ),
+            }),
+            catalog_description="Автоматически настраивает часовой пояс, локаль и формат времени телефона под выбранное гео.",
+            required_capabilities=("authorized_usb", "usb_input"),
         ),
     )
 })
