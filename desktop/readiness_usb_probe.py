@@ -538,7 +538,7 @@ class USBReadinessProbe:
         x: int,
         y: int,
         *,
-        timeout: float = 4.0,
+        timeout: float = 8.0,
         expected_transport_id: str | None = None,
     ) -> None:
         """Выполнить нажатие по координатам (x, y)."""
@@ -558,7 +558,7 @@ class USBReadinessProbe:
         y2: int,
         duration_ms: int = 300,
         *,
-        timeout: float = 4.0,
+        timeout: float = 8.0,
         expected_transport_id: str | None = None,
     ) -> None:
         """Выполнить свайп от (x1, y1) к (x2, y2)."""
@@ -574,7 +574,7 @@ class USBReadinessProbe:
         device_id: str,
         key: int | str,
         *,
-        timeout: float = 4.0,
+        timeout: float = 8.0,
         expected_transport_id: str | None = None,
     ) -> None:
         """Нажать аппаратную клавишу Android."""
@@ -607,7 +607,7 @@ class USBReadinessProbe:
         device_id: str,
         package: str,
         *,
-        timeout: float = 6.0,
+        timeout: float = 8.0,
         expected_transport_id: str | None = None,
     ) -> None:
         """Запустить приложение по имени пакета."""
@@ -626,7 +626,7 @@ class USBReadinessProbe:
         url: str,
         package: str | None = None,
         *,
-        timeout: float = 6.0,
+        timeout: float = 8.0,
         expected_transport_id: str | None = None,
     ) -> None:
         """Открыть URL в браузере или приложении."""

@@ -964,7 +964,7 @@ def _handle_chrome_first_run(
         btn = _find_action_button(xml_fre, _CHROME_FRE_BUTTONS)
         if not btn:
             return
-        probe.input_tap(device_id, btn[0], btn[1], timeout=4.0, expected_transport_id=transport)
+        probe.input_tap(device_id, btn[0], btn[1], timeout=8.0, expected_transport_id=transport)
         if not _safe_sleep(1.5, cancelled):
             return
 
@@ -1958,7 +1958,7 @@ def run_google_warmup(
             query = topics[topic_idx % len(topics)]
             topic_idx += 1
             search_url = f"https://www.google.com/search?hl={profile.hl}&gl={profile.gl}&q={query.replace(' ', '+')}"
-            probe.open_url(device_id, search_url, package=browser_pkg, timeout=6.0, expected_transport_id=transport)
+            probe.open_url(device_id, search_url, package=browser_pkg, timeout=8.0, expected_transport_id=transport)
             if not _safe_sleep(random.uniform(3.0, 5.0), cancelled):
                 return False
 
@@ -1970,37 +1970,37 @@ def run_google_warmup(
                 ey = random.randint(int(screen_h * 0.28), int(screen_h * 0.42))
                 probe.input_swipe(
                     device_id, sx, sy, sx + random.randint(-25, 25), ey,
-                    duration_ms=random.randint(300, 550), timeout=4.0, expected_transport_id=transport,
+                    duration_ms=random.randint(300, 550), timeout=8.0, expected_transport_id=transport,
                 )
                 if not _safe_sleep(random.uniform(2.5, 4.5), cancelled):
                     return False
 
             link_x = random.randint(int(screen_w * 0.25), int(screen_w * 0.68))
             link_y = random.randint(int(screen_h * 0.35), int(screen_h * 0.62))
-            probe.input_tap(device_id, link_x, link_y, timeout=4.0, expected_transport_id=transport)
+            probe.input_tap(device_id, link_x, link_y, timeout=8.0, expected_transport_id=transport)
             if not _safe_sleep(random.uniform(4.0, 7.0), cancelled):
                 return False
             probe.input_swipe(
                 device_id,
                 screen_w // 2, int(screen_h * 0.75), screen_w // 2, int(screen_h * 0.32),
-                duration_ms=420, timeout=4.0, expected_transport_id=transport,
+                duration_ms=420, timeout=8.0, expected_transport_id=transport,
             )
             if not _safe_sleep(random.uniform(3.0, 6.0), cancelled):
                 return False
-            probe.input_key(device_id, 4, timeout=4.0, expected_transport_id=transport)
+            probe.input_key(device_id, 4, timeout=8.0, expected_transport_id=transport)
             if not _safe_sleep(1.5, cancelled):
                 return False
 
             # Фаза Б: Google News (начиная со 2-го дня)
             if rule.visit_news and time.monotonic() < session_deadline:
                 news_url = f"https://news.google.com/?hl={profile.locale}&gl={profile.code}&ceid={profile.ceid}"
-                probe.open_url(device_id, news_url, package=browser_pkg, timeout=6.0, expected_transport_id=transport)
+                probe.open_url(device_id, news_url, package=browser_pkg, timeout=8.0, expected_transport_id=transport)
                 if not _safe_sleep(random.uniform(4.0, 6.5), cancelled):
                     return False
                 probe.input_swipe(
                     device_id,
                     screen_w // 2, int(screen_h * 0.75), screen_w // 2, int(screen_h * 0.30),
-                    duration_ms=450, timeout=4.0, expected_transport_id=transport,
+                    duration_ms=450, timeout=8.0, expected_transport_id=transport,
                 )
                 if not _safe_sleep(random.uniform(3.0, 5.0), cancelled):
                     return False
@@ -2011,17 +2011,17 @@ def run_google_warmup(
                     device_id, package="com.google.android.youtube", timeout=5.0, expected_transport_id=transport,
                 )
                 if has_yt:
-                    probe.launch_app(device_id, "com.google.android.youtube", timeout=6.0, expected_transport_id=transport)
+                    probe.launch_app(device_id, "com.google.android.youtube", timeout=8.0, expected_transport_id=transport)
                 else:
                     yt_url = f"https://www.youtube.com/?gl={profile.code}&hl={profile.hl}"
-                    probe.open_url(device_id, yt_url, package=browser_pkg, timeout=6.0, expected_transport_id=transport)
+                    probe.open_url(device_id, yt_url, package=browser_pkg, timeout=8.0, expected_transport_id=transport)
                 if not _safe_sleep(random.uniform(5.0, 8.0), cancelled):
                     return False
                 _select_target_account_in_app(probe, device_id, transport, account.login, cancelled=cancelled)
                 probe.input_swipe(
                     device_id,
                     screen_w // 2, int(screen_h * 0.75), screen_w // 2, int(screen_h * 0.32),
-                    duration_ms=400, timeout=4.0, expected_transport_id=transport,
+                    duration_ms=400, timeout=8.0, expected_transport_id=transport,
                 )
                 if not _safe_sleep(random.uniform(4.0, 7.0), cancelled):
                     return False
@@ -2029,7 +2029,7 @@ def run_google_warmup(
             # Фаза Г: Google Maps (начиная с 4-го дня)
             if rule.visit_maps and time.monotonic() < session_deadline:
                 maps_url = f"https://www.google.com/maps/search/{profile.maps_query}/?hl={profile.hl}"
-                probe.open_url(device_id, maps_url, package=browser_pkg, timeout=6.0, expected_transport_id=transport)
+                probe.open_url(device_id, maps_url, package=browser_pkg, timeout=8.0, expected_transport_id=transport)
                 if not _safe_sleep(random.uniform(4.0, 6.5), cancelled):
                     return False
 
@@ -2038,14 +2038,14 @@ def run_google_warmup(
                 if probe.package_installed(
                     device_id, package="com.google.android.gm", timeout=5.0, expected_transport_id=transport,
                 ):
-                    probe.launch_app(device_id, "com.google.android.gm", timeout=6.0, expected_transport_id=transport)
+                    probe.launch_app(device_id, "com.google.android.gm", timeout=8.0, expected_transport_id=transport)
                     if not _safe_sleep(random.uniform(4.0, 6.5), cancelled):
                         return False
                     _select_target_account_in_app(probe, device_id, transport, account.login, cancelled=cancelled)
                     probe.input_swipe(
                         device_id,
                         screen_w // 2, int(screen_h * 0.70), screen_w // 2, int(screen_h * 0.30),
-                        duration_ms=380, timeout=4.0, expected_transport_id=transport,
+                        duration_ms=380, timeout=8.0, expected_transport_id=transport,
                     )
                     if not _safe_sleep(random.uniform(2.5, 4.5), cancelled):
                         return False
@@ -2055,14 +2055,14 @@ def run_google_warmup(
                 if probe.package_installed(
                     device_id, package="com.android.vending", timeout=5.0, expected_transport_id=transport,
                 ):
-                    probe.launch_app(device_id, "com.android.vending", timeout=6.0, expected_transport_id=transport)
+                    probe.launch_app(device_id, "com.android.vending", timeout=8.0, expected_transport_id=transport)
                     if not _safe_sleep(random.uniform(4.0, 6.5), cancelled):
                         return False
                     _select_target_account_in_app(probe, device_id, transport, account.login, cancelled=cancelled)
                     probe.input_swipe(
                         device_id,
                         screen_w // 2, int(screen_h * 0.72), screen_w // 2, int(screen_h * 0.32),
-                        duration_ms=420, timeout=4.0, expected_transport_id=transport,
+                        duration_ms=420, timeout=8.0, expected_transport_id=transport,
                     )
                     if not _safe_sleep(random.uniform(2.5, 4.5), cancelled):
                         return False
