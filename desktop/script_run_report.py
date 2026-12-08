@@ -95,10 +95,12 @@ class ScriptRunReport(ttk.Frame):
         on_retry: Callable[[str], None],
         on_new_run: Callable[[], None] | None,
         on_resume_checkpoint: Callable[[str], None] | None = None,
+        on_reconcile_input: Callable[[str], None] | None = None,
     ) -> None:
         super().__init__(parent, style="Panel.TFrame", padding=(16, 14))
         self.on_retry = on_retry
         self.on_resume_checkpoint = on_resume_checkpoint
+        self.on_reconcile_input = on_reconcile_input
         self._retry_buttons: dict[str, ttk.Button] = {}
 
         ttk.Label(self, text="Выполнение и отчёт", style="Title.Surface.TLabel").pack(anchor=tk.W, pady=(0, 8))
@@ -425,6 +427,14 @@ class ScriptRunReport(ttk.Frame):
                     style="Primary.TButton",
                     command=lambda d=device_id: self.on_resume_checkpoint(d),
                 ).pack(side=tk.RIGHT)
+
+        if status == "failed" and step_code == "INPUT_OUTCOME_UNKNOWN" and self.on_reconcile_input is not None and not is_run_active:
+            ttk.Button(
+                action_line,
+                text="Сверил экран — разблокировать USB",
+                style="Primary.TButton",
+                command=lambda d=device_id: self.on_reconcile_input(d),
+            ).pack(side=tk.RIGHT, padx=(6, 0))
 
         if safe_retry and (status in ("failed", "cancelled")):
             btn_retry = ttk.Button(

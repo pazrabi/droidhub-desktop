@@ -82,6 +82,7 @@ class ScriptsView(ttk.Frame):
         on_new_run: Callable[[], None] | None = None,
         get_saved_account: Callable[[tk.Misc], str | None] | None = None,
         on_resume_checkpoint: Callable[[str], None] | None = None,
+        on_reconcile_input: Callable[[str], None] | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(parent, **kwargs)
@@ -95,6 +96,7 @@ class ScriptsView(ttk.Frame):
         self.on_retry = on_retry
         self._get_saved_account = get_saved_account
         self._on_resume_checkpoint = on_resume_checkpoint
+        self._on_reconcile_input = on_reconcile_input
 
         # Внутреннее состояние
         self._targets: list[TargetRow] = []
@@ -145,6 +147,7 @@ class ScriptsView(ttk.Frame):
             on_retry=self.retry_target,
             on_new_run=on_new_run,
             on_resume_checkpoint=self._on_resume_checkpoint,
+            on_reconcile_input=self._on_reconcile_input,
         )
         self._run_report.pack(fill=tk.BOTH, expand=True, padx=16, pady=(6, 16))
 

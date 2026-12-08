@@ -892,6 +892,55 @@ class TestWarmupHelpersAndGuards(unittest.TestCase):
             _select_target_account_in_app(probe, "DEV1", "t-1", "de.app@gmail.com", cancelled=lambda: False)
         probe.input_tap.assert_called_once_with("DEV1", 360, 650, timeout=6.0, expected_transport_id="t-1")
 
+    def test_reconcile_usb_input_button_in_script_run_report(self) -> None:
+        import tkinter as tk
+        from desktop.script_run_report import ScriptRunReport
+
+        try:
+            root = tk.Tk()
+        except tk.TclError:
+            self.skipTest("Tk display unavailable")
+        root.withdraw()
+        try:
+            reconciled = []
+            report = ScriptRunReport(
+                root,
+                on_retry=lambda _d: None,
+                on_new_run=None,
+                on_reconcile_input=reconciled.append,
+            )
+            report.render({
+                "run_id": "run-unknown",
+                "scenario": "google_warmup",
+                "status": "failed",
+                "params": {},
+                "targets": [{
+                    "device_id": "DEV_REC",
+                    "status": "failed",
+                    "result": {
+                        "code": "INPUT_OUTCOME_UNKNOWN",
+                        "step": "warmup",
+                        "safe_retry": False,
+                        "steps": [],
+                    },
+                }],
+            }, {})
+            buttons = []
+
+            def collect_buttons(widget):
+                for child in widget.winfo_children():
+                    if isinstance(child, tk.Widget) and child.winfo_class() == "TButton":
+                        buttons.append(child)
+                    collect_buttons(child)
+
+            collect_buttons(report)
+            unlock_btns = [b for b in buttons if "разблокировать USB" in str(b.cget("text"))]
+            self.assertEqual(len(unlock_btns), 1)
+            unlock_btns[0].invoke()
+            self.assertEqual(reconciled, ["DEV_REC"])
+        finally:
+            root.destroy()
+
 
 if __name__ == "__main__":
     unittest.main()

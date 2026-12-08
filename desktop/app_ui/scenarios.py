@@ -13,7 +13,9 @@ from uuid import uuid4
 
 from desktop.active_scenarios import ScenarioActivity, load_activity
 from desktop.active_scenarios_view import ActiveScenariosView
+from desktop.device_input import DeviceInputBusyError, claim_device_input, device_input_journal
 from desktop.diagnostic_phone_picker import DiagnosticPhonePicker
+from desktop.input_journal import InputJournalError
 from desktop.google_warmup import (
     GoogleWarmupPlanStore,
     WarmupPlanStoreError,
@@ -92,6 +94,7 @@ class ScenarioSection:
             on_new_run=self._new_readiness_run,
             get_saved_account=self._choose_saved_account,
             on_resume_checkpoint=self._resume_warmup_checkpoint,
+            on_reconcile_input=self._reconcile_usb_input,
         )
         self.history_view = RunHistoryView(
             self.tab_scripts,
@@ -620,6 +623,43 @@ class ScenarioSection:
 
     def _resume_warmup_checkpoint(self, serial: str) -> None:
         mark_warmup_checkpoint_resumed(serial)
+
+    def _reconcile_usb_input(self, serial: str) -> None:
+        try:
+            pending = device_input_journal().pending(serial)
+        except InputJournalError as exc:
+            self._show_readiness_error(exc)
+            return
+        if pending is None:
+            messagebox.showinfo(
+                "Сверка USB-ввода",
+                f"На телефоне {serial} нет зависших USB-команд. Можно запускать сценарии.",
+                parent=self.root,
+            )
+            return
+        confirmed = messagebox.askyesno(
+            "Разблокировка USB-ввода",
+            (
+                f"На телефоне {serial} осталась неподтверждённая USB-команда «{pending.action}» "
+                f"(ID: {pending.id[:12]}…).\n\n"
+                "Вы проверили экран телефона и подтверждаете снятие блокировки USB-ввода?"
+            ),
+            parent=self.root,
+        )
+        if not confirmed:
+            return
+        try:
+            with claim_device_input(serial, reconcile_action=pending.action) as owner:
+                owner.finish(serial, pending, "reconciled")
+        except (DeviceInputBusyError, InputJournalError) as exc:
+            self._show_readiness_error(exc)
+            return
+        messagebox.showinfo(
+            "USB-ввод разблокирован",
+            f"Блокировка для {serial} снята. Теперь можно запустить сценарий.",
+            parent=self.root,
+        )
+        self._refresh_phone_card()
 
     def _cancel_readiness(self) -> None:
         if self._readiness_run:
