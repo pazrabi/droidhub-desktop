@@ -197,17 +197,20 @@ def _probe_geo_on_device(adb: AdbClient, transport: str, *, proxy: str = "") -> 
                 return parsed, f"adb_curl:{kind}"
     if proxy:
         return None
-    # Фоллбэк для Android без curl: HTTP-запрос через встроенный toybox nc
-    http_req = (
-        'printf "GET /json/?fields=status,country,countryCode,city,isp,query HTTP/1.1\\r\\n'
-        'Host: ip-api.com\\r\\nConnection: close\\r\\n\\r\\n" | toybox nc -w 6 ip-api.com 80'
-    )
-    rc, out = _adb_shell(adb, transport, http_req, timeout=9.0)
-    if rc == 0 and out:
-        body = out.split("\r\n\r\n", 1)[-1] if "\r\n\r\n" in out else out.split("\n\n", 1)[-1]
-        parsed = _parse_geo_payload(body.strip(), "ip-api")
-        if parsed is not None:
-            return parsed, "adb_nc:ip-api"
+    # Фоллбэк для Android без curl: HTTP-запрос через встроенный toybox nc.
+    # sleep 2 удерживает stdin открытым до прихода ответа через каскад;
+    # 208.95.112.1 идёт первым на случай, если adb shell не резолвит DNS.
+    for target_host in ("208.95.112.1", "ip-api.com"):
+        http_req = (
+            '(printf "GET /json/?fields=status,country,countryCode,city,isp,query HTTP/1.1\\r\\n'
+            f'Host: ip-api.com\\r\\nConnection: close\\r\\n\\r\\n"; sleep 2) | toybox nc -w 6 {target_host} 80'
+        )
+        rc, out = _adb_shell(adb, transport, http_req, timeout=10.0)
+        if rc == 0 and out:
+            body = out.split("\r\n\r\n", 1)[-1] if "\r\n\r\n" in out else out.split("\n\n", 1)[-1]
+            parsed = _parse_geo_payload(body.strip(), "ip-api")
+            if parsed is not None:
+                return parsed, "adb_nc:ip-api"
     return None
 
 
