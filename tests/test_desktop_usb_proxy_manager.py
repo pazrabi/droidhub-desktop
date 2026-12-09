@@ -5,6 +5,7 @@
 from unittest.mock import MagicMock, patch
 import pytest
 
+from desktop.process_flags import NO_CONSOLE
 from desktop.usb_proxy_manager import UsbProxyManager, UsbProxyTunnelError
 
 
@@ -48,6 +49,7 @@ def test_attach_and_detach_proxy(proxy_mgr):
             text=True,
             timeout=5.0,
             check=False,
+            **NO_CONSOLE,
         )
 
         # Отключение
