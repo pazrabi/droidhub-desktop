@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from desktop.binaries import find_adb
 from desktop.device_input import MAX_INPUT_OWNERS, device_input_journal
+from desktop.process_flags import NO_CONSOLE
 from desktop.readiness_runner import TARGET_WORKERS
 from desktop.readiness_runtime import (
     ReadinessBusyError, claim_file_lock, claim_journal_writer, create_usb_runner,
@@ -88,10 +89,12 @@ def start_run(
         env = {**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"} if bundled else None
         if env_overrides:
             env = {**(env if env is not None else os.environ), **env_overrides}
-        process_flags = (
-            {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}
-            if os.name == "nt" else {"start_new_session": True}
-        )
+        if os.name == "nt":
+            process_flags = {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}
+        elif sys.platform == "darwin":
+            process_flags = NO_CONSOLE
+        else:
+            process_flags = {"start_new_session": True}
         process = subprocess.Popen(
             [sys.executable, *args, str(directory)], env=env,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -280,5 +283,13 @@ def wait_for_run(path: str | Path, run_id: str) -> dict:
         sleep(_POLL_SECONDS)
 
 
+def worker_entry(directory: Path) -> int:
+    # Separate the worker from the GUI's session after exec on macOS so
+    # Popen can use posix_spawn despite CPython 3.12's setsid restriction.
+    if sys.platform == "darwin" and os.getsid(0) != os.getpid():
+        os.setsid()
+    return worker_main(directory)
+
+
 if __name__ == "__main__":
-    sys.exit(worker_main(Path(sys.argv[1])))
+    sys.exit(worker_entry(Path(sys.argv[1])))

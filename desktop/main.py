@@ -74,9 +74,9 @@ def _hub_command(*, provision: bool) -> int:
 def main() -> int:
     """Запуск приложения DroidHub Desktop."""
     if len(sys.argv) == 3 and sys.argv[1] == "--scenario-worker":
-        from desktop.scenario_worker import worker_main
+        from desktop.scenario_worker import worker_entry
 
-        return worker_main(Path(sys.argv[2]))
+        return worker_entry(Path(sys.argv[2]))
     if sys.argv[1:] in (["--provision-telegram"], ["--check-telegram"]):
         from desktop.telegram_notifications import connection_command
 

@@ -12,6 +12,7 @@ import sys
 from time import monotonic
 
 from desktop.adb_server_endpoint import local_adb_tcp_endpoint, local_adb_unix_socket_path
+from desktop.process_flags import NO_CONSOLE
 
 # Darwin sys/un.h. Python does not expose these on all macOS builds.
 _SOL_LOCAL = 0
@@ -46,6 +47,7 @@ def _macos_process_started(pid: str, deadline: float) -> str:
     return subprocess.check_output(
         ["/bin/ps", "-p", pid, "-o", "lstart="],
         stderr=subprocess.DEVNULL, text=True, timeout=remaining, env={**os.environ, "LC_ALL": "C", "TZ": "UTC"},
+        **NO_CONSOLE,
     ).strip()
 
 
@@ -97,7 +99,7 @@ def local_adb_server_instance(timeout: float = 0.5) -> str | None:
     try:
         output = subprocess.check_output(
             ["/usr/sbin/lsof", "-nP", "-Fpftn", f"-iTCP:{port}", "-sTCP:LISTEN"],
-            stderr=subprocess.DEVNULL, text=True, timeout=timeout,
+            stderr=subprocess.DEVNULL, text=True, timeout=timeout, **NO_CONSOLE,
         )
         owners = _macos_listener_pids(output, host, port)
         if len(owners) != 1:
