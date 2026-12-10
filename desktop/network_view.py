@@ -432,8 +432,7 @@ class NetworkView(ttk.Frame):
         top_btns = ttk.Frame(top, style="Surface.TFrame")
         top_btns.grid(row=1, column=0, columnspan=3, sticky="w", pady=(8, 0))
         ttk.Button(top_btns, text="Проверить все IP", style="Surface.Primary.TButton", command=self._probe_all_phones).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(top_btns, text="Проверить каскад", style="Surface.TButton", command=self._check_active_cascade).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(top_btns, text="Как это работает?", style="Surface.Quiet.TButton", command=lambda: _show_network_help(self)).pack(side=tk.LEFT)
+        ttk.Button(top_btns, text="Проверить каскад", style="Surface.TButton", command=self._check_active_cascade).pack(side=tk.LEFT)
 
         ttk.Label(
             top,
@@ -459,20 +458,25 @@ class NetworkView(ttk.Frame):
         phone_cols = ("phone", "slot", "mode", "target", "expected", "exit_ip", "country", "status", "checked")
         self.phones_tree = ttk.Treeview(phones_panel, columns=phone_cols, show="headings", selectmode="extended")
         headings = {
-            "phone": ("Телефон", 95),
-            "slot": ("Слот", 55),
-            "mode": ("Режим", 90),
-            "target": ("Каскад / Прокси", 95),
-            "expected": ("Ожид.", 48),
-            "exit_ip": ("Выходной IP", 90),
-            "country": ("Страна", 48),
-            "status": ("Статус", 95),
-            "checked": ("Проверено", 80),
+            "phone": ("Телефон", 160, 120, True, tk.W),
+            "slot": ("Слот", 86, 72, False, tk.W),
+            "mode": ("Режим", 122, 100, True, tk.W),
+            "target": ("Каскад / Прокси", 155, 115, True, tk.W),
+            "expected": ("Ожид.", 56, 52, False, tk.CENTER),
+            "exit_ip": ("Выходной IP", 118, 108, False, tk.W),
+            "country": ("Страна", 64, 58, False, tk.CENTER),
+            "status": ("Статус", 120, 96, True, tk.W),
+            "checked": ("Проверено", 104, 92, False, tk.W),
         }
-        for col, (title, width) in headings.items():
-            self.phones_tree.heading(col, text=title)
-            self.phones_tree.column(col, width=width, minwidth=48, stretch=(col in {"phone", "status"}))
-        self.phones_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        for col, (title, width, minw, stretch, anchor) in headings.items():
+            self.phones_tree.heading(col, text=title, anchor=anchor)
+            self.phones_tree.column(col, width=width, minwidth=minw, stretch=stretch, anchor=anchor)
+        xscroll = ttk.Scrollbar(phones_panel, orient=tk.HORIZONTAL, command=self.phones_tree.xview)
+        self.phones_tree.configure(xscrollcommand=lambda first, last: (
+            xscroll.set(first, last),
+            xscroll.pack(side=tk.BOTTOM, fill=tk.X, pady=(4, 0)) if (float(first) > 0.0 or float(last) < 1.0) else xscroll.pack_forget(),
+        ))
+        self.phones_tree.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
         scrolling.attach_scrollbar(self.phones_tree)
         self.phones_tree.bind("<Double-1>", lambda _e: self._edit_selected_binding())
 
@@ -600,7 +604,7 @@ class NetworkView(ttk.Frame):
             exit_ip = state.exit_ip if state and state.exit_ip else "—"
             actual_cc = state.country_code if state and state.country_code else "—"
             status_text = self._format_phone_status(state, expected_cc)
-            checked = state.checked_at.replace("T", " ").replace("+00:00", " UTC") if state and state.checked_at else "—"
+            checked = self._format_checked_time(state.checked_at) if state and state.checked_at else "—"
             self.phones_tree.insert(
                 "",
                 "end",
@@ -616,6 +620,13 @@ class NetworkView(ttk.Frame):
         if self.phones_tree.exists(serial):
             self.phones_tree.selection_set(serial)
             self.phones_tree.see(serial)
+
+    @staticmethod
+    def _format_checked_time(raw: str) -> str:
+        text = raw.strip()
+        if len(text) >= 16 and text[4:5] == "-" and text[7:8] == "-":
+            return f"{text[8:10]}.{text[5:7]} {text[11:16]}"
+        return text.replace("T", " ").replace("+00:00", "")
 
     @staticmethod
     def _format_phone_status(state: PhoneExitState | None, expected_cc: str) -> str:

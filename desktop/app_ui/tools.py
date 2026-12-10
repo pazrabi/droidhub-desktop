@@ -172,17 +172,146 @@ class ToolsSection:
         ttk.Button(buttons, text="Сохранить ZIP…", style="Primary.TButton", command=save).pack(side=tk.RIGHT)
         ttk.Button(buttons, text="Закрыть", style="Quiet.TButton", command=dialog.destroy).pack(side=tk.RIGHT, padx=8)
 
+    def show_settings_dialog(self) -> None:
+        """Единое окно всех настроек DroidHub Desktop."""
+        for dlg in self._open_dialogs:
+            if getattr(dlg, "_droidhub_role", None) == "settings":
+                dlg.lift()
+                dlg.focus_set()
+                return
+
+        win = tk.Toplevel(self.root)
+        win._droidhub_role = "settings"
+        self._open_dialogs.append(win)
+        win.bind("<Destroy>", lambda event: self._on_dialog_destroy(event, win), add="+")
+        win.title("Настройки DroidHub")
+        win.geometry("640x520")
+        win.minsize(540, 420)
+        win.transient(self.root)
+        win.configure(background=theme.BACKGROUND)
+        win.bind("<Escape>", lambda _event: win.destroy())
+
+        outer = ttk.Frame(win, padding=(16, 16, 16, 12))
+        outer.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(outer, text="Настройки", style="Title.TLabel").pack(anchor=tk.W, pady=(0, 12))
+
+        canvas = tk.Canvas(outer, bg=theme.BACKGROUND, highlightthickness=0)
+        scrolling.attach_scrollbar(canvas)
+        scrolling.enable_canvas_scroll(canvas)
+        body = ttk.Frame(canvas)
+        win_id = canvas.create_window((0, 0), window=body, anchor=tk.NW)
+        body.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfig(win_id, width=e.width))
+        canvas.pack(fill=tk.BOTH, expand=True)
+
+        # 1. Пути к утилитам (ADB и scrcpy)
+        paths_card = ttk.Frame(body, style="Panel.TFrame", padding=(16, 14))
+        paths_card.pack(fill=tk.X, pady=(0, 12))
+        paths_card.columnconfigure(0, weight=1)
+        ttk.Label(paths_card, text="Пути к утилитам (ADB и scrcpy)", style="Header.Surface.TLabel").grid(
+            row=0, column=0, sticky=tk.W, pady=(0, 10),
+        )
+
+        ttk.Label(paths_card, text="Исполняемый файл adb", style="Status.Surface.TLabel").grid(
+            row=1, column=0, sticky=tk.W, pady=(0, 4),
+        )
+        adb_entry = ttk.Entry(paths_card, style="Surface.TEntry")
+        adb_entry.insert(0, self.controller.adb_info.path or "")
+        adb_entry.grid(row=2, column=0, sticky="ew", pady=(0, 10))
+
+        ttk.Label(paths_card, text="Исполняемый файл scrcpy", style="Status.Surface.TLabel").grid(
+            row=3, column=0, sticky=tk.W, pady=(0, 4),
+        )
+        scrcpy_entry = ttk.Entry(paths_card, style="Surface.TEntry")
+        scrcpy_entry.insert(0, self.controller.scrcpy_info.path or "")
+        scrcpy_entry.grid(row=4, column=0, sticky="ew", pady=(0, 12))
+
+        paths_status = ttk.Label(paths_card, text="", style="Status.Surface.TLabel")
+        paths_status.grid(row=5, column=0, sticky=tk.W)
+
+        def save_paths() -> None:
+            adb_val = adb_entry.get().strip() or None
+            scrcpy_val = scrcpy_entry.get().strip() or None
+            self.controller.refresh_binaries(custom_adb=adb_val, custom_scrcpy=scrcpy_val)
+            self._update_binary_status_labels()
+            self.trigger_refresh()
+            adb_ok = "найден" if self.controller.adb_info.found else "не найден"
+            scrcpy_ok = "найден" if self.controller.scrcpy_info.found else "не найден"
+            paths_status.configure(text=f"Сохранено · ADB {adb_ok}, scrcpy {scrcpy_ok}")
+
+        ttk.Button(
+            paths_card, text="Сохранить и проверить", style="Surface.Primary.TButton", command=save_paths,
+        ).grid(row=5, column=0, sticky=tk.E)
+
+        # 2. USB и устройства
+        usb_card = ttk.Frame(body, style="Panel.TFrame", padding=(16, 14))
+        usb_card.pack(fill=tk.X, pady=(0, 12))
+        ttk.Label(usb_card, text="USB и локальные устройства", style="Header.Surface.TLabel").pack(anchor=tk.W, pady=(0, 4))
+        ttk.Label(
+            usb_card,
+            text="Пошаговая диагностика USB-подключения и расширенный список устройств ADB.",
+            style="Status.Surface.TLabel",
+            wraplength=540,
+        ).pack(anchor=tk.W, pady=(0, 10))
+        usb_btns = ttk.Frame(usb_card, style="Surface.TFrame")
+        usb_btns.pack(fill=tk.X)
+        ttk.Button(
+            usb_btns, text="Мастер подключения USB…", style="Surface.TButton",
+            command=lambda: (win.destroy(), self.show_usb_setup()),
+        ).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(
+            usb_btns, text="Список устройств USB…", style="Surface.TButton",
+            command=lambda: (win.destroy(), self.open_extra_screen(self.tab_usb)),
+        ).pack(side=tk.LEFT)
+
+        # 3. Удалённый сервер (Hub) и стенд
+        hub_card = ttk.Frame(body, style="Panel.TFrame", padding=(16, 14))
+        hub_card.pack(fill=tk.X, pady=(0, 8))
+        ttk.Label(hub_card, text="Удалённый сервер (Hub) и стенд", style="Header.Surface.TLabel").pack(anchor=tk.W, pady=(0, 4))
+        ttk.Label(
+            hub_card,
+            text="Настройка подключения к серверу DroidHub, привязка USB-серийников к устройствам Hub и симуляция шлюза.",
+            style="Status.Surface.TLabel",
+            wraplength=540,
+        ).pack(anchor=tk.W, pady=(0, 10))
+        hub_btns = ttk.Frame(hub_card, style="Surface.TFrame")
+        hub_btns.pack(fill=tk.X)
+        ttk.Button(
+            hub_btns, text="Подключение Hub…", style="Surface.TButton",
+            command=lambda: (win.destroy(), self.open_extra_screen(self.tab_hub)),
+        ).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(
+            hub_btns, text="Привязки USB и Hub…", style="Surface.TButton",
+            command=lambda: (win.destroy(), self.open_extra_screen(self.link_panel)),
+        ).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(
+            hub_btns, text="Шлюз стенда…", style="Surface.TButton",
+            command=lambda: (win.destroy(), self._open_gateway_lab()),
+        ).pack(side=tk.LEFT)
+
+        footer = ttk.Frame(outer)
+        footer.pack(fill=tk.X, pady=(10, 0))
+        ttk.Button(footer, text="Закрыть", style="Quiet.TButton", command=win.destroy).pack(side=tk.RIGHT)
+
     def show_help_dialog(self) -> None:
-        """Показывает диалоговое окно со справкой по установке и настройке."""
+        """Единое окно справки со всеми объяснениями по работе DroidHub."""
+        for dlg in self._open_dialogs:
+            if getattr(dlg, "_droidhub_role", None) == "help":
+                dlg.lift()
+                dlg.focus_set()
+                return
+
         help_win = tk.Toplevel(self.root)
+        help_win._droidhub_role = "help"
         self._open_dialogs.append(help_win)
         try:
             help_win.bind("<Destroy>", lambda event: self._on_dialog_destroy(event, help_win), add="+")
         except Exception:
             pass
-        help_win.title("Справка: Установка ADB, scrcpy и настройка USB")
-        help_win.geometry("740x540")
-        help_win.minsize(600, 400)
+        help_win.title("Справка DroidHub")
+        help_win.geometry("760x560")
+        help_win.minsize(620, 440)
         help_win.transient(self.root)
         help_win.configure(background=theme.BACKGROUND)
         help_win.bind("<Escape>", lambda _event: help_win.destroy())
@@ -190,18 +319,89 @@ class ToolsSection:
         frame = ttk.Frame(help_win, padding=16)
         frame.pack(fill=tk.BOTH, expand=True)
 
-        text_panel = ttk.Frame(frame, style="Panel.TFrame", padding=10)
+        header = ttk.Frame(frame)
+        header.pack(fill=tk.X, pady=(0, 12))
+        ttk.Label(header, text="Справка", style="Title.TLabel").pack(side=tk.LEFT)
+
+        seg_holder = ttk.Frame(header, style="Panel.TFrame", padding=3)
+        seg_holder.pack(side=tk.RIGHT)
+
+        text_panel = ttk.Frame(frame, style="Panel.TFrame", padding=12)
         text_panel.pack(fill=tk.BOTH, expand=True)
 
         txt = tk.Text(
-            text_panel, wrap=tk.WORD, font=theme.MONO_FONT, padx=8, pady=8,
+            text_panel, wrap=tk.WORD, font=theme.BODY_FONT, padx=8, pady=8,
             bg=theme.SURFACE, fg=theme.TEXT, relief=tk.FLAT, highlightthickness=0,
+            spacing1=2, spacing3=4,
         )
         txt.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         scrolling.attach_scrollbar(txt)
 
-        txt.insert("1.0", self.controller.get_instructions())
-        txt.configure(state=tk.DISABLED)
+        network_guide = (
+            "Как устроена сеть и каскады (простыми словами)\n\n"
+            "1. Зачем нужен каскад:\n"
+            "   Телефон сначала подключается к российскому серверу (мосту), а мост уже\n"
+            "   перенаправляет трафик на зарубежный сервер (например, DE, BG или US).\n"
+            "   В итоге провайдер видит связь с мостом, а сайты видят зарубежный IP.\n\n"
+            "2. Как дать каждому телефону свой IP:\n"
+            "   Один зарубежный сервер по умолчанию имеет только 1 белый IP.\n"
+            "   Чтобы несколько телефонов не сидели на одном адресе, к каждому телефону\n"
+            "   привязывается свой личный выход (SOCKS5-прокси или доп. IP).\n\n"
+            "3. Порядок настройки (3 шага):\n"
+            "   • Шаг 1: Во вкладке «Сеть → Каскады и серверы» убедитесь, что выбран нужный\n"
+            "     каскад и «Проверить доступность» показывает OK.\n"
+            "   • Шаг 2: Во вкладке «Телефоны и трафик» выберите телефон → «Настроить привязку…»\n"
+            "     → укажите страну и каскад → «Применить на телефон» (ссылка улетит в V2Box).\n"
+            "   • Шаг 3: Нажмите «Проверить IP и страну» — статус должен стать «Готов».\n\n"
+            "4. Защита сценариев:\n"
+            "   Перед запуском прогрева программа сама проверяет IP и страну телефона\n"
+            "   и не запустит сценарий, если страна не совпадает или VPN выключен."
+        )
+
+        workflow_guide = (
+            "Работа с Парком, Сценариями и Хранилищем\n\n"
+            "1. Парк устройств:\n"
+            "   • Одиночный клик по карточке открывает детали телефона в правой панели.\n"
+            "   • Чекбокс на карточке выбирает телефоны для массовых действий (экраны, сценарии, прокси).\n"
+            "   • Двойной клик сразу открывает живой экран телефона (до 3 экранов рядом).\n\n"
+            "2. Сценарии и многодневный прогрев:\n"
+            "   • «Активные» — текущие запуски и планы отлеги по дням (пауза, запуск дня, завершение).\n"
+            "   • «Каталог» — выбор сценария для запуска (диагностика, проверка приложений, прогрев).\n"
+            "   • «История запусков» — сохранённые отчёты. Двойной клик открывает подробный отчёт.\n\n"
+            "3. Хранилище:\n"
+            "   • Локальное зашифрованное хранилище аккаунтов и прокси.\n"
+            "   • При настройке прогрева или привязки сети используйте кнопку «Из Хранилища…»,\n"
+            "     чтобы подставить запись без ручного копирования паролей и ключей."
+        )
+
+        sections = [
+            ("usb", "USB и утилиты", self.controller.get_instructions(), theme.MONO_FONT),
+            ("network", "Сеть и каскады", network_guide, theme.BODY_FONT),
+            ("workflow", "Сценарии и Хранилище", workflow_guide, theme.BODY_FONT),
+        ]
+        seg_buttons: dict[str, ttk.Button] = {}
+
+        def select_section(key: str) -> None:
+            for s_key, _title, content, s_font in sections:
+                seg_buttons[s_key].configure(
+                    style="Current.Segmented.TButton" if s_key == key else "Segmented.TButton",
+                )
+                if s_key == key:
+                    txt.configure(state=tk.NORMAL, font=s_font)
+                    txt.delete("1.0", tk.END)
+                    txt.insert("1.0", content)
+                    txt.yview_moveto(0.0)
+                    txt.configure(state=tk.DISABLED)
+
+        for s_key, title, _content, _font in sections:
+            btn = ttk.Button(
+                seg_holder, text=title, style="Segmented.TButton",
+                command=lambda k=s_key: select_section(k),
+            )
+            btn.pack(side=tk.LEFT, padx=1)
+            seg_buttons[s_key] = btn
+
+        select_section("usb")
 
         btn_row = ttk.Frame(frame)
         btn_row.pack(fill=tk.X, pady=(12, 0))

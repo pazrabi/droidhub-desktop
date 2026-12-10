@@ -163,6 +163,17 @@ def draw_nav_icon(master: tk.Misc, name: str, color: str = MUTED, size: int = 16
         d.ellipse((2 * scale, 2 * scale, 14 * scale, 14 * scale), outline=color, width=w)
         d.line([(8 * scale, 7.2 * scale), (8 * scale, 11.2 * scale)], fill=color, width=w)
         d.ellipse((7.2 * scale, 4.5 * scale, 8.8 * scale, 6.1 * scale), fill=color)
+    elif name == "settings":
+        import math
+        d.ellipse((5.2 * scale, 5.2 * scale, 10.8 * scale, 10.8 * scale), outline=color, width=w)
+        d.ellipse((3.2 * scale, 3.2 * scale, 12.8 * scale, 12.8 * scale), outline=color, width=max(2, int(1.1 * scale)))
+        for deg in range(0, 360, 45):
+            rad = math.radians(deg)
+            x0 = 8 + math.cos(rad) * 4.8
+            y0 = 8 + math.sin(rad) * 4.8
+            x1 = 8 + math.cos(rad) * 6.4
+            y1 = 8 + math.sin(rad) * 6.4
+            d.line([(x0 * scale, y0 * scale), (x1 * scale, y1 * scale)], fill=color, width=w)
     else:
         for cx in (4, 8, 12):
             d.ellipse((cx * scale - scale, 7 * scale, cx * scale + scale, 9 * scale), fill=color)
@@ -208,8 +219,12 @@ def _install_rounded_controls(root: tk.Tk, style: ttk.Style) -> None:
         ("Recess.Panel.TFrame", RECESS, BORDER_SUBTLE, SURFACE, 8),
         ("BgRecess.Panel.TFrame", RECESS, BORDER_SUBTLE, BACKGROUND, 10),
         ("FloatingBar.TFrame", SIDEBAR, BORDER_SUBTLE, BACKGROUND, 10),
+        ("Alert.Success.TFrame", SUCCESS_BG, "#2D4F3B", SURFACE, 8),
         ("Alert.Warning.TFrame", WARNING_BG, "#4D3A26", SURFACE, 8),
         ("Alert.Danger.TFrame", DANGER_BG, "#542D31", SURFACE, 8),
+        ("Card.TFrame", CARD_BG, BORDER_SUBTLE, BACKGROUND, 12),
+        ("Hover.Card.TFrame", CARD_BG, BORDER, BACKGROUND, 12),
+        ("Selected.Card.TFrame", "#292E38", "#4A5260", BACKGROUND, 12),
     )
     for pname, pfill, pborder, pback, pradius in panel_specs:
         el = f"DroidHub.{pname}.background"
@@ -233,6 +248,10 @@ def _install_rounded_controls(root: tk.Tk, style: ttk.Style) -> None:
         "Segmented.TButton": ((SURFACE, SURFACE), (RAISED, RAISED), (SURFACE_HOVER, SURFACE_HOVER), (SURFACE, SURFACE), SURFACE, 7),
         "Current.Segmented.TButton": ((SURFACE_HOVER, BORDER), (COMPOSER, BORDER), (SURFACE_HOVER, BORDER), (SURFACE, SURFACE), SURFACE, 7),
         "TNotebook.Tab": ((BACKGROUND, BACKGROUND), (RAISED, BORDER_SUBTLE), (SURFACE_HOVER, BORDER_SUBTLE), (BACKGROUND, BACKGROUND), BACKGROUND, 8),
+        # Filter pills on BACKGROUND (#181818)
+        "FilterPill.TButton": ((SURFACE, BORDER_SUBTLE), (RAISED, BORDER), (SURFACE_HOVER, BORDER), (SURFACE, BORDER_SUBTLE), BACKGROUND, 8),
+        "Active.FilterPill.TButton": ((SURFACE_HOVER, BORDER), (COMPOSER, BORDER), (SURFACE_HOVER, BORDER), (SURFACE, BORDER_SUBTLE), BACKGROUND, 8),
+        "Warning.FilterPill.TButton": ((WARNING_BG, "#4D3A26"), ("#3D2F20", "#614930"), (WARNING_BG, "#4D3A26"), (SURFACE, BORDER_SUBTLE), BACKGROUND, 8),
         # Sidebar (#1F1F1F)
         "Sidebar.Nav.TButton": ((SIDEBAR, SIDEBAR), ("#282828", "#282828"), (SURFACE_HOVER, SURFACE_HOVER), (SIDEBAR, SIDEBAR), SIDEBAR, 8),
         "Sidebar.Current.Nav.TButton": ((SURFACE_HOVER, SURFACE_HOVER), (COMPOSER, COMPOSER), (SURFACE_HOVER, SURFACE_HOVER), (SIDEBAR, SIDEBAR), SIDEBAR, 8),
@@ -245,16 +264,15 @@ def _install_rounded_controls(root: tk.Tk, style: ttk.Style) -> None:
         "Surface.Danger.TButton": (destructive, destructive_hover, destructive_pressed, disabled, SURFACE, 8),
     }
 
+    neutral_focus = "#525252"
     for name, (normal, active, down, off, backdrop, radius) in specs.items():
         if backdrop != BACKGROUND:
             style.configure(name, background=backdrop)
             style.map(name, background=[("disabled", backdrop)])
         element = f"DroidHub.{name}.background"
-        focus = skin((normal[0], BORDER_FOCUS), backdrop, radius=radius)
-        states = [("disabled", skin(off, backdrop, radius=radius)), ("focus", focus)]
+        states = [("disabled", skin(off, backdrop, radius=radius))]
         if name == "TNotebook.Tab":
             states = [
-                ("selected", "focus", skin((down[0], BORDER_FOCUS), backdrop, radius=radius)),
                 ("selected", skin(down, backdrop, radius=radius)),
             ]
         style.element_create(
@@ -269,14 +287,20 @@ def _install_rounded_controls(root: tk.Tk, style: ttk.Style) -> None:
             (padding, {"sticky": "nsew", "children": [(label, {"sticky": "nsew"})]}),
         ]})])
 
-    # Rounded Entry & Search.TEntry for BACKGROUND and SURFACE
+    # Custom transparent chevron arrow so Combobox right corners stay cleanly rounded
+    chevron = Image.new("RGBA", (60, 33), (0, 0, 0, 0))
+    ImageDraw.Draw(chevron).line([(20, 12), (30, 21), (40, 12)], fill=MUTED, width=4, joint="curve")
+    combo_arrow = ImageTk.PhotoImage(chevron.resize((20, 11), Image.Resampling.LANCZOS), master=root)
+    style.element_create("DroidHub.Combobox.downarrow", "image", combo_arrow, sticky="")
+
+    # Rounded Entry & Search.TEntry for BACKGROUND and SURFACE (subtle neutral focus)
     for prefix, backdrop in (("", BACKGROUND), ("Surface.", SURFACE)):
         for entry_style in (f"{prefix}TEntry", f"{prefix}Search.TEntry"):
             field_el = f"DroidHub.{entry_style}.field"
             style.element_create(
                 field_el, "image", skin((RECESS, BORDER), backdrop, radius=8),
                 ("disabled", skin((SURFACE, BORDER_SUBTLE), backdrop, radius=8)),
-                ("focus", skin((RECESS, BORDER_FOCUS), backdrop, radius=8)),
+                ("focus", skin((RECESS, neutral_focus), backdrop, radius=8)),
                 border=8, padding=0, sticky="nsew",
             )
             style.layout(entry_style, [(field_el, {"sticky": "nsew", "children": [
@@ -288,15 +312,15 @@ def _install_rounded_controls(root: tk.Tk, style: ttk.Style) -> None:
         style.element_create(
             combo_el, "image", skin((RAISED, BORDER), backdrop, radius=8),
             ("disabled", skin((SURFACE, BORDER_SUBTLE), backdrop, radius=8)),
-            ("focus", skin((RAISED, BORDER_FOCUS), backdrop, radius=8)),
+            ("focus", skin((RAISED, neutral_focus), backdrop, radius=8)),
             border=8, padding=0, sticky="nsew",
         )
         style.layout(combo_style, [(combo_el, {"sticky": "nswe", "children": [
-            ("Combobox.downarrow", {"side": "right", "sticky": "ns"}),
+            ("DroidHub.Combobox.downarrow", {"side": "right", "sticky": "ns"}),
             ("Combobox.padding", {"sticky": "nswe", "children": [("Combobox.textarea", {"sticky": "nswe"})]}),
         ]})])
 
-    root._droidhub_control_images = tuple(images.values())
+    root._droidhub_control_images = (*images.values(), combo_arrow)
 
 
 def install(root: tk.Tk) -> None:
@@ -369,7 +393,7 @@ def install(root: tk.Tk) -> None:
     style.configure(
         ".", background=BACKGROUND, foreground=TEXT, font=BODY_FONT,
         bordercolor=BORDER_SUBTLE, lightcolor=BORDER_SUBTLE, darkcolor=BORDER_SUBTLE,
-        troughcolor=RECESS, focuscolor=BORDER_FOCUS,
+        troughcolor=RECESS, focuscolor=BACKGROUND,
     )
 
     # Labels
@@ -441,6 +465,11 @@ def install(root: tk.Tk) -> None:
     style.map("Segmented.TButton", foreground=[("active", TEXT)])
     style.configure("Current.Segmented.TButton", foreground=TEXT, padding=(12, 5), font=BOLD_FONT, background=SURFACE)
 
+    style.configure("FilterPill.TButton", foreground=MUTED, padding=(10, 4), font=SMALL_FONT)
+    style.map("FilterPill.TButton", foreground=[("active", TEXT)])
+    style.configure("Active.FilterPill.TButton", foreground=TEXT, padding=(10, 4), font=SMALL_FONT)
+    style.configure("Warning.FilterPill.TButton", foreground=WARNING, padding=(10, 4), font=SMALL_FONT)
+
     style.configure(
         "Toolbar.TMenubutton", background=SIDEBAR, foreground=MUTED, arrowcolor=MUTED,
         padding=(6, 4), borderwidth=0, relief="flat",
@@ -471,25 +500,25 @@ def install(root: tk.Tk) -> None:
             foreground=[("disabled", DIM)],
         )
 
-    # Checkbuttons
+    # Checkbuttons (clean neutral dark, no harsh blue focus/fill)
     style.configure(
-        "TCheckbutton", indicatorbackground=RECESS, indicatorforeground=ACCENT,
-        upperbordercolor=BORDER, lowerbordercolor=BORDER, padding=(2, 2),
+        "TCheckbutton", indicatorbackground=RECESS, indicatorforeground=TEXT,
+        upperbordercolor=BORDER, lowerbordercolor=BORDER, padding=(2, 2), focuscolor=BACKGROUND,
     )
     style.map(
         "TCheckbutton",
-        indicatorbackground=[("selected", ACCENT_FILL), ("pressed", RAISED)],
+        indicatorbackground=[("selected", "#454545"), ("pressed", RAISED)],
         indicatorforeground=[("disabled", DIM)],
         background=[("active", BACKGROUND)],
     )
     style.configure(
         "Surface.TCheckbutton", background=SURFACE, indicatorbackground=RECESS,
-        indicatorforeground=ACCENT_INK, upperbordercolor=BORDER, lowerbordercolor=BORDER, padding=(2, 2),
+        indicatorforeground=TEXT, upperbordercolor=BORDER, lowerbordercolor=BORDER, padding=(2, 2), focuscolor=SURFACE,
     )
     style.map(
         "Surface.TCheckbutton",
         background=[("active", SURFACE)],
-        indicatorbackground=[("selected", ACCENT_FILL), ("pressed", RAISED)],
+        indicatorbackground=[("selected", "#454545"), ("pressed", RAISED)],
     )
     for name, background in (("Card.TCheckbutton", CARD_BG), ("Selected.Card.TCheckbutton", SELECTED)):
         style.configure(name, background=background, padding=1, indicatormargin=(0, 0, 3, 0))
@@ -514,7 +543,7 @@ def install(root: tk.Tk) -> None:
         "Treeview.Heading", background=SURFACE, foreground=MUTED,
         font=SMALL_FONT, padding=(10, 7), relief="flat", borderwidth=0,
     )
-    style.map("Treeview", background=[("selected", SELECTED)], foreground=[("selected", TEXT)])
+    style.map("Treeview", background=[("selected", SURFACE_HOVER)], foreground=[("selected", TEXT)])
     style.map("Treeview.Heading", background=[("active", RAISED), ("pressed", SURFACE_HOVER)])
 
     style.configure(
@@ -528,6 +557,11 @@ def install(root: tk.Tk) -> None:
         borderwidth=0, lightcolor="#3E3E3E", darkcolor="#3E3E3E", arrowsize=0,
     )
     style.map("Vertical.TScrollbar", background=[("active", "#555555")])
+    style.configure(
+        "Horizontal.TScrollbar", background="#3E3E3E", troughcolor=SURFACE,
+        borderwidth=0, lightcolor="#3E3E3E", darkcolor="#3E3E3E", arrowsize=0,
+    )
+    style.map("Horizontal.TScrollbar", background=[("active", "#555555")])
 
     style.layout(
         "Overlay.Vertical.TScrollbar",

@@ -6,7 +6,7 @@ import tkinter as tk
 from tkinter import ttk
 from typing import TYPE_CHECKING, Any, Callable, Mapping
 
-from desktop import theme
+from desktop import scrolling, theme
 from desktop.package_check import APP_NOT_INSTALLED, STEP_INSTALLED_APP
 from desktop.readiness_scenario import FULL_DIAGNOSTICS, PHONE_DIAGNOSTICS
 from desktop.scenario_registry import SCENARIOS
@@ -102,12 +102,24 @@ class ScriptRunReport(ttk.Frame):
         self.on_resume_checkpoint = on_resume_checkpoint
         self.on_reconcile_input = on_reconcile_input
         self._retry_buttons: dict[str, ttk.Button] = {}
+        self._last_snapshot: Mapping[str, Any] | None = None
+        self._last_targets_by_id: Mapping[str, TargetRow] = {}
 
-        ttk.Label(self, text="Выполнение и отчёт", style="Title.Surface.TLabel").pack(anchor=tk.W, pady=(0, 8))
+        top_bar = ttk.Frame(self, style="Surface.TFrame")
+        top_bar.pack(fill=tk.X, pady=(0, 8))
+        ttk.Label(top_bar, text="Отчёт запуска", style="Title.Surface.TLabel").pack(side=tk.LEFT)
+
+        self._btn_new_run = (
+            ttk.Button(top_bar, text="Новый запуск", style="Surface.Primary.TButton", command=on_new_run)
+            if on_new_run is not None else None
+        )
+        self._btn_popout = ttk.Button(
+            top_bar, text="В отдельном окне", style="Surface.TButton", command=self.open_detached_window,
+        )
 
         # Верхняя статусная панель выполнения
         self._run_header_bar = ttk.Frame(self, style="Surface.TFrame")
-        self._run_header_bar.pack(fill=tk.X, pady=(0, 8))
+        self._run_header_bar.pack(fill=tk.X, pady=(0, 10))
 
         self._lbl_run_status = ttk.Label(
             self._run_header_bar,
@@ -124,20 +136,15 @@ class ScriptRunReport(ttk.Frame):
         )
         self._lbl_run_id.pack(side=tk.RIGHT)
 
-        self._btn_new_run = (
-            ttk.Button(self, text="Новый запуск", style="Surface.TButton", command=on_new_run)
-            if on_new_run is not None else None
-        )
-
         self._lbl_run_exclusions = ttk.Label(
             self, style="Warning.Surface.TLabel", justify=tk.LEFT, wraplength=760,
         )
 
-        # Рамка частичного итога (выводится ТОЛЬКО после завершения всех целей)
+        # Рамка итога (выводится ТОЛЬКО после завершения всех целей)
         self._partial_summary_frame = ttk.Frame(
             self,
             style="Alert.Warning.TFrame",
-            padding=(10, 8),
+            padding=(12, 9),
         )
         self._lbl_partial_summary = ttk.Label(
             self._partial_summary_frame,
@@ -153,10 +160,49 @@ class ScriptRunReport(ttk.Frame):
         self._targets_report_container = ttk.Frame(self, style="Surface.TFrame")
         self._targets_report_container.pack(fill=tk.BOTH, expand=True, pady=(4, 0))
 
+    def open_detached_window(self) -> None:
+        """Открывает текущий отчёт в отдельном прокручиваемом окне."""
+        if not self._last_snapshot:
+            return
+        win = tk.Toplevel(self.winfo_toplevel())
+        scenario_label = SCENARIO_LABELS.get(self._last_snapshot.get("scenario"), "Отчёт запуска")
+        win.title(f"Отчёт — {scenario_label}")
+        win.geometry("760x560")
+        win.minsize(560, 400)
+        win.configure(background=theme.BACKGROUND)
+        win.bind("<Escape>", lambda _e: win.destroy())
+
+        canvas = tk.Canvas(win, bg=theme.BACKGROUND, highlightthickness=0)
+        scrolling.attach_scrollbar(canvas)
+        scrolling.enable_canvas_scroll(canvas)
+        body = ttk.Frame(canvas)
+        win_id = canvas.create_window((0, 0), window=body, anchor=tk.NW)
+        body.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfig(win_id, width=e.width))
+        canvas.pack(fill=tk.BOTH, expand=True)
+
+        report = ScriptRunReport(
+            body,
+            on_retry=self.on_retry,
+            on_new_run=None,
+            on_resume_checkpoint=self.on_resume_checkpoint,
+            on_reconcile_input=self.on_reconcile_input,
+        )
+        report._btn_popout.pack_forget()
+        report.pack(fill=tk.BOTH, expand=True, padx=16, pady=16)
+        report.render(self._last_snapshot, self._last_targets_by_id)
+        report._btn_popout.pack_forget()
+
+        footer = ttk.Frame(win, padding=(16, 8, 16, 12))
+        footer.pack(fill=tk.X, side=tk.BOTTOM)
+        ttk.Button(footer, text="Закрыть", style="Quiet.TButton", command=win.destroy).pack(side=tk.RIGHT)
+
     def render(
         self, snapshot: Mapping[str, Any] | None, targets_by_id: Mapping[str, TargetRow],
     ) -> bool:
         """Отрисовывает отчёт и возвращает доступность отмены."""
+        self._last_snapshot = snapshot
+        self._last_targets_by_id = dict(targets_by_id)
         # Очищаем динамические строки устройств
         for child in self._targets_report_container.winfo_children():
             child.destroy()
@@ -165,9 +211,10 @@ class ScriptRunReport(ttk.Frame):
         if not snapshot:
             if self._btn_new_run is not None:
                 self._btn_new_run.pack_forget()
+            self._btn_popout.pack_forget()
             self._lbl_run_status.configure(
                 text="Запуск не активен. Выберите цели и запустите проверку.",
-                style="Status.TLabel",
+                style="Status.Surface.TLabel",
             )
             self._lbl_run_id.configure(text="")
             self._lbl_run_exclusions.pack_forget()
@@ -205,12 +252,13 @@ class ScriptRunReport(ttk.Frame):
         is_active = (run_status in ("queued", "running")) and not all_terminal
 
         if self._btn_new_run is not None:
-            self._btn_new_run.pack(anchor=tk.W, pady=(0, 8), before=self._targets_report_container)
+            self._btn_new_run.pack(side=tk.RIGHT, padx=(6, 0))
+        self._btn_popout.pack(side=tk.RIGHT)
 
         if is_active:
             self._lbl_run_status.configure(
-                text="В очереди на выполнение" if run_status == "queued" else "● Выполняется проверка устройств…",
-                style="Header.TLabel",
+                text="В очереди на выполнение" if run_status == "queued" else "● Выполняется сценарий…",
+                style="Header.Surface.TLabel",
             )
 
         # ЧАСТИЧНЫЙ ИТОГ: выводится ТОЛЬКО ПОСЛЕ ЗАВЕРШЕНИЯ ВСЕХ ЦЕЛЕЙ!
@@ -240,7 +288,7 @@ class ScriptRunReport(ttk.Frame):
             or (succeeded_count > 0 and (failed_count > 0 or cancelled_count > 0))
         )
 
-        self._partial_summary_frame.pack(fill=tk.X, pady=(0, 10))
+        self._partial_summary_frame.pack(fill=tk.X, pady=(0, 10), before=self._targets_report_container)
 
         if is_partial:
             msg = (
@@ -248,52 +296,52 @@ class ScriptRunReport(ttk.Frame):
                 f"сбоев {failed_count}, отменено {cancelled_count} из {total} целей.\n"
                 f"Для телефонов со сбоем доступно действие «Повторить только для этого телефона»."
             )
+            self._partial_summary_frame.configure(style="Alert.Warning.TFrame")
             self._lbl_partial_summary.configure(
-                text=msg,
-                style="Warning.TLabel",
+                text=msg, foreground=theme.WARNING, background=theme.WARNING_BG,
             )
             self._lbl_run_status.configure(
                 text=f"Завершено: частичный итог ({succeeded_count}/{total} успешно)",
-                style="Warning.TLabel",
+                style="Warning.Surface.TLabel",
             )
         elif succeeded_count == total and total > 0:
             msg = f"✓ Все проверки успешно завершены ({succeeded_count} из {total} устройств готовы)."
+            self._partial_summary_frame.configure(style="Alert.Success.TFrame")
             self._lbl_partial_summary.configure(
-                text=msg,
-                style="Success.TLabel",
+                text=msg, foreground=theme.SUCCESS, background=theme.SUCCESS_BG,
             )
             self._lbl_run_status.configure(
                 text="✓ Все цели успешно проверены",
-                style="Success.TLabel",
+                style="Success.Surface.TLabel",
             )
         elif failed_count == total and total > 0:
             msg = (
                 f"✕ Все проверки завершились сбоем ({failed_count} из {total} устройств).\n"
-                f"Откройте причины сбоя ниже."
+                f"Подробности по шагам указаны ниже."
             )
+            self._partial_summary_frame.configure(style="Alert.Danger.TFrame")
             self._lbl_partial_summary.configure(
-                text=msg,
-                style="Danger.TLabel",
+                text=msg, foreground=theme.DANGER, background=theme.DANGER_BG,
             )
             self._lbl_run_status.configure(
                 text="✕ Сбой проверки на всех целях",
-                style="Danger.TLabel",
+                style="Danger.Surface.TLabel",
             )
         elif cancelled_count == total and total > 0:
             msg = f"⏹ Проверка отменена оператором для всех {total} целей."
+            self._partial_summary_frame.configure(style="Recess.Panel.TFrame")
             self._lbl_partial_summary.configure(
-                text=msg,
-                style="Status.TLabel",
+                text=msg, foreground=theme.MUTED, background=theme.RECESS,
             )
             self._lbl_run_status.configure(
                 text="⏹ Проверка отменена",
-                style="Status.TLabel",
+                style="Status.Surface.TLabel",
             )
         else:
             msg = f"Итог проверки: успешно {succeeded_count}, сбоев {failed_count}, отменено {cancelled_count}."
+            self._partial_summary_frame.configure(style="Recess.Panel.TFrame")
             self._lbl_partial_summary.configure(
-                text=msg,
-                style="Status.TLabel",
+                text=msg, foreground=theme.MUTED, background=theme.RECESS,
             )
 
     def _render_target_row(
@@ -307,74 +355,105 @@ class ScriptRunReport(ttk.Frame):
         display_name = target_info.name if target_info and target_info.name else device_id
         model_name = target_info.model if target_info and target_info.model else ""
 
-        row_frame = ttk.Frame(self._targets_report_container, padding="8 6 8 6")
-        row_frame.pack(fill=tk.X, pady=3)
+        row_frame = ttk.Frame(self._targets_report_container, style="Recess.Panel.TFrame", padding=(12, 10))
+        row_frame.pack(fill=tk.X, pady=4)
 
         # Верхняя линия строки: имя устройства, модель, бейдж статуса
-        top_line = ttk.Frame(row_frame)
+        top_line = tk.Frame(row_frame, bg=theme.RECESS)
         top_line.pack(fill=tk.X)
 
         title_text = f"{display_name}"
-        if model_name:
+        if model_name and model_name != display_name:
             title_text += f" ({model_name})"
-        lbl_dev = ttk.Label(top_line, text=title_text, font=theme.BOLD_FONT, style="Header.TLabel")
+        lbl_dev = tk.Label(top_line, text=title_text, font=theme.BOLD_FONT, fg=theme.TEXT, bg=theme.RECESS)
         lbl_dev.pack(side=tk.LEFT)
 
         status_style, status_text = self._format_status_badge(status)
-        lbl_status = ttk.Label(top_line, text=status_text, style=status_style, font=theme.SMALL_FONT)
+        status_fg = {
+            "Success.TLabel": theme.SUCCESS,
+            "Danger.TLabel": theme.DANGER,
+            "Warning.TLabel": theme.WARNING,
+            "Header.TLabel": theme.TEXT,
+        }.get(status_style, theme.MUTED)
+        lbl_status = tk.Label(top_line, text=status_text, fg=status_fg, bg=theme.RECESS, font=theme.SMALL_FONT)
         lbl_status.pack(side=tk.RIGHT)
 
         # Детали шагов и ошибок
-        details_frame = ttk.Frame(row_frame, padding="4 2 4 2")
-        details_frame.pack(fill=tk.X, pady=(2, 0))
+        details_frame = tk.Frame(row_frame, bg=theme.RECESS)
+        details_frame.pack(fill=tk.X, pady=(6, 0))
 
         if progress := target.get("progress"):
             step_id = progress["id"]
             title = STEP_LABELS.get(step_id, step_id)
             state = _STEP_PROGRESS.get(progress["status"], progress["status"])
-            ttk.Label(details_frame, text=f"{title} · {state}", style="Status.TLabel").pack(anchor=tk.W)
+            tk.Label(
+                details_frame, text=f"Текущий шаг: {title} · {state}",
+                fg=theme.TEXT, bg=theme.RECESS, font=theme.SMALL_FONT, anchor="w",
+            ).pack(anchor=tk.W, pady=(0, 3))
 
         last_ok_step = result.get("last_ok_step")
         step_code = result.get("code")
         failed_step = result.get("step")
         safe_retry = result.get("safe_retry") is True
+        steps_list = result.get("steps") or []
 
         if scenario in {PHONE_DIAGNOSTICS, FULL_DIAGNOSTICS}:
             labels = {
-                "succeeded": ("Готово", "Status.TLabel"),
-                "failed": ("Сбой", "Danger.TLabel"),
-                "skipped": ("Не проверено", "Warning.TLabel"),
+                "succeeded": ("✓", "Готово", theme.SUCCESS),
+                "failed": ("✕", "Сбой", theme.DANGER),
+                "skipped": ("○", "Не проверено", theme.WARNING),
             }
-            for step in result.get("steps", []):
+            for step in steps_list:
                 name = STEP_LABELS.get(step.get("id"), step.get("id"))
-                state, style = labels.get(step.get("status"), ("Нет результата", "Status.TLabel"))
+                icon, state, color = labels.get(step.get("status"), ("·", "Нет результата", theme.MUTED))
                 details = step.get("summary")
-                text = f"{name} · {state}"
+                text = f"{icon} {name} — {state}"
                 if details:
-                    text += f" · {details}"
+                    text += f" ({details})"
                 elif step.get("code"):
-                    text += f" · {ERROR_DESCRIPTIONS.get(step['code'], step['code'])}"
-                ttk.Label(details_frame, text=text, style=style, wraplength=700, justify=tk.LEFT).pack(anchor=tk.W)
-            ttk.Label(details_frame, text="Камера, микрофон, динамики и сенсор проверяются вручную.",
-                      style="Status.TLabel", wraplength=700).pack(anchor=tk.W, pady=(4, 0))
+                    text += f" — {ERROR_DESCRIPTIONS.get(step['code'], step['code'])}"
+                tk.Label(
+                    details_frame, text=text, fg=color, bg=theme.RECESS,
+                    font=theme.SMALL_FONT, wraplength=680, justify=tk.LEFT, anchor="w",
+                ).pack(anchor=tk.W, pady=1)
+            tk.Label(
+                details_frame, text="Камера, микрофон, динамики и сенсор проверяются вручную.",
+                fg=theme.DIM, bg=theme.RECESS, font=theme.SMALL_FONT, wraplength=680, anchor="w",
+            ).pack(anchor=tk.W, pady=(6, 0))
         else:
-            # Последний успешный шаг
-            if last_ok_step:
-                step_name = STEP_LABELS.get(str(last_ok_step), str(last_ok_step))
-                last_ok_text = f"Последний успешный шаг: {step_name}"
+            if steps_list:
+                step_icons = {
+                    "succeeded": ("✓", theme.SUCCESS),
+                    "failed": ("✕", theme.DANGER),
+                    "skipped": ("○", theme.MUTED),
+                }
+                for step in steps_list:
+                    sid = str(step.get("id") or "")
+                    sname = STEP_LABELS.get(sid, sid or "Шаг")
+                    s_status = str(step.get("status") or "").lower()
+                    icon, color = step_icons.get(s_status, ("·", theme.MUTED))
+                    line = f"{icon} {sname}"
+                    if step.get("summary"):
+                        line += f" — {step['summary']}"
+                    elif step.get("code"):
+                        line += f" — {ERROR_DESCRIPTIONS.get(step['code'], step['code'])}"
+                    tk.Label(
+                        details_frame, text=line, fg=color, bg=theme.RECESS,
+                        font=theme.SMALL_FONT, wraplength=680, justify=tk.LEFT, anchor="w",
+                    ).pack(anchor=tk.W, pady=1)
             else:
-                last_ok_text = "Последний успешный шаг: —"
-
-            lbl_last_ok = ttk.Label(
-                details_frame,
-                text=last_ok_text,
-                style="Status.TLabel",
-                font=theme.SMALL_FONT,
-            )
-            lbl_last_ok.pack(anchor=tk.W)
+                if last_ok_step:
+                    step_name = STEP_LABELS.get(str(last_ok_step), str(last_ok_step))
+                    last_ok_text = f"Последний успешный шаг: {step_name}"
+                else:
+                    last_ok_text = "Последний успешный шаг: —"
+                tk.Label(
+                    details_frame, text=last_ok_text, fg=theme.MUTED, bg=theme.RECESS,
+                    font=theme.SMALL_FONT, anchor="w",
+                ).pack(anchor=tk.W)
 
             version = next(
-                (step.get("version") for step in result.get("steps", []) if step.get("id") == "android_version"),
+                (step.get("version") for step in steps_list if step.get("id") == "android_version"),
                 None,
             )
             battery = result.get("battery")
@@ -384,42 +463,44 @@ class ScriptRunReport(ttk.Frame):
             if battery is not None:
                 readings.append(f"Заряд {battery}%")
             frame = next(
-                (step for step in result.get("steps", []) if step.get("id") == "frame" and step.get("status") == "succeeded"),
+                (step for step in steps_list if step.get("id") == "frame" and step.get("status") == "succeeded"),
                 None,
             )
             if frame and "width" in frame and "height" in frame:
                 readings.append(f"Кадр {frame['width']}×{frame['height']}")
             if readings:
-                ttk.Label(details_frame, text=" · ".join(readings), style="Status.TLabel").pack(anchor=tk.W)
+                tk.Label(
+                    details_frame, text=" · ".join(readings), fg=theme.MUTED, bg=theme.RECESS,
+                    font=theme.SMALL_FONT, anchor="w",
+                ).pack(anchor=tk.W, pady=(4, 0))
 
         # Причина сбоя
         if status == "failed":
             desc = ERROR_DESCRIPTIONS.get(str(step_code), "Неизвестная ошибка")
             step_name = STEP_LABELS.get(str(failed_step), str(failed_step or "неизвестно"))
             fail_text = f"Причина сбоя: шаг «{step_name}» [{step_code or 'ERR'}] — {desc}"
-            lbl_fail = ttk.Label(
-                details_frame,
-                text=fail_text,
-                style="Danger.TLabel",
-                font=theme.SMALL_FONT,
-            )
-            lbl_fail.pack(anchor=tk.W, pady=(2, 0))
+            tk.Label(
+                details_frame, text=fail_text, fg=theme.DANGER, bg=theme.RECESS,
+                font=theme.SMALL_FONT, wraplength=680, justify=tk.LEFT, anchor="w",
+            ).pack(anchor=tk.W, pady=(4, 0))
 
         # Действие: Пауза ручного подтверждения или повтор после завершения
-        action_line = ttk.Frame(row_frame)
-        action_line.pack(fill=tk.X, pady=(4, 0))
+        action_line = tk.Frame(row_frame, bg=theme.RECESS)
+        action_line.pack(fill=tk.X, pady=(6, 0))
 
         checkpoint = target.get("warmup_checkpoint") if is_run_active else None
         if isinstance(checkpoint, Mapping):
             msg = str(checkpoint.get("message") or "Требуется действие на телефоне (капча/2FA)")
-            ttk.Label(
+            tk.Label(
                 details_frame,
                 text=f"⏸ Пауза: {msg}",
-                style="Warning.TLabel",
+                fg=theme.WARNING,
+                bg=theme.RECESS,
                 font=theme.SMALL_FONT,
-                wraplength=700,
+                wraplength=680,
                 justify=tk.LEFT,
-            ).pack(anchor=tk.W, pady=(2, 0))
+                anchor="w",
+            ).pack(anchor=tk.W, pady=(4, 0))
             if self.on_resume_checkpoint is not None:
                 ttk.Button(
                     action_line,

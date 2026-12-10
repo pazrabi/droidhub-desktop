@@ -117,7 +117,6 @@ class DesktopApp(
         ttk.Label(brand_row, text="DroidHub", style="Sidebar.TLabel", font=theme.BRAND_FONT).pack(side=tk.LEFT)
 
         self.extra_menu_btn = ttk.Menubutton(brand_row, text="•••", style="Toolbar.TMenubutton")
-        self.extra_menu_btn.pack(side=tk.RIGHT)
         self.extra_menu = tk.Menu(self.extra_menu_btn, tearoff=0)
         self.extra_menu_btn["menu"] = self.extra_menu
 
@@ -156,14 +155,11 @@ class DesktopApp(
 
         tools_section = tk.Frame(self._sidebar, bg=theme.SIDEBAR)
         tools_section.pack(side=tk.BOTTOM, fill=tk.X, padx=10, pady=(0, 12))
-        tk.Frame(tools_section, height=1, bg=theme.BORDER_SUBTLE).pack(fill=tk.X, padx=4, pady=(0, 10))
-        ttk.Label(tools_section, text="Инструменты", style="Sidebar.Dim.TLabel").pack(anchor=tk.W, padx=8, pady=(0, 4))
+        tk.Frame(tools_section, height=1, bg=theme.BORDER_SUBTLE).pack(fill=tk.X, padx=4, pady=(0, 8))
 
         self._sidebar_icons: dict[str, tk.PhotoImage] = {}
         for icon_name, label, cmd in (
-            ("usb", "Настройка USB", self.show_usb_setup),
-            ("paths", "Пути к утилитам", self.show_paths_dialog),
-            ("gateway", "Шлюз стенда", self._open_gateway_lab),
+            ("settings", "Настройки", self.show_settings_dialog),
             ("help", "Справка", self.show_help_dialog),
         ):
             icon = theme.draw_nav_icon(self.root, icon_name, theme.MUTED, size=15)
@@ -176,7 +172,7 @@ class DesktopApp(
                 style="Sidebar.Quiet.TButton",
                 command=cmd,
             )
-            btn.pack(fill=tk.X, pady=1)
+            btn.pack(fill=tk.X, pady=2)
 
         self._workspace = tk.Frame(self.root, bg=theme.BACKGROUND)
         self._workspace.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)

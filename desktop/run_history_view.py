@@ -207,11 +207,11 @@ class RunHistoryView(ttk.Frame):
         self.tree.heading("targets", text="Телефоны", anchor=tk.CENTER)
         self.tree.heading("run_id", text="ID запуска", anchor=tk.W)
 
-        self.tree.column("created_at", width=165, minwidth=140, stretch=False, anchor=tk.W)
-        self.tree.column("scenario", width=185, minwidth=130, stretch=True, anchor=tk.W)
-        self.tree.column("status", width=140, minwidth=110, stretch=False, anchor=tk.W)
-        self.tree.column("targets", width=110, minwidth=80, stretch=False, anchor=tk.CENTER)
-        self.tree.column("run_id", width=110, minwidth=90, stretch=False, anchor=tk.W)
+        self.tree.column("created_at", width=155, minwidth=135, stretch=False, anchor=tk.W)
+        self.tree.column("scenario", width=220, minwidth=140, stretch=True, anchor=tk.W)
+        self.tree.column("status", width=130, minwidth=105, stretch=True, anchor=tk.W)
+        self.tree.column("targets", width=115, minwidth=90, stretch=False, anchor=tk.CENTER)
+        self.tree.column("run_id", width=155, minwidth=110, stretch=False, anchor=tk.W)
         for status, color in STATUS_COLORS.items():
             self.tree.tag_configure(status, foreground=color)
 

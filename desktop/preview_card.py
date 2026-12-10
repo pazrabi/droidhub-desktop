@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import tkinter as tk
-from tkinter import font as tkfont
+from tkinter import font as tkfont, ttk
 from typing import Callable
 
 from desktop import theme
@@ -19,8 +19,10 @@ PREVIEW_HEIGHT = 296
 CARD_SLOT_WIDTH = 172
 
 
-class PreviewCard(tk.Frame):
+class PreviewCard(ttk.Frame):
     """Карточка отдельного USB-устройства с экраном предварительного просмотра."""
+
+    _SELECTED_SURFACE = "#292E38"
 
     def __init__(
         self,
@@ -31,16 +33,9 @@ class PreviewCard(tk.Frame):
         on_double_click: Callable[[str], None],
         on_focus: Callable[[str], None] | None = None,
     ) -> None:
-        super().__init__(
-            master,
-            bg=theme.CARD_BG,
-            highlightbackground=theme.BORDER_SUBTLE,
-            highlightcolor=theme.ACCENT,
-            highlightthickness=1,
-            bd=0,
-            padx=6,
-            pady=6,
-        )
+        super().__init__(master, style="Card.TFrame", padding=7)
+        self._logical_bg = theme.CARD_BG
+        self._logical_border = theme.BORDER_SUBTLE
         self._device = device
         self._on_toggle = on_toggle
         self._on_double_click = on_double_click
@@ -221,13 +216,22 @@ class PreviewCard(tk.Frame):
         if self._on_focus is not None:
             self._on_focus(self.serial)
 
+    def cget(self, key: str):
+        if key in ("bg", "background"):
+            return self._logical_bg
+        if key == "highlightbackground":
+            return self._logical_border
+        return super().cget(key)
+
     def _on_mouse_enter(self, _event: tk.Event) -> None:
         if not self._is_selected:
-            self.config(highlightbackground=theme.BORDER)
+            self._logical_border = theme.BORDER
+            self.configure(style="Hover.Card.TFrame")
 
     def _on_mouse_leave(self, _event: tk.Event) -> None:
         if not self._is_selected:
-            self.config(highlightbackground=theme.BORDER_SUBTLE)
+            self._logical_border = theme.BORDER_SUBTLE
+            self.configure(style="Card.TFrame")
 
     def _on_check_clicked(self) -> None:
         self._on_toggle(self.serial)
@@ -237,13 +241,14 @@ class PreviewCard(tk.Frame):
         if self._is_selected == selected:
             return
         self._is_selected = selected
-        bg = theme.SELECTED if selected else theme.CARD_BG
-        border = theme.ACCENT if selected else theme.BORDER_SUBTLE
-        self.config(bg=bg, highlightbackground=border, highlightthickness=1)
-        self._title_row.config(bg=bg)
-        self._name_label.config(bg=bg)
-        self._battery_label.config(bg=bg)
-        self._header.set_bg(bg)
+        self._logical_bg = theme.SELECTED if selected else theme.CARD_BG
+        self._logical_border = theme.ACCENT if selected else theme.BORDER_SUBTLE
+        visual_bg = self._SELECTED_SURFACE if selected else theme.CARD_BG
+        self.configure(style="Selected.Card.TFrame" if selected else "Card.TFrame")
+        self._title_row.config(bg=visual_bg)
+        self._name_label.config(bg=visual_bg)
+        self._battery_label.config(bg=visual_bg)
+        self._header.set_bg(visual_bg)
         self._update_header()
 
     def set_custom_name(self, name: str | None) -> None:

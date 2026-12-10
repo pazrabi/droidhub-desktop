@@ -321,29 +321,26 @@ class PreviewGrid(tk.Frame):
         row1.pack(fill=tk.X, pady=(0, 8))
         ttk.Label(row1, text="Парк", style="Title.TLabel").pack(side=tk.LEFT, padx=(0, 12))
 
-        # Кликабельные пилюли-фильтры со счётчиками
+        # Кликабельные скруглённые пилюли-фильтры со счётчиками
         pills = tk.Frame(row1, bg=theme.BACKGROUND)
         pills.pack(side=tk.LEFT)
-        self._count_label = tk.Label(
-            pills, text="Все · 0", font=theme.SMALL_FONT, fg=theme.TEXT, bg=theme.SURFACE_HOVER,
-            padx=9, pady=3, cursor="hand2",
+        self._count_label = ttk.Button(
+            pills, text="Все · 0", style="Active.FilterPill.TButton",
+            command=lambda: self.set_filter("all"), cursor="hand2",
         )
-        self._count_label.pack(side=tk.LEFT, padx=(0, 4))
-        self._count_label.bind("<Button-1>", lambda _e: self.set_filter("all"))
+        self._count_label.pack(side=tk.LEFT, padx=(0, 5))
 
-        self._badge_ready = tk.Label(
-            pills, text="Готовы · 0", font=theme.SMALL_FONT, fg=theme.MUTED, bg=theme.SURFACE,
-            padx=9, pady=3, cursor="hand2",
+        self._badge_ready = ttk.Button(
+            pills, text="Готовы · 0", style="FilterPill.TButton",
+            command=lambda: self.set_filter("ready"), cursor="hand2",
         )
-        self._badge_ready.pack(side=tk.LEFT, padx=(0, 4))
-        self._badge_ready.bind("<Button-1>", lambda _e: self.set_filter("ready"))
+        self._badge_ready.pack(side=tk.LEFT, padx=(0, 5))
 
-        self._badge_attention = tk.Label(
-            pills, text="Внимание · 0", font=theme.SMALL_FONT, fg=theme.MUTED, bg=theme.SURFACE,
-            padx=9, pady=3, cursor="hand2",
+        self._badge_attention = ttk.Button(
+            pills, text="Внимание · 0", style="FilterPill.TButton",
+            command=lambda: self.set_filter("not_ready"), cursor="hand2",
         )
         self._badge_attention.pack(side=tk.LEFT)
-        self._badge_attention.bind("<Button-1>", lambda _e: self.set_filter("not_ready"))
 
         row2 = tk.Frame(top_bar, bg=theme.BACKGROUND)
         row2.pack(fill=tk.X)
@@ -479,10 +476,9 @@ class PreviewGrid(tk.Frame):
         self._update_listbox(previous)
         self._relayout_cards()
         total = len(self._devices_by_serial)
-        self._count_label.config(
+        self._count_label.configure(
             text=f"Все · {total}",
-            bg=theme.SURFACE_HOVER if status == FILTER_LABELS["all"] else theme.SURFACE,
-            fg=theme.TEXT if status == FILTER_LABELS["all"] else theme.MUTED,
+            style="Active.FilterPill.TButton" if status == FILTER_LABELS["all"] else "FilterPill.TButton",
         )
         self._update_badges()
 
@@ -954,15 +950,18 @@ class PreviewGrid(tk.Frame):
         ready_count = sum(self._is_device_ready(device) for device in self._devices_by_serial.values())
         attention_count = sum(self._needs_attention(device) for device in self._devices_by_serial.values())
         status = self._filter_var.get()
-        self._badge_ready.config(
+        self._badge_ready.configure(
             text=f"Готовы · {ready_count}",
-            bg=theme.SURFACE_HOVER if status == FILTER_LABELS["ready"] else theme.SURFACE,
-            fg=theme.SUCCESS if ready_count else theme.MUTED,
+            style="Active.FilterPill.TButton" if status == FILTER_LABELS["ready"] else "FilterPill.TButton",
         )
-        self._badge_attention.config(
+        att_style = (
+            "Active.FilterPill.TButton"
+            if status == FILTER_LABELS["not_ready"]
+            else ("Warning.FilterPill.TButton" if attention_count else "FilterPill.TButton")
+        )
+        self._badge_attention.configure(
             text=f"Внимание · {attention_count}",
-            bg=theme.SURFACE_HOVER if status == FILTER_LABELS["not_ready"] else theme.SURFACE,
-            fg=theme.WARNING if attention_count else theme.MUTED,
+            style=att_style,
         )
 
     def _on_group_combobox_selected(self, _event: tk.Event) -> None:

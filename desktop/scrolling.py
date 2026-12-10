@@ -97,21 +97,38 @@ def enable_canvas_scroll(canvas: tk.Canvas) -> None:
         target._droidhub_wheel_pending = 0
         if pixels:
             with suppress(tk.TclError):
-                if target.yview() != (0.0, 1.0):
-                    target.yview_scroll(pixels, "units")
+                bbox = target.bbox("all")
+                if bbox is not None:
+                    content_h = bbox[3] - bbox[1]
+                    view_h = target.winfo_height()
+                    if content_h > view_h > 1:
+                        target.configure(scrollregion=bbox)
+                        target.yview_scroll(pixels, "units")
+
+    def _resolve_widget(event: tk.Event) -> tk.Misc | None:
+        widget = getattr(event, "widget", None)
+        if isinstance(widget, str):
+            with suppress(tk.TclError, KeyError):
+                widget = root.nametowidget(widget)
+        if not isinstance(widget, tk.Misc):
+            with suppress(tk.TclError):
+                widget = root.winfo_containing(event.x_root, event.y_root)
+        return widget if isinstance(widget, tk.Misc) else None
 
     def wheel(event: tk.Event) -> str | None:
-        widget = event.widget
+        widget = _resolve_widget(event)
         while isinstance(widget, tk.Misc):
             if isinstance(widget, (ttk.Combobox, ttk.Spinbox, ttk.Scrollbar)):
                 return None
-            if isinstance(widget, (tk.Text, tk.Listbox, ttk.Treeview)) and widget.yview() != (0.0, 1.0):
-                return None
+            if isinstance(widget, (tk.Text, tk.Listbox, ttk.Treeview)):
+                with suppress(tk.TclError):
+                    if widget.yview() != (0.0, 1.0):
+                        return None
             if getattr(widget, "_droidhub_scrollable", False):
                 if event.num in (4, 5):
                     pixels = -36 if event.num == 4 else 36
                 elif event.delta:
-                    pixels = -event.delta * 4 if aqua else round(-event.delta * 36 / 120)
+                    pixels = -event.delta * 6 if aqua else round(-event.delta * 36 / 120)
                 else:
                     return None
                 if aqua and event.delta:
@@ -121,7 +138,9 @@ def enable_canvas_scroll(canvas: tk.Canvas) -> None:
                             widget._droidhub_wheel_timer = widget.after(12, lambda w=widget: _flush_wheel(w))
                 else:
                     with suppress(tk.TclError):
-                        if widget.yview() != (0.0, 1.0):
+                        bbox = widget.bbox("all")
+                        if bbox is not None and (bbox[3] - bbox[1]) > widget.winfo_height() > 1:
+                            widget.configure(scrollregion=bbox)
                             widget.yview_scroll(pixels, "units")
                 return "break"
             widget = widget.master

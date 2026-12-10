@@ -128,20 +128,20 @@ class ScriptsView(ttk.Frame):
 
         self._content.bind(
             "<Configure>",
-            lambda e: self._canvas.configure(scrollregion=self._canvas.bbox("all")),
+            lambda _e: self._sync_scrollregion(),
         )
         self._window_id = self._canvas.create_window((0, 0), window=self._content, anchor=tk.NW)
         self._canvas.bind(
             "<Configure>",
-            lambda e: self._canvas.itemconfig(self._window_id, width=e.width),
+            self._on_canvas_configure,
         )
 
         self._canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
-        # 1. Первая карточка «Запуск сценария» / «Проверка готовности»
+        # 1. Карточка «Запуск сценария» (показывается, когда отчёт не открыт)
         self._build_readiness_card()
 
-        # 2. Вторая карточка «Ход и отчёт выполнения»
+        # 2. Отдельный экран «Отчёт запуска» (показывается вместо формы, когда открыт отчёт/запуск)
         self._run_report = ScriptRunReport(
             self._content,
             on_retry=self.retry_target,
@@ -149,7 +149,20 @@ class ScriptsView(ttk.Frame):
             on_resume_checkpoint=self._on_resume_checkpoint,
             on_reconcile_input=self._on_reconcile_input,
         )
-        self._run_report.pack(fill=tk.BOTH, expand=True, padx=16, pady=(6, 16))
+
+    def _on_canvas_configure(self, event: tk.Event) -> None:
+        self._canvas.itemconfig(self._window_id, width=event.width)
+        self._sync_scrollregion()
+
+    def _sync_scrollregion(self) -> None:
+        try:
+            if not self._canvas.winfo_exists():
+                return
+            bbox = self._canvas.bbox("all")
+            if bbox is not None:
+                self._canvas.configure(scrollregion=bbox)
+        except tk.TclError:
+            pass
 
     def _build_readiness_card(self) -> None:
         """Создает первую карточку: Запуск сценария / Проверка готовности."""
@@ -284,12 +297,15 @@ class ScriptsView(ttk.Frame):
         )
         self._lbl_battery_val.pack(side=tk.LEFT)
 
-        # Панель подтверждения области и запуска
-        confirm_box = ttk.Frame(self._card_readiness, style="Surface.TFrame", padding=(0, 6, 0, 0))
-        confirm_box.pack(fill=tk.X, pady=(4, 0))
+        # Панель подтверждения области и запуска (2 чистые строки: действия + предупреждение ниже)
+        confirm_box = ttk.Frame(self._card_readiness, style="Surface.TFrame", padding=(0, 10, 0, 0))
+        confirm_box.pack(fill=tk.X, pady=(6, 0))
+
+        confirm_row = ttk.Frame(confirm_box, style="Surface.TFrame")
+        confirm_row.pack(fill=tk.X)
 
         self._chk_confirm = ttk.Checkbutton(
-            confirm_box,
+            confirm_row,
             text="Подтверждаю область запуска (0 устройств)",
             variable=self._scope_confirmed_var,
             command=self._on_confirm_toggled,
@@ -297,15 +313,8 @@ class ScriptsView(ttk.Frame):
         )
         self._chk_confirm.pack(side=tk.LEFT, padx=(0, 14))
 
-        self._lbl_confirm_warning = ttk.Label(
-            confirm_box,
-            text="",
-            style="Warning.Surface.TLabel",
-        )
-        self._lbl_confirm_warning.pack(side=tk.LEFT, fill=tk.X, expand=True)
-
         self._btn_start = ttk.Button(
-            confirm_box,
+            confirm_row,
             text="Запустить проверку",
             style="Surface.Primary.TButton",
             command=self.start_run,
@@ -313,13 +322,22 @@ class ScriptsView(ttk.Frame):
         self._btn_start.pack(side=tk.RIGHT, padx=(8, 0))
 
         self._btn_cancel = ttk.Button(
-            confirm_box,
+            confirm_row,
             text="Отмена",
             style="Surface.Danger.TButton",
             command=self.cancel_run,
             state="disabled",
         )
         self._btn_cancel.pack(side=tk.RIGHT)
+
+        self._lbl_confirm_warning = ttk.Label(
+            confirm_box,
+            text="",
+            style="Warning.Surface.TLabel",
+            wraplength=680,
+            justify=tk.LEFT,
+        )
+        self._lbl_confirm_warning.pack(anchor=tk.W, fill=tk.X, pady=(6, 0))
 
     # -------------------------------------------------------------------------
     # Синхронизация и обновление состояния UI
@@ -350,55 +368,63 @@ class ScriptsView(ttk.Frame):
         return SCENARIOS[self._scenario] if self.on_start_scenario is not None else None
 
     def _build_custom_options(self, scenario: Scenario) -> None:
+        self._custom_options.columnconfigure(1, weight=1)
+        row_idx = 0
         for name, parameter in scenario.parameters.items():
-            row = ttk.Frame(self._custom_options, style="Surface.TFrame")
-            row.pack(fill=tk.X, pady=4)
             label = parameter.label or name
             if isinstance(parameter.default, bool):
-                variable = tk.BooleanVar(master=row, value=parameter.default)
-                control = ttk.Checkbutton(row, text=label, variable=variable, style="Surface.TCheckbutton")
-            elif parameter.choices is not None:
-                variable = tk.StringVar(master=row, value=str(parameter.default))
-                ttk.Label(row, text=label, style="Surface.TLabel").pack(side=tk.LEFT, padx=(0, 8))
-                control = ttk.Combobox(
-                    row,
-                    textvariable=variable,
-                    values=parameter.choices,
-                    state="readonly",
-                    style="Surface.TCombobox",
+                variable = tk.BooleanVar(master=self._custom_options, value=parameter.default)
+                control = ttk.Checkbutton(
+                    self._custom_options, text=label, variable=variable, style="Surface.TCheckbutton",
                 )
-            elif (
-                isinstance(parameter.default, int)
-                and parameter.minimum is not None
-                and parameter.maximum is not None
-            ):
-                variable = tk.StringVar(master=row, value=str(parameter.default))
-                ttk.Label(row, text=label, style="Surface.TLabel").pack(side=tk.LEFT, padx=(0, 8))
-                control = ttk.Spinbox(
-                    row,
-                    from_=parameter.minimum,
-                    to=parameter.maximum,
-                    textvariable=variable,
-                    width=8,
-                )
-                bind_edit_shortcuts(control)
+                control.grid(row=row_idx, column=0, columnspan=2, sticky=tk.W, pady=4)
             else:
-                variable = tk.StringVar(master=row, value=str(parameter.default))
-                ttk.Label(row, text=label, style="Surface.TLabel").pack(side=tk.LEFT, padx=(0, 8))
-                control = ttk.Entry(row, textvariable=variable, style="Surface.TEntry")
-                bind_edit_shortcuts(control)
+                ttk.Label(
+                    self._custom_options, text=label, style="Status.Surface.TLabel", width=24, anchor=tk.W,
+                ).grid(row=row_idx, column=0, sticky=tk.W, padx=(0, 12), pady=5)
+                field_holder = ttk.Frame(self._custom_options, style="Surface.TFrame")
+                field_holder.grid(row=row_idx, column=1, sticky=tk.W, pady=5)
+                if parameter.choices is not None:
+                    variable = tk.StringVar(master=field_holder, value=str(parameter.default))
+                    control = ttk.Combobox(
+                        field_holder,
+                        textvariable=variable,
+                        values=parameter.choices,
+                        state="readonly",
+                        style="Surface.TCombobox",
+                        width=24,
+                    )
+                elif (
+                    isinstance(parameter.default, int)
+                    and parameter.minimum is not None
+                    and parameter.maximum is not None
+                ):
+                    variable = tk.StringVar(master=field_holder, value=str(parameter.default))
+                    control = ttk.Spinbox(
+                        field_holder,
+                        from_=parameter.minimum,
+                        to=parameter.maximum,
+                        textvariable=variable,
+                        width=10,
+                    )
+                    bind_edit_shortcuts(control)
+                else:
+                    variable = tk.StringVar(master=field_holder, value=str(parameter.default))
+                    control = ttk.Entry(field_holder, textvariable=variable, style="Surface.TEntry", width=28)
+                    bind_edit_shortcuts(control)
+                control.pack(side=tk.LEFT)
             variable.trace_add("write", lambda *_: self._invalidate_confirmation())
-            control.pack(side=tk.LEFT)
             self._custom_params[name] = variable
             self._custom_controls.append(control)
             if name == "account_entry_id" and self._get_saved_account is not None:
                 picker = ttk.Button(
-                    row, text="Из Хранилища…", style="Surface.TButton",
+                    field_holder, text="Из Хранилища…", style="Surface.TButton",
                     command=lambda entry=control, field=variable: self._use_saved_account(entry, field),
                 )
                 picker.pack(side=tk.LEFT, padx=(8, 0))
                 self._custom_controls.append(picker)
-        self._custom_options.pack(fill=tk.X)
+            row_idx += 1
+        self._custom_options.pack(fill=tk.X, pady=(4, 4))
 
     def _use_saved_account(self, entry: ttk.Widget, field: tk.Variable) -> None:
         if self._get_saved_account is not None:
@@ -515,7 +541,22 @@ class ScriptsView(ttk.Frame):
     def _update_run_card(self) -> None:
         can_cancel = self._run_report.render(self._current_run, self._targets_by_id)
         self._btn_cancel.configure(state="normal" if can_cancel else "disabled")
+        # Разделяем форму запуска и экран отчёта: когда открыт отчёт или идёт запуск,
+        # показываем чистый экран отчёта целиком вместо склейки двух экранов.
+        if self._current_run is not None:
+            if self._card_readiness.winfo_manager():
+                self._card_readiness.pack_forget()
+            if not self._run_report.winfo_manager():
+                self._run_report.pack(fill=tk.BOTH, expand=True, padx=16, pady=(12, 16))
+                self._canvas.yview_moveto(0.0)
+        else:
+            if self._run_report.winfo_manager():
+                self._run_report.pack_forget()
+            if not self._card_readiness.winfo_manager():
+                self._card_readiness.pack(fill=tk.X, padx=16, pady=(12, 16))
+                self._canvas.yview_moveto(0.0)
         self._update_start_button_state()
+        self.after_idle(self._sync_scrollregion)
 
     @staticmethod
     def _plural_devices(n: int) -> str:
