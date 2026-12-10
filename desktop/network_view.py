@@ -439,11 +439,11 @@ class NetworkView(ttk.Frame):
         phone_cols = ("phone", "profile", "applied", "internet", "checked")
         self.phones_tree = ttk.Treeview(phones_panel, columns=phone_cols, show="headings", selectmode="extended")
         headings = {
-            "phone": ("Телефон", 150, 100, True, tk.W),
-            "profile": ("Выбранный профиль", 195, 130, True, tk.W),
-            "applied": ("На телефоне", 155, 115, True, tk.W),
-            "internet": ("Интернет", 160, 115, True, tk.W),
-            "checked": ("Проверено", 100, 88, False, tk.W),
+            "phone": ("Телефон", 135, 100, True, tk.W),
+            "profile": ("Выбранный профиль", 185, 130, True, tk.W),
+            "applied": ("На телефоне", 125, 100, True, tk.W),
+            "internet": ("Интернет", 125, 95, True, tk.W),
+            "checked": ("Проверено", 92, 85, False, tk.W),
         }
         for col, (title, width, minw, stretch, anchor) in headings.items():
             self.phones_tree.heading(col, text=title, anchor=anchor)
@@ -493,18 +493,21 @@ class NetworkView(ttk.Frame):
         c_cols = ("name", "protocol", "entry", "exit", "country", "active", "notes")
         self.cascades_tree = ttk.Treeview(cascades_panel, columns=c_cols, show="headings", selectmode="browse")
         c_headings = {
-            "name": ("Название", 150),
-            "protocol": ("Протокол", 100),
-            "entry": ("Мост (Entry)", 140),
-            "exit": ("Выход (Exit)", 140),
-            "country": ("Страна", 65),
-            "active": ("Активен", 65),
-            "notes": ("Заметки", 160),
+            "name": ("Название", 175, 130, True, tk.W),
+            "protocol": ("Протокол", 125, 110, False, tk.W),
+            "entry": ("Мост (Entry)", 160, 145, False, tk.W),
+            "exit": ("Выход (Exit)", 165, 150, False, tk.W),
+            "country": ("Страна", 68, 60, False, tk.CENTER),
+            "active": ("Активен", 78, 72, False, tk.CENTER),
+            "notes": ("Заметки", 260, 140, True, tk.W),
         }
-        for col, (title, width) in c_headings.items():
-            self.cascades_tree.heading(col, text=title)
-            self.cascades_tree.column(col, width=width, minwidth=50, stretch=(col in {"name", "notes"}))
-        self.cascades_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        for col, (title, width, minw, stretch, anchor) in c_headings.items():
+            self.cascades_tree.heading(col, text=title, anchor=anchor)
+            self.cascades_tree.column(col, width=width, minwidth=minw, stretch=stretch, anchor=anchor)
+        c_xscroll = ttk.Scrollbar(cascades_panel, orient=tk.HORIZONTAL, command=self.cascades_tree.xview)
+        c_xscroll.pack(side=tk.BOTTOM, fill=tk.X)
+        self.cascades_tree.configure(xscrollcommand=c_xscroll.set)
+        self.cascades_tree.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
         scrolling.attach_scrollbar(self.cascades_tree)
         self.cascades_tree.bind("<Double-1>", lambda _e: self._edit_cascade())
 

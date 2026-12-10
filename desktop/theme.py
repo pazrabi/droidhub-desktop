@@ -383,8 +383,10 @@ def install(root: tk.Tk) -> None:
         "*Menu.activeForeground": TEXT,
         "*Listbox.background": SURFACE,
         "*Listbox.foreground": TEXT,
-        "*Listbox.selectBackground": SELECTED,
+        "*Listbox.selectBackground": SURFACE_HOVER,
         "*Listbox.selectForeground": TEXT,
+        "*highlightColor": BORDER,
+        "*highlightBackground": BORDER_SUBTLE,
     }.items():
         root.option_add(pattern, value, "widgetDefault")
 
@@ -394,6 +396,12 @@ def install(root: tk.Tk) -> None:
         ".", background=BACKGROUND, foreground=TEXT, font=BODY_FONT,
         bordercolor=BORDER_SUBTLE, lightcolor=BORDER_SUBTLE, darkcolor=BORDER_SUBTLE,
         troughcolor=RECESS, focuscolor=BACKGROUND,
+    )
+    style.map(
+        ".",
+        bordercolor=[("focus", BORDER_SUBTLE)],
+        lightcolor=[("focus", BORDER_SUBTLE)],
+        darkcolor=[("focus", BORDER_SUBTLE)],
     )
 
     # Labels
@@ -534,16 +542,30 @@ def install(root: tk.Tk) -> None:
     style.layout("Workspace.TNotebook.Tab", [])
     style.configure("Workspace.TNotebook", tabmargins=0, padding=0, borderwidth=0)
 
-    # Flat Treeview inside Surface
+    # Flat Treeview inside Surface — remove clam's Treeview.field to eliminate blue focus border
+    style.layout(
+        "Treeview",
+        [("Treeview.padding", {"sticky": "nswe", "children": [
+            ("Treeview.treearea", {"sticky": "nswe"}),
+        ]})],
+    )
     style.configure(
         "Treeview", background=SURFACE, fieldbackground=SURFACE, foreground=TEXT,
         rowheight=32, borderwidth=0, relief="flat", font=BODY_FONT,
+        bordercolor=SURFACE, lightcolor=SURFACE, darkcolor=SURFACE, focuscolor=SURFACE,
     )
     style.configure(
         "Treeview.Heading", background=SURFACE, foreground=MUTED,
         font=SMALL_FONT, padding=(10, 7), relief="flat", borderwidth=0,
     )
-    style.map("Treeview", background=[("selected", SURFACE_HOVER)], foreground=[("selected", TEXT)])
+    style.map(
+        "Treeview",
+        background=[("selected", SURFACE_HOVER)],
+        foreground=[("selected", TEXT)],
+        bordercolor=[("focus", SURFACE), ("active", SURFACE)],
+        lightcolor=[("focus", SURFACE)],
+        darkcolor=[("focus", SURFACE)],
+    )
     style.map("Treeview.Heading", background=[("active", RAISED), ("pressed", SURFACE_HOVER)])
 
     style.configure(
