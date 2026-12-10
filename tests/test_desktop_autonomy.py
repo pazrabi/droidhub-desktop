@@ -1,4 +1,5 @@
 from datetime import datetime
+from types import SimpleNamespace
 from unittest.mock import Mock
 from zoneinfo import ZoneInfo
 
@@ -11,6 +12,43 @@ def test_daily_schedule_with_overnight_window():
     zone = ZoneInfo('Europe/Samara')
     assert job.slot(datetime(2026, 12, 7, 0, 5, tzinfo=zone), grace_seconds=180) == '2026-12-07-5'
     assert job.slot(datetime(2026, 12, 7, 1, 0, tzinfo=zone), grace_seconds=180) is None
+
+
+def test_missing_previous_run_does_not_repeat_before_next_slot(monkeypatch, tmp_path):
+    job = Schedule.parse({'id': 'maint', 'serial': 'A', 'every_seconds': 60})
+    state = {'maint': {'slot': 'i1', 'run_id': 'missing'}}
+    start = Mock(return_value='next-run')
+    monkeypatch.setattr('desktop.autonomy.start_run', start)
+    monkeypatch.setattr('desktop.autonomy.read_run', lambda *args: None)
+    args = (set(), tmp_path / 'journal', '/test/adb')
+    _advance_job(job, state, 'i1', *args, 75, window_open=True, persist=lambda: None)
+    assert state['maint']['result'] == 'RUN_MISSING'
+    assert state['maint']['done']
+    start.assert_not_called()
+    _advance_job(job, state, 'i2', *args, 120, window_open=True, persist=lambda: None)
+    assert state['maint']['run_id'] == 'next-run'
+    start.assert_called_once()
+
+
+def test_scheduled_input_captures_fresh_usb_scope(monkeypatch, tmp_path):
+    job = Schedule.parse({'id': 'write', 'serial': 'A', 'scenario': 'google_warmup',
+                          'params': {'account_entry_id': 'a' * 32}, 'every_seconds': 60})
+    state = {}
+    start = Mock(return_value='run')
+    monkeypatch.setattr('desktop.autonomy.start_run', start)
+    instance_a, instance_b = 'a' * 64, 'b' * 64
+    instance = Mock(side_effect=[instance_a, instance_b, instance_b, instance_b])
+    probe = Mock()
+    probe.check_transport.return_value = SimpleNamespace(transport_id='7')
+    monkeypatch.setattr('desktop.autonomy.local_adb_server_instance', instance)
+    monkeypatch.setattr('desktop.autonomy.USBReadinessProbe', lambda _adb: probe)
+    args = (set(), tmp_path / 'journal', '/test/adb')
+    _advance_job(job, state, 'i1', *args, 75, window_open=True, persist=lambda: None)
+    start.assert_not_called()
+    _advance_job(job, state, 'i1', *args, 105, window_open=True, persist=lambda: None)
+    start.assert_called_once()
+    assert start.call_args.kwargs['transport_ids'] == {'A': '7'}
+    assert start.call_args.kwargs['execution_plan']['adb_server_instance'] == instance_b
 
 
 def test_retry_is_bounded_and_stops_for_manual_reconciliation(monkeypatch, tmp_path):
@@ -53,7 +91,6 @@ def test_calendar_dates_bound_schedule_only_when_configured():
 
 def test_autonomy_tick_dispatches_due_google_warmup_plan(monkeypatch, tmp_path):
     import json
-    from types import SimpleNamespace
     from desktop.autonomy import _tick
     from desktop.autonomy_config import AutonomyConfig
 
@@ -91,6 +128,10 @@ def test_autonomy_tick_dispatches_due_google_warmup_plan(monkeypatch, tmp_path):
     assert dispatched.call_args.kwargs['ready_devices'] == {'USB_1': ('t-11', 'inst-1')}
 
     dispatched.reset_mock()
+    _tick(config, state, tmp_path / 'script-runs.sqlite3', '/test/adb', None, lambda: None,
+          dispatch_saved_plans=False)
+    dispatched.assert_not_called()
+
     monkeypatch.setattr('desktop.autonomy.local_adb_server_instance', lambda timeout=2.0: None)
     _tick(config, state, tmp_path / 'script-runs.sqlite3', '/test/adb', None, lambda: None)
     dispatched.assert_not_called()

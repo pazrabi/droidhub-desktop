@@ -94,6 +94,43 @@ class TestScriptsView(unittest.TestCase):
         self.assertEqual(str(self.view._btn_cancel.cget("state")), "disabled")
         self.assertFalse(self.view.is_partial_summary_visible())
 
+    def test_compact_report_scrolls_with_trackpad_and_scrollbar(self) -> None:
+        window = tk.Toplevel(self.root)
+        self.addCleanup(window.destroy)
+        window.geometry("760x300")
+        view = ScriptsView(window, on_start=self.on_start_mock, on_cancel=self.on_cancel_mock,
+                           on_retry=self.on_retry_mock)
+        view.pack(fill=tk.BOTH, expand=True)
+        view.set_run({
+            "run_id": "test-run", "scenario": "full_diagnostics", "status": "succeeded",
+            "targets": [
+                {"device_id": f"phone-{i}", "status": "succeeded",
+                 "result": {"status": "succeeded", "steps": [
+                     {"id": step, "status": "succeeded"} for step in ("battery", "frame", "network")
+                 ]}}
+                for i in range(12)
+            ],
+        })
+        self.root.update()
+        canvas = view._canvas
+        self.assertLess(canvas.yview()[1], 1)
+        self.assertTrue(view._scrollbar.winfo_ismapped())
+        report_label = view._run_report._lbl_run_status
+        if self.root.tk.call("tk", "windowingsystem") == "aqua":
+            before = canvas.yview()[0]
+            try:
+                report_label.event_generate("<TouchpadScroll>", delta=0xFFB0, x=2, y=2)
+            except tk.TclError:
+                pass  # Older Aqua Tk has no separate precise-scroll event.
+            else:
+                window.after(30, window.quit)
+                window.mainloop()
+                self.assertGreater(canvas.yview()[0], before)
+        self.root.tk.call(view._scrollbar.cget("command"), "moveto", 1)
+        self.root.update()
+        self.assertEqual(canvas.yview()[1], 1)
+        self.assertTrue(view._scrollbar.winfo_ismapped())
+
     # -------------------------------------------------------------------------
     # 2. Подтверждение области запуска (Scope confirmation)
     # -------------------------------------------------------------------------

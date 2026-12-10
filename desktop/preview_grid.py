@@ -267,6 +267,11 @@ class PreviewGrid(tk.Frame):
     def _bind_scroll(self, widget: tk.Misc) -> None:
         for sequence in ("<Button-4>", "<Button-5>", "<MouseWheel>"):
             widget.bind(sequence, self._on_mousewheel, add="+")
+        if self._pixel_scroll:
+            try:
+                widget.bind("<TouchpadScroll>", self._on_touchpad_scroll, add="+")
+            except tk.TclError:
+                pass  # Older Aqua Tk sends MouseWheel instead.
         for child in widget.winfo_children():
             self._bind_scroll(child)
 
@@ -282,15 +287,25 @@ class PreviewGrid(tk.Frame):
             step = 24 if self._pixel_scroll else 1
             self._canvas.yview_scroll(-step if event.num == 4 else step, "units")
         elif event.delta and self._pixel_scroll:
-            self._pending_scroll_px -= event.delta * _MACOS_SCROLL_GAIN
-            if self._scroll_after_id is None:
-                self._scroll_after_id = self.after(_MACOS_SCROLL_BATCH_MS, self._flush_scroll)
+            self._queue_scroll(-event.delta * _MACOS_SCROLL_GAIN)
         elif event.delta:
             steps = max(1, abs(event.delta) // 120)
             self._canvas.yview_scroll(-steps if event.delta > 0 else steps, "units")
         else:
             return None
         return "break"
+
+    def _on_touchpad_scroll(self, event: tk.Event) -> str | None:
+        pixels = scrolling.touchpad_pixels(event.delta)
+        if pixels:
+            self._queue_scroll(pixels)
+            return "break"
+        return None
+
+    def _queue_scroll(self, pixels: int) -> None:
+        self._pending_scroll_px += pixels
+        if self._scroll_after_id is None:
+            self._scroll_after_id = self.after(_MACOS_SCROLL_BATCH_MS, self._flush_scroll)
 
     def _on_cards_configure(self, event: tk.Event) -> None:
         self._canvas.configure(scrollregion=self._canvas.bbox("all"))

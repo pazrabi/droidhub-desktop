@@ -1,4 +1,4 @@
-"""Transient overlay scrollbars and smooth wheel/trackpad scrolling."""
+"""Overlay scrollbars and smooth wheel/trackpad scrolling."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from tkinter import ttk
 
 
 def attach_scrollbar(widget: tk.Widget) -> ttk.Scrollbar:
-    """Overlay a thin scrollbar during scroll movement without resizing content."""
+    """Keep the scrollbar reachable whenever part of the content is hidden."""
     bar = ttk.Scrollbar(
         widget,
         orient=tk.VERTICAL,
@@ -16,54 +16,31 @@ def attach_scrollbar(widget: tk.Widget) -> ttk.Scrollbar:
         style="Overlay.Vertical.TScrollbar",
         takefocus=False,
     )
-    first_visible = 0.0
-    visible = False
-    hide_timer: str | None = None
+    visible_range = (0.0, 1.0)
 
-    def cancel() -> None:
-        nonlocal hide_timer
-        if hide_timer is not None:
-            with suppress(tk.TclError):
-                bar.after_cancel(hide_timer)
-            hide_timer = None
-
-    def hide(_event: tk.Event | None = None) -> None:
-        nonlocal visible
-        cancel()
-        if visible:
-            visible = False
-            with suppress(tk.TclError):
-                bar.place_forget()
-
-    def schedule_hide(_event: tk.Event | None = None) -> None:
-        nonlocal hide_timer
-        cancel()
-        with suppress(tk.TclError):
-            hide_timer = bar.after(900, hide)
+    def show_if_needed(_event: tk.Event | None = None) -> None:
+        if visible_range == (0.0, 1.0) or not widget.winfo_ismapped():
+            bar.place_forget()
+        elif not bar.place_info():
+            bar.place(relx=1.0, x=-2, rely=0.0, y=2, relheight=1.0, height=-4, width=8, anchor="ne")
+            bar.lift()
 
     def update(first: str, last: str) -> None:
-        nonlocal first_visible, visible
-        first_f, last_f = float(first), float(last)
+        nonlocal visible_range
+        visible_range = float(first), float(last)
         with suppress(tk.TclError):
-            bar.set(first_f, last_f)
-        moved = first_visible != first_f
-        first_visible = first_f
-        if first_f <= 0.0 and last_f >= 1.0:
-            hide()
-        elif moved and widget.winfo_ismapped():
-            if not visible:
-                visible = True
-                with suppress(tk.TclError):
-                    bar.place(relx=1.0, x=-2, rely=0.0, y=2, relheight=1.0, height=-4, width=6, anchor="ne")
-                    bar.lift()
-            schedule_hide()
+            bar.set(*visible_range)
+            show_if_needed()
 
     widget.configure(yscrollcommand=update)
-    widget.bind("<Unmap>", hide, add="+")
-    bar.bind("<Destroy>", lambda _event: cancel(), add="+")
-    bar.bind("<Enter>", lambda _event: cancel(), add="+")
-    bar.bind("<Leave>", schedule_hide, add="+")
+    widget.bind("<Map>", show_if_needed, add="+")
     return bar
+
+
+def touchpad_pixels(delta: int) -> int:
+    """Decode Tk 9 Aqua's signed vertical delta from the low half of %D."""
+    vertical = delta & 0xFFFF
+    return 0x10000 - vertical if vertical & 0x8000 else -vertical
 
 
 def enable_canvas_scroll(canvas: tk.Canvas) -> None:
@@ -115,7 +92,16 @@ def enable_canvas_scroll(canvas: tk.Canvas) -> None:
                 widget = root.winfo_containing(event.x_root, event.y_root)
         return widget if isinstance(widget, tk.Misc) else None
 
-    def wheel(event: tk.Event) -> str | None:
+    def wheel(event: tk.Event, *, precise: bool = False) -> str | None:
+        if precise:
+            pixels = touchpad_pixels(event.delta)
+        elif event.num in (4, 5):
+            pixels = -36 if event.num == 4 else 36
+        else:
+            pixels = -event.delta * 6 if aqua else round(-event.delta * 36 / 120)
+        if not pixels:
+            return None
+
         widget = _resolve_widget(event)
         while isinstance(widget, tk.Misc):
             if isinstance(widget, (ttk.Combobox, ttk.Spinbox, ttk.Scrollbar)):
@@ -125,13 +111,7 @@ def enable_canvas_scroll(canvas: tk.Canvas) -> None:
                     if widget.yview() != (0.0, 1.0):
                         return None
             if getattr(widget, "_droidhub_scrollable", False):
-                if event.num in (4, 5):
-                    pixels = -36 if event.num == 4 else 36
-                elif event.delta:
-                    pixels = -event.delta * 6 if aqua else round(-event.delta * 36 / 120)
-                else:
-                    return None
-                if aqua and event.delta:
+                if aqua and (precise or event.delta):
                     widget._droidhub_wheel_pending = getattr(widget, "_droidhub_wheel_pending", 0) + pixels
                     if getattr(widget, "_droidhub_wheel_timer", None) is None:
                         with suppress(tk.TclError):
@@ -149,3 +129,6 @@ def enable_canvas_scroll(canvas: tk.Canvas) -> None:
     for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
         with suppress(tk.TclError):
             root.bind_all(sequence, wheel, add="+")
+    if aqua:
+        with suppress(tk.TclError):
+            root.bind_all("<TouchpadScroll>", lambda event: wheel(event, precise=True), add="+")

@@ -26,6 +26,7 @@ from desktop.network_service import V2BOX_PACKAGE
 from desktop.network_store import NetworkStore
 from desktop.readiness_scenario import ProbeError, TIMEOUT
 from desktop.readiness_usb_probe import USBReadinessProbe
+from desktop.scenario_registry import SCENARIOS
 from desktop.scenario_worker import read_run, start_run
 from desktop.telegram_notifications import TelegramError, load_destination
 from desktop.usb_proxy import validate_proxy_endpoint
@@ -103,7 +104,12 @@ def _advance_job(job, state, slot, issues, database, adb_path, now, *, window_op
     current = state.get(job.id)
     if current and current.get('run_id'):
         report = read_run(database, current['run_id'])
-        if report is None or report['status'] in {'running', 'queued'}:
+        if report is None:
+            current.update(run_id=None, done=True, result='RUN_MISSING')
+            _LOG.warning('Запуск расписания %s отсутствует в журнале. Повтор пропущен.', job.id)
+            persist()
+            return
+        if report['status'] in {'running', 'queued'}:
             return
         result = report['targets'][0].get('result') or {}
         retryable = result.get('safe_retry') and (
@@ -131,16 +137,26 @@ def _advance_job(job, state, slot, issues, database, adb_path, now, *, window_op
     identity = json.dumps([job.id, job.serial, job.scenario, job.params, current['slot'], current['attempt']], sort_keys=True)
     request_id = 'autonomy-' + sha256(identity.encode()).hexdigest()
     try:
+        scope = {}
+        if 'usb_input' in SCENARIOS[job.scenario].required_capabilities:
+            instance = local_adb_server_instance(timeout=2.0)
+            transport = USBReadinessProbe(adb_path).check_transport(job.serial, timeout=3).transport_id
+            if instance is None or local_adb_server_instance(timeout=2.0) != instance:
+                raise RuntimeError('Экземпляр ADB изменился во время проверки расписания.')
+            scope = {
+                'transport_ids': {job.serial: transport},
+                'execution_plan': {'route': 'usb', 'excluded': [], 'adb_server_instance': instance},
+            }
         current['run_id'] = start_run(database, [job.serial], scenario=job.scenario,
-                                      request_id=request_id, adb_path=adb_path, **job.params)
-    except (OSError, RuntimeError, sqlite3.Error, ValueError):
+                                      request_id=request_id, adb_path=adb_path, **scope, **job.params)
+    except (OSError, RuntimeError, sqlite3.Error, ValueError, ProbeError):
         # Avoid replaying an acknowledged submission with another ID.
         current['retry_at'] = now + 30
         _LOG.warning('Временно не удалось запустить расписание %s.', job.id)
     persist()
 
 
-def _tick(config, state, database, adb_path, hub_check, persist) -> None:
+def _tick(config, state, database, adb_path, hub_check, persist, *, dispatch_saved_plans=True) -> None:
     now = int(time())
     local = datetime.fromtimestamp(now, config.zone)
     networks, journal = NetworkStore(), device_input_journal()
@@ -183,7 +199,8 @@ def _tick(config, state, database, adb_path, hub_check, persist) -> None:
         current_slot = job.slot(local, grace_seconds=max(180, 2 * config.poll_seconds))
         _advance_job(job, state['jobs'], current_slot, issues[job.serial], database, adb_path, now,
                      window_open=job.is_active(local), persist=persist)
-    _dispatch_due_warmups(database, adb_path, config, issues, networks, journal, local)
+    if dispatch_saved_plans:
+        _dispatch_due_warmups(database, adb_path, config, issues, networks, journal, local)
     state['checked_at'] = local.isoformat()
 
 
@@ -228,25 +245,31 @@ def main(argv=None, *, hub_check=None, default_adb: Path | None = None) -> int:
     parser = ArgumentParser(description='Локальный планировщик и Watchdog DroidHub')
     parser.add_argument('--config', type=Path, default=directory / 'autonomy.json')
     parser.add_argument('--database', type=Path, default=directory / 'script-runs.sqlite3')
+    parser.add_argument('--state', type=Path, help='Путь к состоянию отдельного фонового запуска.')
+    parser.add_argument('--skip-saved-plans', action='store_true',
+                        help='Выполнять только явно заданные расписания.')
     parser.add_argument('--adb', type=Path, default=default_adb)
     parser.add_argument('--once', action='store_true')
     parser.add_argument('--validate', action='store_true')
     args = parser.parse_args(argv)
-    state_path = directory / 'autonomy-state.json'
+    default_state = (directory / 'autonomy-state.json').resolve()
+    state_path = args.state.expanduser().resolve() if args.state else default_state
+    lock_path = directory / 'autonomy.lock' if state_path == default_state else state_path.with_suffix('.lock')
     try:
         config = AutonomyConfig.load(args.config)
         if args.validate:
             print(f'Расписаний: {len(config.schedules)}. Устройств: {len(config.devices)}.')
             return 0
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with claim_file_lock(directory / 'autonomy.lock'):
+        state_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with claim_file_lock(lock_path):
             state = json.loads(state_path.read_text()) if state_path.exists() else {'alerts': [], 'jobs': {}}
             def persist():
                 _save_state(state_path, state)
 
             while True:
                 adb = find_adb(str(args.adb) if args.adb else None)
-                _tick(config, state, args.database, adb.path if adb.found else None, hub_check, persist)
+                _tick(config, state, args.database, adb.path if adb.found else None, hub_check, persist,
+                      dispatch_saved_plans=not args.skip_saved_plans)
                 persist()
                 if args.once:
                     return 0
