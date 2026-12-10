@@ -2111,6 +2111,8 @@ def dispatch_due_warmup_plans(
     plans_path: str | Path | None = None,
     now: datetime | None = None,
     starter: Callable[..., str] | None = None,
+    env_overrides_by_serial: dict[str, dict[str, str]] | None = None,
+    errors_out: dict[str, str] | None = None,
 ) -> list[str]:
     """Автоматически запускает очередной день для многодневных планов прогрева на готовых USB-телефонах."""
     if not ready_devices:
@@ -2130,8 +2132,9 @@ def dispatch_due_warmup_plans(
 
     busy = set(busy_serials or ())
     active_accounts: set[str] = set()
+    latest_by_plan: dict[tuple[str, str], dict] = {}
     try:
-        active_runs, _ = list_scenario_activity(
+        active_runs, latest_by_plan = list_scenario_activity(
             journal, plan_accounts={str(plan["account_entry_id"]) for plan in due},
         )
         for run in active_runs:
@@ -2154,12 +2157,30 @@ def dispatch_due_warmup_plans(
         serial = str(plan["device_id"])
         if account_id in active_accounts or serial in busy or serial not in ready_devices:
             continue
+        recent = latest_by_plan.get((account_id, serial))
+        if (
+            recent
+            and recent.get("status") in {"failed", "partial"}
+            and recent.get("code") != "WARMUP_DAY_COOLDOWN"
+            and recent.get("created_at") is not None
+        ):
+            recent_day = datetime.fromtimestamp(float(recent["created_at"]) / 1000.0).astimezone().date().isoformat()
+            if recent_day == today_str:
+                if errors_out is not None:
+                    errors_out[serial] = "Предыдущая попытка сегодня завершилась сбоем — откройте отчёт или нажмите «Запустить день»."
+                continue
         transport_id, adb_instance = ready_devices[serial]
+        if not adb_instance:
+            msg = "ADB не подтвердил экземпляр USB-сервера."
+            _LOG.warning("Автозапуск для %s отложен: %s", serial, msg)
+            if errors_out is not None:
+                errors_out[serial] = msg
+            continue
         next_day = int(plan.get("completed_days", 0)) + 1
-        exec_plan: dict = {"route": "usb", "excluded": []}
-        if adb_instance is not None:
-            exec_plan["adb_server_instance"] = adb_instance
+        exec_plan: dict = {"route": "usb", "excluded": [], "adb_server_instance": adb_instance}
         request_id = f"warmup-plan-{account_id}-d{next_day}-{today_str}"
+        extra_env = env_overrides_by_serial.get(serial) if env_overrides_by_serial else None
+        extra_kw: dict = {"env_overrides": extra_env} if extra_env else {}
         try:
             run_id = launch(
                 journal,
@@ -2175,9 +2196,12 @@ def dispatch_due_warmup_plans(
                 auth_route=str(plan.get("auth_route") or "android_settings"),
                 strict_env=bool(plan.get("strict_env", True)),
                 tg_notify=bool(plan.get("tg_notify", True)),
+                **extra_kw,
             )
         except (OSError, RuntimeError, sqlite3.Error, ValueError) as exc:
             _LOG.warning("Автозапуск дня %s для %s отложен: %s", next_day, serial, exc)
+            if errors_out is not None:
+                errors_out[serial] = str(exc)
             continue
         launched_ids.append(run_id)
         busy.add(serial)

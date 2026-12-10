@@ -46,6 +46,24 @@ HISTORY_PAGE_SIZE = 50
 _LEGACY_DIAGNOSTICS = {"diagnostics", READINESS, USB_DIAGNOSTICS, PHONE_DIAGNOSTICS, "settings_check"}
 
 
+def _dispatch_warmup_batch(
+    journal_path,
+    *,
+    adb_path: str | None,
+    ready_devices: dict[str, tuple[str, str | None]],
+    env_overrides_by_serial: dict[str, dict[str, str]] | None = None,
+) -> tuple[list[str], dict[str, str]]:
+    errors: dict[str, str] = {}
+    launched = dispatch_due_warmup_plans(
+        journal_path,
+        adb_path=adb_path,
+        ready_devices=ready_devices,
+        env_overrides_by_serial=env_overrides_by_serial,
+        errors_out=errors,
+    )
+    return launched, errors
+
+
 class ScenarioSection:
     """Выбор USB-целей, запуск сценариев, история и повторы."""
 
@@ -55,8 +73,9 @@ class ScenarioSection:
         self._activity_future: Future[ScenarioActivity] | None = None
         self._activity_timer: str | None = None
         self._warmup_auto_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="WarmupAuto")
-        self._warmup_auto_future: Future[list[str]] | None = None
+        self._warmup_auto_future: Future[tuple[list[str], dict[str, str]]] | None = None
         self._warmup_auto_timer: str | None = None
+        self._warmup_auto_errors: dict[str, str] = {}
         self._confirmed_script_scope: tuple[dict[str, str], str | None] | None = None
         self._confirmed_script_exclusions: list[dict[str, str]] = []
         self._readiness_start: Future[str] | None = None
@@ -177,6 +196,8 @@ class ScenarioSection:
     def _refresh_activity_now(self) -> None:
         self._stop_activity_poll()
         self._poll_activity()
+        if self._warmup_auto_future is None:
+            self._schedule_warmup_auto_dispatch(250)
 
     def _poll_activity(self) -> None:
         self._activity_timer = None
@@ -199,7 +220,8 @@ class ScenarioSection:
                     device = self.preview_grid.get_device(serial)
                     if device is not None:
                         names[serial] = device.name or device.model or serial
-                self.active_scenarios_view.set_activity(activity, names)
+                blockers = self._collect_warmup_auto_blockers(activity)
+                self.active_scenarios_view.set_activity(activity, names, blockers)
             self._activity_timer = self.root.after(2000, self._poll_activity)
             return
         self._activity_timer = self.root.after(100, self._poll_activity)
@@ -207,15 +229,53 @@ class ScenarioSection:
     def _open_active_run(self, run_id: str) -> None:
         self._open_saved_run(run_id, on_error=self.active_scenarios_view.set_error)
 
-    def _schedule_warmup_auto_dispatch(self, delay_ms: int = 60000) -> None:
+    def _schedule_warmup_auto_dispatch(self, delay_ms: int = 15000) -> None:
         self._stop_warmup_auto_poll()
         if not self._is_closing and getattr(self, "root", None) is not None:
             self._warmup_auto_timer = self.root.after(delay_ms, self._poll_warmup_auto_dispatch)
+
+    def _trigger_warmup_auto_dispatch(self) -> None:
+        if self._is_closing or getattr(self, "root", None) is None or self._warmup_auto_future is not None:
+            return
+        self._stop_warmup_auto_poll()
+        self._poll_warmup_auto_dispatch()
 
     def _stop_warmup_auto_poll(self) -> None:
         if self._warmup_auto_timer is not None:
             self.root.after_cancel(self._warmup_auto_timer)
             self._warmup_auto_timer = None
+
+    def _collect_warmup_auto_blockers(self, activity: ScenarioActivity) -> dict[str, str]:
+        blockers: dict[str, str] = {}
+        for row in activity.rows:
+            if row.target_days is None or row.paused or not row.auto_continue or row.status in {"running", "queued"}:
+                continue
+            for serial in row.devices:
+                if serial in blockers:
+                    continue
+                usb_reason = self._scenario_usb_blocker(serial)
+                if usb_reason is not None:
+                    blockers[serial] = usb_reason
+                    continue
+                try:
+                    if device_input_journal().pending(serial) is not None:
+                        blockers[serial] = "USB-ввод заблокирован предыдущим сбоем. Запустите диагностику."
+                        continue
+                except InputJournalError:
+                    pass
+                if serial in self._warmup_auto_errors:
+                    blockers[serial] = self._warmup_auto_errors[serial]
+        return blockers
+
+    def _silent_telegram_env(self) -> dict[str, str] | None:
+        try:
+            dest = load_destination(allow_prompt=False)
+        except TelegramError:
+            return None
+        return {
+            "DROIDHUB_TELEGRAM_BOT_TOKEN": dest.token,
+            "DROIDHUB_TELEGRAM_CHAT_ID": dest.chat_id,
+        }
 
     def _collect_ready_usb_devices(self) -> dict[str, tuple[str, str | None]]:
         if self._usb_inventory_state != "ok" or not hasattr(self, "park_view"):
@@ -237,30 +297,45 @@ class ScenarioSection:
         future = self._warmup_auto_future
         if future is None:
             ready = self._collect_ready_usb_devices()
+            valid_ready: dict[str, tuple[str, str | None]] = {}
+            for serial, (transport, instance) in ready.items():
+                if instance is None:
+                    self._warmup_auto_errors[serial] = "ADB не подтвердил экземпляр USB-сервера."
+                else:
+                    if self._warmup_auto_errors.get(serial) == "ADB не подтвердил экземпляр USB-сервера.":
+                        self._warmup_auto_errors.pop(serial, None)
+                    valid_ready[serial] = (transport, instance)
             adb = self.controller.adb_info
-            if ready and adb.found:
+            if valid_ready and adb.found:
+                tg_env = self._silent_telegram_env()
+                env_map = {serial: dict(tg_env) for serial in valid_ready} if tg_env else None
                 self._warmup_auto_future = self._warmup_auto_worker.submit(
-                    dispatch_due_warmup_plans,
+                    _dispatch_warmup_batch,
                     self._readiness_journal_path(),
                     adb_path=adb.path,
-                    ready_devices=ready,
+                    ready_devices=valid_ready,
+                    env_overrides_by_serial=env_map,
                 )
                 self._warmup_auto_timer = self.root.after(200, self._poll_warmup_auto_dispatch)
                 return
-            self._schedule_warmup_auto_dispatch(60000)
+            self._schedule_warmup_auto_dispatch(15000)
             return
         if not future.done():
             self._warmup_auto_timer = self.root.after(200, self._poll_warmup_auto_dispatch)
             return
         self._warmup_auto_future = None
         try:
-            launched = future.result()
+            launched, errors = future.result()
         except Exception as exc:
-            logger.debug("Ошибка автозапуска дневного прогрева: %s", exc)
+            logger.warning("Ошибка автозапуска дневного прогрева: %s", exc)
         else:
+            for serial in list(self._warmup_auto_errors):
+                if serial not in errors and self._warmup_auto_errors[serial] != "ADB не подтвердил экземпляр USB-сервера.":
+                    self._warmup_auto_errors.pop(serial, None)
+            self._warmup_auto_errors.update(errors)
             if launched:
                 self._refresh_activity_now()
-        self._schedule_warmup_auto_dispatch(60000)
+        self._schedule_warmup_auto_dispatch(15000)
 
     def _run_warmup_plan_now(self, account_id: str, _row) -> None:
         if self._readiness_start is not None or self._readiness_poll_timer is not None:
@@ -314,12 +389,15 @@ class ScenarioSection:
         self._finish_readiness_start()
 
     def _toggle_warmup_plan_pause(self, account_id: str, row) -> None:
+        was_paused = bool(row.paused)
         try:
-            GoogleWarmupPlanStore().set_paused(account_id, paused=not bool(row.paused))
+            GoogleWarmupPlanStore().set_paused(account_id, paused=not was_paused)
         except WarmupPlanStoreError as exc:
             self.active_scenarios_view.set_error(str(exc))
             return
         self._refresh_activity_now()
+        if was_paused:
+            self._trigger_warmup_auto_dispatch()
 
     def _cancel_warmup_plan(self, account_id: str, row) -> None:
         if not messagebox.askyesno(

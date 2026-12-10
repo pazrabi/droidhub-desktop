@@ -583,6 +583,20 @@ class TestWarmupHelpersAndGuards(unittest.TestCase):
             self.assertEqual(launched[0][1]["account_entry_id"], entry_id)
             self.assertEqual(launched[0][1]["target_days"], 14)
 
+            # Отсутствующий экземпляр ADB не вызывает starter и возвращает явную причину
+            missing_errors: dict[str, str] = {}
+            missing_ids = dispatch_due_warmup_plans(
+                journal,
+                adb_path="/tmp/adb",
+                ready_devices={"DEV_AUTO": ("t-99", None)},
+                plans_path=plans_file,
+                now=future_time,
+                starter=fake_starter,
+                errors_out=missing_errors,
+            )
+            self.assertEqual(missing_ids, [])
+            self.assertIn("DEV_AUTO", missing_errors)
+
             # Отмена убирает план из незавершённых и позволяет сразу начать новый план с дня 1
             store.cancel_plan(entry_id)
             self.assertEqual(store.unfinished(), [])

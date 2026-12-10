@@ -1,6 +1,6 @@
 """Scripts landing page for running, queued and unfinished scenarios."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 import tkinter as tk
 from tkinter import ttk
 
@@ -29,6 +29,18 @@ def _time(value: str) -> str:
         return ''
 
 
+def _is_auto_due(value: str) -> bool:
+    if not value:
+        return False
+    try:
+        target = datetime.fromisoformat(value)
+    except ValueError:
+        return False
+    if target.tzinfo is None:
+        target = target.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) >= target.astimezone(timezone.utc)
+
+
 class ActiveScenariosView(ttk.Frame):
     def __init__(
         self,
@@ -48,6 +60,7 @@ class ActiveScenariosView(ttk.Frame):
         self._on_cancel_plan = on_cancel_plan
         self._rows: dict[str, ActiveScenario] = {}
         self._names: dict[str, str] = {}
+        self._auto_blockers: dict[str, str] = {}
         self._activity = None
 
         toolbar = ttk.Frame(self)
@@ -94,11 +107,20 @@ class ActiveScenariosView(ttk.Frame):
         self.tree.bind('<Return>', lambda _event: self.open_selected())
         self._sync_selection()
 
-    def set_activity(self, activity: ScenarioActivity, names: dict[str, str]) -> None:
+    def set_activity(
+        self,
+        activity: ScenarioActivity,
+        names: dict[str, str],
+        auto_blockers: dict[str, str] | None = None,
+    ) -> None:
         self.set_error(activity.warning)
+        blockers = {k: v for k, v in (auto_blockers or {}).items() if v}
         if activity == self._activity and names == self._names:
+            if blockers != self._auto_blockers:
+                self._auto_blockers = blockers
+                self._sync_selection()
             return
-        self._activity, self._names = activity, names
+        self._activity, self._names, self._auto_blockers = activity, names, blockers
         selected = self.tree.selection()
         self._rows = {row.key: row for row in activity.rows}
         self.tree.delete(*self.tree.get_children())
@@ -169,6 +191,20 @@ class ActiveScenariosView(ttk.Frame):
                     parts.append('Автопродолжение включено.')
                 elif row.status in {'waiting', 'waiting_day'}:
                     parts.append('Следующий сеанс запускается вручную.')
+                if (
+                    row.auto_continue
+                    and not row.paused
+                    and row.status not in {'paused', 'running', 'queued'}
+                    and _is_auto_due(row.next_session_at)
+                ):
+                    reason = next(
+                        (self._auto_blockers[serial].strip() for serial in row.devices if self._auto_blockers.get(serial, '').strip()),
+                        '',
+                    )
+                    if reason:
+                        parts.append(f'Автозапуск ждёт: {reason}')
+                    elif row.status == 'attention':
+                        parts.append('Требует внимания — откройте отчёт или нажмите «Запустить день».')
                 text = '   '.join(parts)
             elif row.schedule_note:
                 text = row.schedule_note

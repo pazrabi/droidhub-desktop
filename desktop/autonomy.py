@@ -12,6 +12,7 @@ import sqlite3
 from tempfile import NamedTemporaryFile
 from time import sleep, time
 
+from desktop.adb_server_instance import local_adb_server_instance
 from desktop.autonomy_config import AutonomyConfig
 from desktop.binaries import find_adb
 from desktop.device_input import device_input_journal
@@ -196,6 +197,9 @@ def _dispatch_due_warmups(database, adb_path, config, issues, networks, journal,
         return
     if not due:
         return
+    instance_before = local_adb_server_instance(timeout=2.0)
+    if instance_before is None:
+        return
     probe = USBReadinessProbe(adb_path)
     ready_devices: dict[str, tuple[str, str | None]] = {}
     for plan in due:
@@ -210,7 +214,9 @@ def _dispatch_due_warmups(database, adb_path, config, issues, networks, journal,
             transport = probe.check_transport(serial, timeout=3).transport_id
         except (ProbeError, InputJournalError, OSError):
             continue
-        ready_devices[serial] = (transport, None)
+        if local_adb_server_instance(timeout=2.0) != instance_before:
+            return
+        ready_devices[serial] = (transport, instance_before)
     if ready_devices:
         dispatch_due_warmup_plans(
             database, adb_path=adb_path, ready_devices=ready_devices, plans_path=plans_path, now=local,

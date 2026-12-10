@@ -74,6 +74,7 @@ def test_autonomy_tick_dispatches_due_google_warmup_plan(monkeypatch, tmp_path):
     fake_probe = Mock()
     fake_probe.check_transport.return_value = SimpleNamespace(transport_id='t-11')
     monkeypatch.setattr('desktop.autonomy.USBReadinessProbe', lambda _adb: fake_probe)
+    monkeypatch.setattr('desktop.autonomy.local_adb_server_instance', lambda timeout=2.0: 'inst-1')
     monkeypatch.setattr('desktop.autonomy.device_input_journal', lambda: SimpleNamespace(pending=lambda _s: None))
     dispatched = Mock(return_value=['run-warmup-day2'])
     monkeypatch.setattr('desktop.autonomy.dispatch_due_warmup_plans', dispatched)
@@ -87,4 +88,9 @@ def test_autonomy_tick_dispatches_due_google_warmup_plan(monkeypatch, tmp_path):
     _tick(config, state, tmp_path / 'script-runs.sqlite3', '/test/adb', None, lambda: None)
 
     dispatched.assert_called_once()
-    assert dispatched.call_args.kwargs['ready_devices'] == {'USB_1': ('t-11', None)}
+    assert dispatched.call_args.kwargs['ready_devices'] == {'USB_1': ('t-11', 'inst-1')}
+
+    dispatched.reset_mock()
+    monkeypatch.setattr('desktop.autonomy.local_adb_server_instance', lambda timeout=2.0: None)
+    _tick(config, state, tmp_path / 'script-runs.sqlite3', '/test/adb', None, lambda: None)
+    dispatched.assert_not_called()

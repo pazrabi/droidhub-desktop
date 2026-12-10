@@ -115,6 +115,26 @@ def test_active_scenarios_view_plan_controls_and_status_details():
         view._sync_selection()
         details = view._details.cget('text')
         assert 'Следующий сеанс авто' in details
+        due_row = ActiveScenario(
+            key='plan:' + 'f' * 32,
+            scenario='google_warmup',
+            status='waiting_day',
+            devices=('DEV1',),
+            run_id='run-1',
+            completed_days=3,
+            target_days=14,
+            last_session_at='2026-12-07T08:30:00+00:00',
+            account_entry_id='f' * 32,
+            next_session_at='2020-01-01T10:00:00+00:00',
+            paused=False,
+            auto_continue=True,
+        )
+        view.set_activity(
+            ScenarioActivity(rows=(due_row,)),
+            {'DEV1': 'Pixel 8'},
+            {'DEV1': 'Подключите телефон по USB.'},
+        )
+        assert 'Автозапуск ждёт: Подключите телефон по USB.' in view._details.cget('text')
         view._run_now_btn.invoke()
         view._pause_btn.invoke()
         view._cancel_plan_btn.invoke()

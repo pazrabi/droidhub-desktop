@@ -301,6 +301,9 @@ class USBSection:
         self._recheck_scenario_targets()
         self._update_link_panel()
         self._sync_preview_devices()
+        if error is None and any(device.is_ready and not device.is_network for device in devices):
+            if hasattr(self, "_trigger_warmup_auto_dispatch"):
+                self._trigger_warmup_auto_dispatch()
 
         self._render_usb_table(devices)
 
