@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from hashlib import sha256
 import json
 from pathlib import Path
 from ipaddress import ip_address
@@ -12,9 +13,8 @@ from shlex import quote
 import socket
 import subprocess
 from time import monotonic, sleep
-from urllib.error import URLError
 from urllib.parse import urlsplit
-from urllib.request import ProxyHandler, Request, build_opener, urlopen
+from urllib.request import Request, urlopen
 
 from desktop.adb_client import AdbClient, AdbClientError
 from desktop.android_ui import AndroidUIError, Shell, UITree, dismiss_popup, wait_for_screen
@@ -22,11 +22,13 @@ from desktop.android_network import inspect_android_network
 from desktop.device_input import DeviceInputBusyError, claim_device_input
 from desktop.input_journal import InputJournalError
 from desktop.link_storage import get_default_storage_dir
+from desktop.network_profiles import NetworkProfiles, read_global_proxy
 from desktop.network_store import (
     CascadeProfile,
     NetworkStore,
     PhoneExitState,
     PhoneNetworkBinding,
+    PhoneRouteObservation,
 )
 from desktop.process_flags import NO_CONSOLE
 from desktop.usb_proxy import (
@@ -188,12 +190,12 @@ def _adb_shell(adb: AdbClient, transport: str, *args: str, timeout: float = 7.0)
 
 def _probe_geo_on_device(adb: AdbClient, transport: str, *, proxy: str = "") -> tuple[tuple[str, str, str, str, str], str] | None:
     """Пробует получить внешний IP и страну с телефона (через curl или toybox nc)."""
-    proxy_args = ["--proxy", f"http://{proxy}"] if proxy else []
+    proxy_args = ["--proxy", f"http://{proxy}", "--noproxy", "''"] if proxy else ["--proxy", "''"]
     for url, kind in _GEO_ENDPOINTS:
-        rc, out = _adb_shell(adb, transport, "curl", "-s", "-L", "--max-time", "6", *proxy_args, quote(url), timeout=8.0)
+        rc, out = _adb_shell(adb, transport, "curl", "-fsL", "--max-time", "6", *proxy_args, quote(url), timeout=8.0)
         if rc == 0 and out:
             parsed = _parse_geo_payload(out, kind)
-            if parsed is not None:
+            if parsed is not None and _valid_probe_ip(parsed[0]):
                 return parsed, f"adb_curl:{kind}"
     if proxy:
         return None
@@ -209,7 +211,7 @@ def _probe_geo_on_device(adb: AdbClient, transport: str, *, proxy: str = "") -> 
         if rc == 0 and out:
             body = out.split("\r\n\r\n", 1)[-1] if "\r\n\r\n" in out else out.split("\n\n", 1)[-1]
             parsed = _parse_geo_payload(body.strip(), "ip-api")
-            if parsed is not None:
+            if parsed is not None and _valid_probe_ip(parsed[0]):
                 return parsed, "adb_nc:ip-api"
     return None
 
@@ -248,22 +250,26 @@ def ensure_v2box_connected(shell: Shell, tap: Callable[[int, int], None]) -> tup
         return False, "Подключение в V2Box не подтверждено. Проверьте экран телефона."
 
 
-def _probe_geo_via_http_proxy(endpoint: str) -> tuple[tuple[str, str, str, str, str], str] | None:
-    """Проверяет внешний IP и страну HTTP-прокси со стороны десктопа."""
-    if not validate_proxy_endpoint(endpoint):
-        return None
-    opener = build_opener(ProxyHandler({"http": f"http://{endpoint}", "https": f"http://{endpoint}"}))
-    for url, kind in _GEO_ENDPOINTS:
-        try:
-            req = Request(url, headers={"User-Agent": "DroidHub-NetworkCheck/1.0"})
-            with opener.open(req, timeout=6.0) as resp:
-                raw = resp.read(8192).decode("utf-8", errors="replace")
-            parsed = _parse_geo_payload(raw, kind)
-            if parsed is not None:
-                return parsed, f"proxy_check:{kind}"
-        except (OSError, URLError, ValueError):
-            continue
-    return None
+def _valid_probe_ip(value: str) -> bool:
+    try:
+        ip_address(value)
+    except ValueError:
+        return False
+    return True
+
+
+def http_proxy_endpoint(binding: PhoneNetworkBinding, cascade: CascadeProfile | None) -> str:
+    return binding.endpoint or (
+        f"{cascade.entry_host}:{cascade.entry_port}" if cascade and cascade.entry_host else ""
+    )
+
+
+def fresh_exit_state(state: PhoneExitState, max_age_seconds: int = 300) -> bool:
+    try:
+        age = (datetime.now(timezone.utc) - datetime.fromisoformat(state.checked_at)).total_seconds()
+    except (ValueError, TypeError):
+        return False
+    return 0 <= age <= max_age_seconds
 
 
 class NetworkService:
@@ -279,8 +285,6 @@ class NetworkService:
         self._proxy_db_path = proxy_db_path or (get_default_storage_dir() / "network-profiles.sqlite3")
 
     def _profiles(self, adb: AdbClient):
-        from desktop.network_profiles import NetworkProfiles
-
         return NetworkProfiles(adb, self._proxy_db_path)
 
     def resolve_vless_uri(self, binding: PhoneNetworkBinding, cascade: CascadeProfile | None) -> str:
@@ -298,71 +302,103 @@ class NetworkService:
             )
         return ""
 
-    def probe_phone(self, adb: AdbClient, serial: str) -> PhoneExitState:
-        """Собирает состояние Android-сети и проверяет фактический выходной IP/страну."""
-        checked_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    def profile_key(self, binding: PhoneNetworkBinding | None, cascade: CascadeProfile | None) -> str:
+        if binding is None:
+            return ""
+        target = ""
+        if binding.mode == "http_proxy":
+            target = http_proxy_endpoint(binding, cascade)
+        elif binding.mode == "vless_cascade":
+            target = self.resolve_vless_uri(binding, cascade)
+        elif binding.mode == "socks5_proxy":
+            target = binding.endpoint
+        profile = (binding.mode, target, binding.cascade_id or (cascade.id if cascade else ""),
+                   resolve_expected_country(binding, cascade))
+        return sha256(json.dumps(profile).encode()).hexdigest()
+
+    def _binding_and_cascade(self, serial: str) -> tuple[PhoneNetworkBinding | None, CascadeProfile | None]:
         binding = self.store.get_binding(serial)
+        if binding is None or binding.mode == "direct":
+            return binding, None
+        cascade = self.store.get_cascade(binding.cascade_id) if binding.cascade_id else self.store.get_active_cascade()
+        return binding, cascade
 
-        inspection = inspect_android_network(adb, serial)
-        if inspection.snapshot is None:
-            state = PhoneExitState(
-                serial=serial,
-                checked_at=checked_at,
-                last_error=inspection.message or "Не удалось прочитать сетевое состояние Android.",
-            )
-            return self.store.save_exit_state(state)
+    def _observe_application(self, adb: AdbClient, transport: str, binding: PhoneNetworkBinding | None,
+                             cascade: CascadeProfile | None, proxy: str | None, vpn: bool | None) -> str:
+        if binding is None:
+            return "unassigned"
+        if binding.mode == "http_proxy":
+            endpoint = http_proxy_endpoint(binding, cascade)
+            if not validate_proxy_endpoint(endpoint):
+                return "incomplete"
+            return "matched" if proxy == endpoint else "mismatch"
+        if binding.mode == "direct":
+            if proxy != ":0" or vpn is True:
+                return "mismatch"
+            return "matched" if vpn is False else "unknown"
+        if binding.mode != "vless_cascade":
+            return "unsupported"
+        if not self.resolve_vless_uri(binding, cascade).startswith("vless://"):
+            return "incomplete"
+        if vpn is not True:
+            return "mismatch" if vpn is False else "unknown"
+        rc, output = _adb_shell(adb, transport, "dumpsys", "vpn_management")
+        owners = {line.partition(":")[2].strip() for line in output.splitlines()
+                  if line.partition(":")[0].strip().isdecimal()}
+        if rc == 0 and owners == {V2BOX_PACKAGE}:
+            return "v2box"
+        if rc == 0 and owners and V2BOX_PACKAGE not in owners:
+            return "other_vpn"
+        return "vpn_unknown"
 
-        snap = inspection.snapshot
-        vpn_active = snap.connectivity.vpn
-        private_dns = snap.private_dns_mode or ""
-        wifi_ssid = snap.wifi_ssid or ""
-
+    def probe_phone(self, adb: AdbClient, serial: str) -> PhoneExitState:
+        """Сверяет настройки и проверяет интернет на том же USB-подключении."""
+        binding, cascade = self._binding_and_cascade(serial)
         try:
-            transport = _target(adb.list_devices(), serial)
-            raw_proxy = _setting(adb, transport, "http_proxy")
-            http_proxy = "" if raw_proxy in ("", "null", ":0") else raw_proxy
-        except (USBProxyError, AdbClientError, OSError):
-            transport = ""
-            http_proxy = ""
+            devices, instance = _capture_proxy_inventory(adb)
+            transport = _target(devices, serial)
+            inspection = inspect_android_network(adb, serial)
+            snap = inspection.snapshot
+            if snap is None:
+                raise USBProxyError(inspection.message or "Не удалось прочитать сетевое состояние Android.")
+            vpn = snap.connectivity.vpn
 
-        geo = _probe_geo_on_device(adb, transport) if transport else None
-        if geo is None and binding and binding.mode == "http_proxy" and binding.endpoint:
-            geo = _probe_geo_via_http_proxy(binding.endpoint)
-        elif geo is None and http_proxy and validate_proxy_endpoint(http_proxy):
-            geo = _probe_geo_via_http_proxy(http_proxy)
+            def read_proxy() -> tuple[str | None, str | None]:
+                return read_global_proxy(lambda key: _setting(adb, transport, key))
 
-        if geo is not None:
-            (ip, cc, cname, city, isp), method = geo
-            state = PhoneExitState(
-                serial=serial,
-                exit_ip=ip,
-                country_code=cc,
-                country_name=cname,
-                city=city,
-                isp=isp,
-                vpn_active=vpn_active,
-                http_proxy=http_proxy,
-                private_dns_mode=private_dns,
-                wifi_ssid=wifi_ssid,
-                probe_method=method,
-                checked_at=checked_at,
-                last_error="",
-            )
-        else:
-            err = "Не удалось определить внешний IP (на телефоне нет curl или нет выхода в интернет)."
-            if binding and binding.mode == "vless_cascade" and vpn_active is False:
-                err = "VPN (V2Box) на телефоне не активен."
-            state = PhoneExitState(
-                serial=serial,
-                vpn_active=vpn_active,
-                http_proxy=http_proxy,
-                private_dns_mode=private_dns,
-                wifi_ssid=wifi_ssid,
-                probe_method="android_only",
-                checked_at=checked_at,
-                last_error=err,
-            )
-        return self.store.save_exit_state(state)
+            proxy, proxy_error = read_proxy()
+            application = self._observe_application(adb, transport, binding, cascade, proxy, vpn)
+            # Android curl/Nc не обязаны учитывать системный HTTP-прокси. Передаём считанный
+            # адрес явно, а для PAC и сторонних конфигураций оставляем только системный статус.
+            endpoint = proxy if proxy and validate_proxy_endpoint(proxy) else ""
+            geo = _probe_geo_on_device(adb, transport, proxy=endpoint) if proxy_error is None else None
+            if proxy_error is None and (proxy, proxy_error) != read_proxy():
+                raise USBProxyError("Прокси изменился во время проверки. Повторите проверку сети.")
+            _check_proxy_server(instance)
+            if _target(adb.list_devices(), serial) != transport:
+                raise USBProxyError("USB-подключение изменилось. Повторите проверку сети.")
+        except (USBProxyError, AdbClientError, OSError) as exc:
+            return self.store.save_exit_state(PhoneExitState(serial=serial, last_error=str(exc)))
+
+        ip, cc, country, city, isp = geo[0] if geo else ("", "", "", "", "")
+        error = ""
+        if geo is None:
+            if proxy_error:
+                error = proxy_error
+            elif endpoint and _adb_shell(adb, transport, "command -v curl")[0] != 0:
+                error = "На Android нет curl для проверки через HTTP-прокси."
+            else:
+                error = "Android не получил ответ от сервисов проверки внешнего IP."
+        return self.store.save_exit_state(PhoneExitState(
+            serial=serial, exit_ip=ip, country_code=cc, country_name=country, city=city, isp=isp,
+            vpn_active=vpn, http_proxy=endpoint, private_dns_mode=snap.private_dns_mode or "",
+            wifi_ssid=snap.wifi_ssid or "", probe_method=geo[1] if geo else "android_only",
+            checked_at=datetime.now(timezone.utc).isoformat(), last_error=error,
+            route=PhoneRouteObservation(
+                self.profile_key(binding, cascade), transport, instance or "", application,
+                snap.connectivity.internet_status or "",
+            ),
+        ))
 
     def apply_binding(self, adb: AdbClient, serial: str) -> tuple[bool, str]:
         """Применяет сетевую привязку к телефону (HTTP-прокси, сброс или отправка VLESS в V2Box)."""
@@ -376,9 +412,7 @@ class NetworkService:
             return (res[0].ok, res[0].message) if res else (False, "Не удалось сбросить прокси.")
 
         if binding.mode == "http_proxy":
-            endpoint = binding.endpoint or (
-                f"{cascade.entry_host}:{cascade.entry_port}" if cascade and cascade.entry_host else ""
-            )
+            endpoint = http_proxy_endpoint(binding, cascade)
             if not validate_proxy_endpoint(endpoint):
                 return False, "Укажите корректный HTTP-прокси в формате host:port."
             res = self._profiles(adb).run([serial], "apply", endpoint)
@@ -459,7 +493,7 @@ class NetworkService:
             proxy = _setting(adb, transport, "http_proxy") if binding.mode == "http_proxy" else ""
             if binding.mode == "http_proxy":
                 cascade = self.store.get_cascade(binding.cascade_id) if binding.cascade_id else self.store.get_active_cascade()
-                expected = binding.endpoint or (f"{cascade.entry_host}:{cascade.entry_port}" if cascade else "")
+                expected = http_proxy_endpoint(binding, cascade)
                 if proxy != expected or not validate_proxy_endpoint(proxy):
                     return None
             if binding.mode == "vless_cascade":
@@ -507,7 +541,7 @@ class NetworkService:
                         self.store.save_exit_state(replace(
                             previous, exit_ip=ip, country_code=cc, country_name=country, city=city, isp=isp,
                             probe_method=method, checked_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                            last_error="",
+                            last_error="", route=None,
                         ))
                         return True, f"Телефон подтвердил смену выходного IP: {ip}."
         except (USBProxyError, DeviceInputBusyError, InputJournalError, AdbClientError) as exc:
@@ -579,7 +613,8 @@ class NetworkService:
         mode = binding.mode if binding else "direct"
         if mode == "vless_cascade":
             if state.vpn_active:
-                steps.append(DiagnosticStep("vpn", "VPN / V2Box", "ok", "VPN-туннель активен"))
+                tunnel = "V2Box активен" if state.route and state.route.application == "v2box" else "Android видит активный VPN"
+                steps.append(DiagnosticStep("vpn", "VPN / V2Box", "warn", f"{tunnel}. Профиль внутри приложения не подтверждён."))
             else:
                 steps.append(
                     DiagnosticStep(
@@ -592,7 +627,7 @@ class NetworkService:
                     )
                 )
         elif mode == "http_proxy":
-            expected_ep = binding.endpoint if binding else ""
+            expected_ep = http_proxy_endpoint(binding, cascade) if binding else ""
             if expected_ep and state.http_proxy == expected_ep:
                 steps.append(DiagnosticStep("proxy", "HTTP-прокси Android", "ok", f"Назначен {state.http_proxy}"))
             else:
@@ -690,22 +725,30 @@ class NetworkService:
         if not req:
             return PreflightNetworkVerdict(True, "Проверка страны не требуется.", serial, "")
 
+        binding, cascade = self._binding_and_cascade(serial)
         state = self.store.get_exit_state(serial)
-        stale = True
-        if state is not None and state.checked_at and state.exit_ip:
+        current = bool(
+            state and state.exit_ip and state.probe_method.startswith(("adb_curl:", "adb_nc:"))
+            and fresh_exit_state(state, max_age_seconds)
+            and (state.route.profile_key == self.profile_key(binding, cascade) if state.route else binding is None)
+        )
+        if current and adb is not None and state is not None and state.route is not None:
             try:
-                checked_dt = datetime.fromisoformat(state.checked_at)
-                age = (datetime.now(timezone.utc) - checked_dt).total_seconds()
-                stale = age > max_age_seconds
-            except ValueError:
-                stale = True
-
-        if (state is None or stale or not state.exit_ip) and adb is not None:
+                devices, instance = _capture_proxy_inventory(adb)
+                current = bool(instance
+                               and state.route.adb_instance == instance
+                               and state.route.transport_id == _target(devices, serial))
+            except (USBProxyError, AdbClientError, OSError):
+                current = False
+        if not current and adb is not None:
             state = self.probe_phone(adb, serial)
-
-        if state is None or not state.exit_ip:
-            detail = state.last_error if state and state.last_error else "Внешний IP телефона не подтверждён в модуле «Сеть»."
+            current = bool(state.route and state.route.profile_key == self.profile_key(binding, cascade)
+                           and state.exit_ip and fresh_exit_state(state, max_age_seconds))
+        if not current or state is None:
+            detail = state.last_error if state and state.last_error else "Внешний IP телефона не подтверждён. Проверьте сеть заново."
             return PreflightNetworkVerdict(False, detail, serial, req)
+        if state.route and state.route.application in {"mismatch", "other_vpn", "incomplete", "unsupported"}:
+            return PreflightNetworkVerdict(False, "Настройки Android не совпадают с выбранным профилем сети.", serial, req)
 
         if not country_matches(state.country_code, req):
             return PreflightNetworkVerdict(

@@ -25,6 +25,23 @@ Status = Literal["read", "applied", "cleared", "restored", "unknown", "conflict"
 _DISABLED = ":0"
 
 
+def read_global_proxy(read: Callable[[str], str]) -> tuple[str | None, str | None]:
+    if read("global_http_proxy_pac") not in UNSET_PROXY:
+        return None, "Настроен PAC-прокси."
+    observed = read("http_proxy")
+    if observed in UNSET_PROXY:
+        observed = _DISABLED
+    if observed != _DISABLED and not validate_proxy_endpoint(observed):
+        return None, "В Android задан сторонний прокси."
+    host = read("global_http_proxy_host")
+    if host not in UNSET_PROXY:
+        port = read("global_http_proxy_port")
+        exclusions = read("global_http_proxy_exclusion_list")
+        if f"{host}:{port}" != observed or exclusions not in UNSET_PROXY:
+            return None, "Прокси настроен отдельно в Android."
+    return observed, None
+
+
 @dataclass(frozen=True)
 class NetworkResult:
     serial: str
@@ -148,22 +165,6 @@ class NetworkProfiles:
         elif version != 2:
             raise sqlite3.OperationalError("Несовместимая версия журнала прокси.")
 
-    def _observe(self, read: Callable[[str], str]) -> tuple[str | None, str | None]:
-        if read("global_http_proxy_pac") not in UNSET_PROXY:
-            return None, "Настроен PAC-прокси."
-        observed = read("http_proxy")
-        if observed in UNSET_PROXY:
-            observed = _DISABLED
-        if observed != _DISABLED and not validate_proxy_endpoint(observed):
-            return None, "В Android задан сторонний прокси."
-        host = read("global_http_proxy_host")
-        if host not in UNSET_PROXY:
-            port = read("global_http_proxy_port")
-            exclusions = read("global_http_proxy_exclusion_list")
-            if f"{host}:{port}" != observed or exclusions not in UNSET_PROXY:
-                return None, "Прокси настроен отдельно в Android."
-        return observed, None
-
     def _run_one(
         self, serial: str, devices: Sequence[DeviceInfo], instance: str | None,
         inventory_error: USBProxyError | None, action: str, endpoint: str | None, cancelled: Callable[[], bool] | None,
@@ -204,7 +205,7 @@ class NetworkProfiles:
             _check_proxy_server(instance)
             return value
 
-        current, protected = self._observe(read)
+        current, protected = read_global_proxy(read)
         checked = datetime.now(timezone.utc).isoformat(timespec="seconds")
         if protected is not None:
             status = "conflict" if pending is not None or action != "read" else "read"

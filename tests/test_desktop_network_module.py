@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from desktop.account_warmup import NETWORK_COUNTRY_MISMATCH, STEP_NETWORK_PREFLIGHT, run_account_warmup
 from desktop.adb_client import DeviceInfo
@@ -149,11 +151,13 @@ def test_probe_phone_uses_adb_curl_and_saves_state(tmp_path: Path) -> None:
             connection_type="usb",
             is_ready=True,
             transport_id="7",
+            usb_info="1-1",
         ),
     ]
 
     snap = MagicMock()
     snap.connectivity.vpn = True
+    snap.connectivity.internet_status = "validated"
     snap.private_dns_mode = "off"
     snap.wifi_ssid = "LabWiFi"
     inspection = MagicMock(snapshot=snap, message="")
@@ -161,7 +165,8 @@ def test_probe_phone_uses_adb_curl_and_saves_state(tmp_path: Path) -> None:
     geo_json = json.dumps({"ip": "203.0.113.55", "country": "DE", "city": "Frankfurt", "org": "AS1234 Test"})
     with (
         patch("desktop.network_service.inspect_android_network", return_value=inspection),
-        patch("desktop.network_service._target", return_value="7"),
+        patch("desktop.network_service._capture_proxy_inventory", return_value=(adb.list_devices(), "adb1")),
+        patch("desktop.network_service._check_proxy_server"),
         patch("desktop.network_service._setting", return_value=":0"),
         patch("desktop.network_service._adb_shell", return_value=(0, geo_json)),
     ):
@@ -171,7 +176,52 @@ def test_probe_phone_uses_adb_curl_and_saves_state(tmp_path: Path) -> None:
     assert state.country_code == "DE"
     assert state.vpn_active is True
     assert state.wifi_ssid == "LabWiFi"
-    assert store.get_exit_state("SER01") is not None
+    assert state.route and state.route.application == "unassigned"
+    assert store.get_exit_state("SER01") == state
+
+
+@pytest.mark.parametrize(("observed", "application"), [
+    ("proxy.example.com:8080", "matched"),
+    ("other.example:8080", "mismatch"),
+])
+def test_http_check_uses_proxy_observed_on_android(tmp_path: Path, observed: str, application: str) -> None:
+    store = NetworkStore(tmp_path / "network.sqlite3")
+    store.save_cascade(CascadeProfile(id="entry", name="Proxy", entry_host="proxy.example.com", entry_port=8080))
+    store.save_binding(PhoneNetworkBinding(serial="SER01", mode="http_proxy", cascade_id="entry"))
+    service = NetworkService(store)
+    device = DeviceInfo("SER01", "device", "Онлайн", False, "usb", True, transport_id="7", usb_info="1-1")
+    adb = MagicMock()
+    adb.list_devices.return_value = [device]
+    inspection = MagicMock()
+    inspection.snapshot.connectivity.vpn = False
+    inspection.snapshot.connectivity.internet_status = "validated"
+    inspection.snapshot.private_dns_mode = None
+    inspection.snapshot.wifi_ssid = None
+    geo = (("203.0.113.55", "DE", "DE", "", ""), "adb_curl:ipinfo")
+    with (
+        patch("desktop.network_service._capture_proxy_inventory", return_value=([device], "adb1")),
+        patch("desktop.network_service._check_proxy_server"),
+        patch("desktop.network_service.inspect_android_network", return_value=inspection),
+        patch("desktop.network_service._setting", side_effect=lambda _, __, key: observed if key == "http_proxy" else "null"),
+        patch("desktop.network_service._probe_geo_on_device", return_value=geo) as probe,
+    ):
+        state = service.probe_phone(adb, "SER01")
+
+    probe.assert_called_once_with(adb, "7", proxy=observed)
+    assert state.route and state.route.application == application
+    assert service.check_scenario_network_preflight("SER01", "DE").ok == (application == "matched")
+
+
+def test_preflight_rejects_old_or_mac_only_evidence(tmp_path: Path) -> None:
+    store = NetworkStore(tmp_path / "network.sqlite3")
+    service = NetworkService(store)
+    now = datetime.now(timezone.utc)
+    for method, time in (("proxy_check:ipinfo", now), ("adb_curl:ipinfo", now - timedelta(minutes=10))):
+        store.save_exit_state(PhoneExitState(
+            serial="SER01", exit_ip="203.0.113.55", country_code="DE",
+            checked_at=time.isoformat(), probe_method=method,
+        ))
+        assert not service.check_scenario_network_preflight("SER01", "DE").ok
 
 
 def test_account_warmup_preflight_blocks_wrong_country(tmp_path: Path) -> None:

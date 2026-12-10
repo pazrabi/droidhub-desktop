@@ -5,19 +5,24 @@ from __future__ import annotations
 import tkinter as tk
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from queue import Empty, SimpleQueue
+from time import monotonic
 from tkinter import messagebox, ttk
 from typing import Any
 
 from desktop import scrolling, theme
 from desktop.adb_client import AdbClient, DeviceInfo
 from desktop.edit_shortcuts import bind_edit_shortcuts
+from desktop.link_service import is_valid_usb_device
 from desktop.network_service import (
     CascadeHealthReport,
     DiagnosticReport,
     NetworkService,
     check_cascade_health,
     country_matches,
+    fresh_exit_state,
+    http_proxy_endpoint,
     resolve_expected_country,
 )
 from desktop.network_store import (
@@ -55,25 +60,15 @@ def _show_network_help(parent: tk.Misc) -> None:
     ).pack(anchor="w", pady=(0, 10))
 
     guide = (
-        "1. Зачем нужен каскад:\n"
-        "   Телефон сначала подключается к российскому серверу (Москве), а Москва уже\n"
-        "   перенаправляет трафик на зарубежный сервер (Болгария или США).\n"
-        "   В итоге интернет-провайдер видит только связь с Москвой, а сайты видят\n"
-        "   зарубежный IP.\n\n"
-        "2. Как дать каждому телефону свой IP:\n"
-        "   Один зарубежный сервер по умолчанию имеет только 1 белый IP.\n"
-        "   Чтобы 5–20 телефонов не сидели на одном адресе, на зарубежном сервере\n"
-        "   к каждому телефону привязывается свой личный выход (SOCKS5-прокси или доп. IP).\n\n"
-        "3. Что делать в этом окне (3 шага):\n"
-        "   • Шаг 1: Во вкладке «Каскады и серверы» убедитесь, что выбран нужный каскад\n"
-        "     (например, RU → BG или RU → US) и кнопка «Проверить каскад» показывает OK.\n"
-        "   • Шаг 2: Выберите телефон → «Настроить…» → укажите страну (BG / US)\n"
-        "     и каскад → нажмите «Применить на телефон» (ссылка улетит в V2Box).\n"
-        "   • Шаг 3: Нажмите «Проверить IP и страну» — статус должен стать «Готов».\n\n"
-        "4. Защита сценариев:\n"
-        "   В «Прогреве аккаунтов» можно указать нужную страну (например, BG или US).\n"
-        "   Перед запуском программа сама проверит IP телефона и не запустит прогрев,\n"
-        "   если страна не совпадает или VPN выключен."
+        "Выбранный профиль. «Настроить привязку» сохраняет профиль для конкретного телефона.\n\n"
+        "На телефоне. «Применить на телефон» меняет настройки Android. "
+        "Проверка сверяет системный прокси или состояние VPN. Для V2Box точный профиль "
+        "можно посмотреть в самом V2Box.\n\n"
+        "Интернет. «Проверить сеть» определяет выходной IP и страну запросом с Android. "
+        "У HTTP-прокси проверка использует адрес, прочитанный на телефоне. "
+        "При смене профиля, переподключении USB или через 5 минут запустите проверку снова.\n\n"
+        "«Проверить каскад» проверяет доступность серверов с Mac. "
+        "Для результата по телефону используйте «Проверить сеть»."
     )
     ttk.Label(body, text=guide, justify="left", wraplength=560).pack(anchor="w", fill=tk.BOTH, expand=True)
     ttk.Button(body, text="Понятно", style="Primary.TButton", command=win.destroy).pack(anchor="e", pady=(12, 0))
@@ -263,15 +258,8 @@ class _BindingDialog(tk.Toplevel):
         self.mode_var.trace_add("write", lambda *_: self._sync_mode_fields())
         self._sync_mode_fields()
 
-        self.auto_apply_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(
-            body,
-            text="Сразу применить и включить на телефоне",
-            variable=self.auto_apply_var,
-        ).grid(row=len(rows) + 1, column=1, sticky="w", pady=(6, 0))
-
         btns = ttk.Frame(body)
-        btns.grid(row=len(rows) + 2, column=0, columnspan=3, sticky="e", pady=(12, 0))
+        btns.grid(row=len(rows) + 1, column=0, columnspan=3, sticky="e", pady=(12, 0))
         ttk.Button(btns, text="Отмена", style="Quiet.TButton", command=self.destroy).pack(side=tk.RIGHT, padx=(8, 0))
         ttk.Button(btns, text="Сохранить", style="Primary.TButton", command=self._save).pack(side=tk.RIGHT)
 
@@ -314,9 +302,8 @@ class _BindingDialog(tk.Toplevel):
             expected_country=self.country_var.get(),
             rotation_url=self.rotation_var.get(),
         )
-        auto_apply = bool(self.auto_apply_var.get())
         self.destroy()
-        self._on_save(binding, auto_apply)
+        self._on_save(binding)
 
 
 class _DiagnosticsDialog(tk.Toplevel):
@@ -414,6 +401,8 @@ class NetworkView(ttk.Frame):
         self._events: SimpleQueue[tuple[str, Any]] = SimpleQueue()
         self._poll_id: str | None = None
         self._devices_by_serial: dict[str, DeviceInfo] = {}
+        self._network_details: dict[str, str] = {}
+        self._next_phone_refresh = 0.0
 
         self._build_ui()
         self.refresh()
@@ -431,16 +420,8 @@ class NetworkView(ttk.Frame):
 
         top_btns = ttk.Frame(top, style="Surface.TFrame")
         top_btns.grid(row=1, column=0, columnspan=3, sticky="w", pady=(8, 0))
-        ttk.Button(top_btns, text="Проверить все IP", style="Surface.Primary.TButton", command=self._probe_all_phones).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(top_btns, text="Проверить все телефоны", style="Surface.Primary.TButton", command=self._probe_all_phones).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(top_btns, text="Проверить каскад", style="Surface.TButton", command=self._check_active_cascade).pack(side=tk.LEFT)
-
-        ttk.Label(
-            top,
-            text="Схема: Телефон (V2Box) → РФ-мост → Зарубежный сервер / Прокси → Интернет (проверяется перед сценариями)",
-            style="Status.Surface.TLabel",
-            wraplength=650,
-            justify=tk.LEFT,
-        ).grid(row=2, column=0, columnspan=3, sticky="w", pady=(8, 0))
 
         self.status_label = ttk.Label(self, text="Готово к проверке сети.", style="Status.TLabel")
         self.status_label.pack(anchor="w", pady=(0, 8))
@@ -450,38 +431,32 @@ class NetworkView(ttk.Frame):
 
         # --- Вкладка 1: Телефоны и трафик ---
         phones_tab = ttk.Frame(self.inner_tabs, padding=(0, 10, 0, 0))
-        self.inner_tabs.add(phones_tab, text="Телефоны и трафик")
+        self.inner_tabs.add(phones_tab, text="Телефоны")
 
         phones_panel = ttk.Frame(phones_tab, style="Panel.TFrame", padding=10)
         phones_panel.pack(fill=tk.BOTH, expand=True)
 
-        phone_cols = ("phone", "slot", "mode", "target", "expected", "exit_ip", "country", "status", "checked")
+        phone_cols = ("phone", "profile", "applied", "internet", "checked")
         self.phones_tree = ttk.Treeview(phones_panel, columns=phone_cols, show="headings", selectmode="extended")
         headings = {
-            "phone": ("Телефон", 160, 120, True, tk.W),
-            "slot": ("Слот", 86, 72, False, tk.W),
-            "mode": ("Режим", 122, 100, True, tk.W),
-            "target": ("Каскад / Прокси", 155, 115, True, tk.W),
-            "expected": ("Ожид.", 56, 52, False, tk.CENTER),
-            "exit_ip": ("Выходной IP", 118, 108, False, tk.W),
-            "country": ("Страна", 64, 58, False, tk.CENTER),
-            "status": ("Статус", 120, 96, True, tk.W),
-            "checked": ("Проверено", 104, 92, False, tk.W),
+            "phone": ("Телефон", 150, 100, True, tk.W),
+            "profile": ("Выбранный профиль", 195, 130, True, tk.W),
+            "applied": ("На телефоне", 155, 115, True, tk.W),
+            "internet": ("Интернет", 160, 115, True, tk.W),
+            "checked": ("Проверено", 100, 88, False, tk.W),
         }
         for col, (title, width, minw, stretch, anchor) in headings.items():
             self.phones_tree.heading(col, text=title, anchor=anchor)
             self.phones_tree.column(col, width=width, minwidth=minw, stretch=stretch, anchor=anchor)
         xscroll = ttk.Scrollbar(phones_panel, orient=tk.HORIZONTAL, command=self.phones_tree.xview)
-        self.phones_tree.configure(xscrollcommand=lambda first, last: (
-            xscroll.set(first, last),
-            xscroll.pack(side=tk.BOTTOM, fill=tk.X, pady=(4, 0)) if (float(first) > 0.0 or float(last) < 1.0) else xscroll.pack_forget(),
-        ))
+        xscroll.pack(side=tk.BOTTOM, fill=tk.X)
+        self.phones_tree.configure(xscrollcommand=xscroll.set)
         self.phones_tree.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
         scrolling.attach_scrollbar(self.phones_tree)
         self.phones_tree.bind("<Double-1>", lambda _e: self._edit_selected_binding())
 
         phone_menu = tk.Menu(self.phones_tree, tearoff=0)
-        phone_menu.add_command(label="Проверить IP и страну", command=self._probe_selected)
+        phone_menu.add_command(label="Проверить сеть", command=self._probe_selected)
         phone_menu.add_command(label="Настроить привязку…", command=self._edit_selected_binding)
         phone_menu.add_command(label="Применить на телефон", command=self._apply_selected)
         phone_menu.add_command(label="Сменить IP (Ротация)", command=self._rotate_selected)
@@ -497,11 +472,16 @@ class NetworkView(ttk.Frame):
 
         phone_actions = ttk.Frame(phones_tab, padding=(0, 10, 0, 0))
         phone_actions.pack(fill=tk.X)
-        ttk.Button(phone_actions, text="Проверить IP и страну", style="Primary.TButton", command=self._probe_selected).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(phone_actions, text="Проверить сеть", style="Primary.TButton", command=self._probe_selected).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(phone_actions, text="Настроить привязку…", command=self._edit_selected_binding).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(phone_actions, text="Применить на телефон", command=self._apply_selected).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(phone_actions, text="Сменить IP (Ротация)", command=self._rotate_selected).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(phone_actions, text="Диагностика и починка…", command=self._diagnose_selected).pack(side=tk.LEFT)
+
+        self.phone_detail = ttk.Label(phones_tab, style="Status.TLabel", justify=tk.LEFT)
+        self.phone_detail.pack(fill=tk.X, pady=(8, 0))
+        phones_tab.bind("<Configure>", lambda event: self.phone_detail.configure(wraplength=max(200, event.width - 12)))
+        self.phones_tree.bind("<<TreeviewSelect>>", lambda _event: self._show_phone_details())
 
         # --- Вкладка 2: Каскады и серверы ---
         cascades_tab = ttk.Frame(self.inner_tabs, padding=(0, 10, 0, 0))
@@ -538,12 +518,8 @@ class NetworkView(ttk.Frame):
 
     def refresh(self) -> None:
         """Перечитывает устройства, каскады, привязки и состояния выхода."""
-        devices = [d for d in self._get_devices() if d.serial and not d.is_network]
-        self._devices_by_serial = {d.serial: d for d in devices}
-
         cascades = self.service.store.list_cascades()
-        cascades_by_id = {c.id: c for c in cascades}
-        active = self.service.store.get_active_cascade()
+        active = next((profile for profile in cascades if profile.is_active), None)
         if active is not None:
             self.active_cascade_label.configure(
                 text=f"Активный каскад: {active.name} ({active.expected_country or '—'})"
@@ -574,46 +550,116 @@ class NetworkView(ttk.Frame):
         if selected_cascade and self.cascades_tree.exists(selected_cascade[0]):
             self.cascades_tree.selection_set(selected_cascade[0])
 
-        # Обновление таблицы телефонов
+        self._refresh_phones(cascades)
+
+    def _refresh_phones(self, cascades: list[CascadeProfile]) -> None:
+        self._next_phone_refresh = monotonic() + 10
+        devices = [d for d in self._get_devices() if d.serial and not d.is_network]
+        self._devices_by_serial = {d.serial: d for d in devices}
+        cascades_by_id = {c.id: c for c in cascades}
+        active = next((profile for profile in cascades if profile.is_active), None)
         bindings = self.service.store.list_bindings()
         states = self.service.store.list_exit_states()
         all_serials = list(dict.fromkeys([*self._devices_by_serial.keys(), *bindings.keys()]))
 
-        selected_phones = self.phones_tree.selection()
-        self.phones_tree.delete(*self.phones_tree.get_children())
-        for serial in all_serials:
+        for serial in self.phones_tree.get_children():
+            if serial not in all_serials:
+                self.phones_tree.delete(serial)
+        self._network_details.clear()
+        for index, serial in enumerate(all_serials):
             binding = bindings.get(serial)
             state = states.get(serial)
-            cascade = (
-                cascades_by_id.get(binding.cascade_id)
-                if binding and binding.cascade_id
-                else active
-            )
+            cascade = None
+            if binding and binding.mode != "direct":
+                cascade = cascades_by_id.get(binding.cascade_id) if binding.cascade_id else active
+            device = self._devices_by_serial.get(serial)
+            online = device is not None and is_valid_usb_device(device)
             label = self._get_device_label(serial)
-            online = serial in self._devices_by_serial
-            phone_col = label if online else f"{label} (офлайн)"
-            slot = binding.slot_name if binding and binding.slot_name else "—"
-            mode = MODE_LABELS.get(binding.mode, binding.mode) if binding else "Не задан"
-            if binding and binding.mode == "http_proxy" and binding.endpoint:
-                target = binding.endpoint
-            elif cascade:
-                target = cascade.name
-            else:
-                target = "—"
-            expected_cc = resolve_expected_country(binding, cascade)
-            exit_ip = state.exit_ip if state and state.exit_ip else "—"
-            actual_cc = state.country_code if state and state.country_code else "—"
-            status_text = self._format_phone_status(state, expected_cc)
+            phone_col = label if online else f"{label} (нет USB)"
+            profile = self._profile_label(binding, cascade)
+            expected = resolve_expected_country(binding, cascade)
+            applied, internet, details = self._format_network_status(binding, cascade, state, device)
             checked = self._format_checked_time(state.checked_at) if state and state.checked_at else "—"
-            self.phones_tree.insert(
-                "",
-                "end",
-                iid=serial,
-                values=(phone_col, slot, mode, target, expected_cc or "—", exit_ip, actual_cc, status_text, checked),
-            )
-        for sid in selected_phones:
-            if self.phones_tree.exists(sid):
-                self.phones_tree.selection_add(sid)
+            self._network_details[serial] = f"{profile}{f' · Страна {expected}' if expected else ''}. {details}"
+            values = (phone_col, profile, applied, internet, checked)
+            if self.phones_tree.exists(serial):
+                self.phones_tree.item(serial, values=values)
+                if self.phones_tree.index(serial) != index:
+                    self.phones_tree.move(serial, "", index)
+            else:
+                self.phones_tree.insert("", index, iid=serial, values=values)
+        self._show_phone_details()
+
+    def _show_phone_details(self) -> None:
+        selection = self._selected_serials()
+        details = self._network_details.get(selection[0], "") if len(selection) == 1 else ""
+        self.phone_detail.configure(text=details or "Выберите телефон, чтобы увидеть результат проверки.")
+
+    @staticmethod
+    def _profile_label(binding: PhoneNetworkBinding | None, cascade: CascadeProfile | None) -> str:
+        if binding is None:
+            return "Не выбран"
+        mode = MODE_LABELS[binding.mode]
+        if binding.mode == "http_proxy":
+            endpoint = http_proxy_endpoint(binding, cascade)
+            target = f"{cascade.name} ({endpoint})" if cascade and not binding.endpoint and endpoint else endpoint
+        elif binding.mode == "vless_cascade" and binding.vless_uri:
+            target = f"{cascade.name} · своя ссылка" if cascade and binding.cascade_id else "Ссылка телефона"
+        elif binding.mode == "direct":
+            target = ""
+        else:
+            target = binding.endpoint or (cascade.name if cascade else "")
+        return f"{mode} · {target}" if target else mode
+
+    def _format_network_status(
+        self, binding: PhoneNetworkBinding | None, cascade: CascadeProfile | None,
+        state: PhoneExitState | None, device: DeviceInfo | None,
+    ) -> tuple[str, str, str]:
+        if device is None or not is_valid_usb_device(device):
+            return "Нет USB", "Не проверен", "Для проверки подключите телефон по USB и разрешите ADB."
+        if state is None:
+            return "Не проверено", "Не проверен", "Нажмите «Проверить сеть»."
+        route = state.route
+        if route is None and state.last_error and not state.exit_ip:
+            return "Не подтверждено", "Не проверен", state.last_error
+        if (route is None or route.profile_key != self.service.profile_key(binding, cascade)
+                or route.transport_id != device.transport_id or route.adb_instance != device.adb_server_instance
+                or not fresh_exit_state(state)):
+            return "Нужна проверка", "Нужна проверка", "Проверьте сеть заново для текущего профиля и USB-подключения."
+
+        application = route.application
+        applied, evidence = {
+            "matched": ("Подтверждено", "Настройки Android совпадают с выбранным профилем."),
+            "mismatch": ("Не совпадает", "Настройки Android отличаются от выбранного профиля."),
+            "v2box": ("V2Box активен", "VPN V2Box активен. Выбранный профиль внутри V2Box не подтверждён."),
+            "other_vpn": ("Другой VPN", "Android сообщает об активном VPN другого приложения."),
+            "vpn_unknown": ("VPN активен", "Android сообщает об активном VPN. Приложение и профиль не подтверждены."),
+            "unassigned": ("Нет профиля", "Можно проверить интернет телефона и без привязки."),
+            "incomplete": ("Нет настройки", "Укажите адрес прокси или ссылку VLESS в профиле."),
+            "unsupported": ("Ручная настройка", "Применение этого режима нужно проверять на телефоне."),
+        }.get(application, ("Не подтверждено", "Android не предоставил данные для подтверждения настроек."))
+
+        if state.exit_ip:
+            expected = resolve_expected_country(binding, cascade)
+            if expected and not country_matches(state.country_code, expected):
+                internet = f"Другая страна · {state.country_code or '?'}"
+            elif application == "matched":
+                internet = f"Работает · {state.country_code or '?'}"
+            elif binding is not None:
+                internet = f"Есть · {state.country_code or '?'}"
+                if application not in {"v2box", "vpn_unknown"}:
+                    evidence += " Маршрут через выбранный профиль не подтверждён."
+            else:
+                internet = f"Есть · {state.country_code or '?'}"
+            detail = f"{evidence} Выход Android {state.exit_ip} ({state.country_code or '?'})."
+        else:
+            internet = "Маршрут неясен" if route.android_internet == "validated" else "Не подтверждён"
+            if route.android_internet == "captive_portal":
+                internet = "Требуется вход в Wi-Fi"
+            detail = f"{evidence} {state.last_error}"
+            if route.android_internet == "validated":
+                detail += " Android сообщает о доступе в интернет."
+        return applied, internet, detail.strip()
 
     def select_phone(self, serial: str) -> None:
         self.inner_tabs.select(0)
@@ -623,22 +669,10 @@ class NetworkView(ttk.Frame):
 
     @staticmethod
     def _format_checked_time(raw: str) -> str:
-        text = raw.strip()
-        if len(text) >= 16 and text[4:5] == "-" and text[7:8] == "-":
-            return f"{text[8:10]}.{text[5:7]} {text[11:16]}"
-        return text.replace("T", " ").replace("+00:00", "")
-
-    @staticmethod
-    def _format_phone_status(state: PhoneExitState | None, expected_cc: str) -> str:
-        if state is None:
-            return "Нажмите «Проверить IP»"
-        if state.last_error and not state.exit_ip:
-            return f"Ошибка: {state.last_error[:45]}"
-        if state.exit_ip:
-            if expected_cc and not country_matches(state.country_code, expected_cc):
-                return f"Не та страна ({state.country_code or '?'} вместо {expected_cc})"
-            return f"Готов ({state.country_code or '?'})"
-        return "Нет данных"
+        try:
+            return datetime.fromisoformat(raw).astimezone().strftime("%d.%m %H:%M")
+        except ValueError:
+            return "—"
 
     def _selected_serials(self) -> list[str]:
         return list(self.phones_tree.selection())
@@ -650,7 +684,7 @@ class NetworkView(ttk.Frame):
         return adb
 
     def _probe_all_phones(self) -> None:
-        serials = [s for s in self._devices_by_serial.keys()]
+        serials = [serial for serial, dev in self._devices_by_serial.items() if is_valid_usb_device(dev)]
         if not serials:
             self.status_label.configure(text="Нет подключённых USB-телефонов для проверки.")
             return
@@ -667,7 +701,7 @@ class NetworkView(ttk.Frame):
         adb = self._require_adb()
         if adb is None:
             return
-        self.status_label.configure(text=f"Проверка IP и страны ({len(serials)} шт.)…")
+        self.status_label.configure(text=f"Проверка сети ({len(serials)} шт.)…")
 
         def task() -> None:
             for serial in serials:
@@ -695,12 +729,10 @@ class NetworkView(ttk.Frame):
             get_saved_vless=self._get_saved_vless,
         )
 
-    def _save_binding(self, binding: PhoneNetworkBinding, auto_apply: bool = False) -> None:
+    def _save_binding(self, binding: PhoneNetworkBinding) -> None:
         self.service.store.save_binding(binding)
         self.status_label.configure(text=f"Привязка сохранена для {self._get_device_label(binding.serial)}.")
         self.refresh()
-        if auto_apply and binding.serial in self._devices_by_serial:
-            self._apply_serials([binding.serial])
 
     def _apply_selected(self) -> None:
         serials = self._selected_serials()
@@ -713,7 +745,7 @@ class NetworkView(ttk.Frame):
         adb = self._require_adb()
         if adb is None:
             return
-        self.status_label.configure(text="Применение сетевой конфигурации и запуск VPN…")
+        self.status_label.configure(text="Применение профиля и проверка телефона…")
 
         def task() -> None:
             ok_count = 0
@@ -722,7 +754,7 @@ class NetworkView(ttk.Frame):
                 ok, msg = self.service.apply_binding(adb, serial)
                 if ok:
                     ok_count += 1
-                    self.service.probe_phone(adb, serial)
+                self.service.probe_phone(adb, serial)
                 last_msg = msg
             self._events.put(("action_done", f"Применено: {ok_count}/{len(serials)}. {last_msg}"))
 
@@ -844,7 +876,7 @@ class NetworkView(ttk.Frame):
             while True:
                 kind, payload = self._events.get_nowait()
                 if kind == "probe_done":
-                    self.status_label.configure(text=f"Проверка IP завершена ({payload} шт.).")
+                    self.status_label.configure(text=f"Проверка сети завершена ({payload} шт.).")
                     self.refresh()
                 elif kind == "action_done":
                     self.status_label.configure(text=str(payload))
@@ -862,6 +894,8 @@ class NetworkView(ttk.Frame):
         except Empty:
             pass
         if self.winfo_exists():
+            if self.winfo_ismapped() and monotonic() >= self._next_phone_refresh:
+                self._refresh_phones(self.service.store.list_cascades())
             self._poll_id = self.after(150, self._poll_events)
 
     def _on_destroy(self, event: tk.Event) -> None:

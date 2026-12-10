@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from contextlib import closing
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
+import json
 from pathlib import Path
 import sqlite3
 from uuid import uuid4
@@ -56,6 +57,15 @@ class PhoneNetworkBinding:
 
 
 @dataclass(frozen=True)
+class PhoneRouteObservation:
+    profile_key: str
+    transport_id: str
+    adb_instance: str
+    application: str
+    android_internet: str
+
+
+@dataclass(frozen=True)
 class PhoneExitState:
     """Последнее наблюдаемое состояние выхода телефона в интернет."""
 
@@ -72,6 +82,7 @@ class PhoneExitState:
     probe_method: str = ""
     checked_at: str = ""
     last_error: str = ""
+    route: PhoneRouteObservation | None = None
 
 
 class NetworkStore:
@@ -144,6 +155,14 @@ class NetworkStore:
                 db.execute("PRAGMA user_version = 1")
         elif version != 1:
             raise sqlite3.OperationalError(f"Неподдерживаемая версия БД сети: {version}")
+        # Отдельная таблица позволяет предыдущей версии продолжать читать базу после отката.
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS phone_route_observations (
+                serial TEXT PRIMARY KEY,
+                checked_at TEXT NOT NULL,
+                evidence TEXT NOT NULL
+            )
+        """)
 
     # --- Каскады и узлы ---
 
@@ -300,12 +319,12 @@ class NetworkStore:
 
     def list_exit_states(self) -> dict[str, PhoneExitState]:
         with closing(self._connect()) as db:
-            rows = db.execute("SELECT * FROM phone_exit_states").fetchall()
+            rows = db.execute(self._EXIT_QUERY).fetchall()
         return {row["serial"]: self._row_to_exit_state(row) for row in rows}
 
     def get_exit_state(self, serial: str) -> PhoneExitState | None:
         with closing(self._connect()) as db:
-            row = db.execute("SELECT * FROM phone_exit_states WHERE serial = ?", (serial,)).fetchone()
+            row = db.execute(self._EXIT_QUERY + " WHERE state.serial = ?", (serial,)).fetchone()
         return self._row_to_exit_state(row) if row is not None else None
 
     def save_exit_state(self, state: PhoneExitState) -> PhoneExitState:
@@ -324,6 +343,7 @@ class NetworkStore:
             probe_method=state.probe_method.strip(),
             checked_at=state.checked_at or _utc_now(),
             last_error=state.last_error.strip(),
+            route=state.route,
         )
         with closing(self._connect()) as db:
             with db:
@@ -355,6 +375,13 @@ class NetworkStore:
                         saved.checked_at, saved.last_error,
                     ),
                 )
+                if saved.route is not None:
+                    db.execute(
+                        "INSERT OR REPLACE INTO phone_route_observations VALUES (?, ?, ?)",
+                        (saved.serial, saved.checked_at, json.dumps(asdict(saved.route))),
+                    )
+                else:
+                    db.execute("DELETE FROM phone_route_observations WHERE serial = ?", (saved.serial,))
         return saved
 
     @staticmethod
@@ -388,10 +415,16 @@ class NetworkStore:
             updated_at=row["updated_at"],
         )
 
+    _EXIT_QUERY = """
+        SELECT state.*, route.evidence FROM phone_exit_states AS state
+        LEFT JOIN phone_route_observations AS route
+            ON route.serial = state.serial AND route.checked_at = state.checked_at
+    """
+
     @staticmethod
     def _row_to_exit_state(row: sqlite3.Row) -> PhoneExitState:
         vpn_raw = row["vpn_active"]
-        return PhoneExitState(
+        state = PhoneExitState(
             serial=row["serial"],
             exit_ip=row["exit_ip"],
             country_code=row["country_code"],
@@ -406,3 +439,9 @@ class NetworkStore:
             checked_at=row["checked_at"],
             last_error=row["last_error"],
         )
+        if not row["evidence"]:
+            return state
+        try:
+            return replace(state, route=PhoneRouteObservation(**json.loads(row["evidence"])))
+        except (ValueError, TypeError):
+            return state
