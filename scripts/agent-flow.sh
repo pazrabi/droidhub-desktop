@@ -2,6 +2,11 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 branch=$(git branch --show-current)
+repo=$(basename "$(git remote get-url origin)" .git)
+case "$repo" in
+  droidhub-desktop|aviaticket|roulette|droidhub|molokohub|VPS-Pool|geminipool) ;;
+  *) echo "Unknown project" >&2; exit 1 ;;
+esac
 check_branch() {
   [[ $1 =~ ^auto/[a-z0-9]+(-[a-z0-9]+)*$ ]] || { echo "Expected auto/<slug>" >&2; exit 1; }
 }
@@ -32,17 +37,28 @@ case ${1:-} in
         echo 'Excluded file in index' >&2
         exit 1
       fi
-      python3 scripts/agent-release.py bump
-      git add desktop/__init__.py pyproject.toml
+      if [[ $repo == droidhub-desktop ]]; then
+        python3 scripts/agent-release.py bump
+        git add desktop/__init__.py pyproject.toml
+      fi
       git diff --cached --check
-      python3 -m compileall -q desktop scripts tests
+      python3 -m compileall -q -x '/(\.venv|\.git|node_modules)/' .
+      if [[ -d public ]] && command -v node >/dev/null; then
+        for js in public/*.js; do
+          if [[ -f $js ]]; then node --check "$js"; fi
+        done
+      fi
+      if [[ $repo == roulette ]]; then python3 scripts/check_repo.py --staged "$PWD"; fi
       git diff --quiet
       git commit -m "$2"
+    else
+      git diff --check FETCH_HEAD HEAD
+      python3 -m compileall -q -x '/(\.venv|\.git|node_modules)/' .
     fi
     [[ $(git rev-parse HEAD) != $(git rev-parse FETCH_HEAD) ]]
     git push -u origin "$branch"
     sha=$(git rev-parse HEAD)
-    queue="$(git rev-parse --absolute-git-dir)/agent-ready"
+    queue="$HOME/.local/state/agent-ready/$repo"
     mkdir -p "$queue"
     printf '%s %s\n' "$branch" "$sha" > "$queue/.$sha.tmp"
     mv "$queue/.$sha.tmp" "$queue/$sha"
@@ -51,7 +67,7 @@ case ${1:-} in
     ;;
   release)
     check_branch "${2:-}"
-    exec python3 scripts/agent-release.py release "$2"
+    exec python3 "$HOME/.local/share/agent-flow/agent-release.py" release "$2"
     ;;
   *) echo 'Usage: agent-flow.sh start <slug> | finish <message> | release auto/<slug>' >&2; exit 2 ;;
 esac
