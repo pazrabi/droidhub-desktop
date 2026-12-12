@@ -66,7 +66,7 @@ def build(folder):
     app = folder / "dist/DroidHub.app"
     run(PYTHON, "-m", "desktop.package_macos", "--scrcpy-dir", installed / "Resources/tools",
         "--dist-dir", app.parent, "--work-dir", folder / "work", "--signing-identity", ids[0],
-        "--hub-client-library", installed / "Frameworks/hub/macos_hub_xpc_client.dylib")
+        "--hub-client-library", Path.home() / ".local/share/agent-flow/macos_hub_xpc_client.dylib")
     run(PYTHON, "scripts/verify_desktop_macos.py", app)
     info = folder / "manifest.json"
     info.write_text(output(app / "Contents/MacOS/DroidHub", "--build-info"))
