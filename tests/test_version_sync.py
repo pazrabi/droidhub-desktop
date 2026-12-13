@@ -14,13 +14,15 @@ SEMVER_XYZ_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 
 def test_desktop_version_matches_pyproject() -> None:
     """Проверяет, что desktop.__version__ совпадает с версией в pyproject.toml."""
-    pyproject_data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    pyproject_text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    pyproject_data = tomllib.loads(pyproject_text)
     pyproject_version = pyproject_data["project"]["version"]
     assert desktop.__version__ == pyproject_version
 
+    # Пометка E2E-проверки T3 review-and-release: оба файла должны содержать ровно одну строку версии для agent-release.py bump.
     init_text = (ROOT / "desktop" / "__init__.py").read_text(encoding="utf-8")
-    expected_line = f'__version__ = "{pyproject_version}"'
-    assert init_text.count(expected_line) == 1
+    assert init_text.count(f'__version__ = "{pyproject_version}"') == 1
+    assert pyproject_text.count(f'version = "{pyproject_version}"') == 1
 
 
 def test_desktop_version_is_semver_xyz() -> None:
