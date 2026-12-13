@@ -9,7 +9,7 @@ import tomllib
 import desktop
 
 ROOT = Path(__file__).resolve().parents[1]
-SEMVER_XYZ_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
+SEMVER_XYZ_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$", re.ASCII)
 
 
 def test_desktop_version_matches_pyproject() -> None:
@@ -28,3 +28,13 @@ def test_desktop_version_matches_pyproject() -> None:
 def test_desktop_version_is_semver_xyz() -> None:
     """Проверяет, что версия приложения имеет строгий формат semver X.Y.Z."""
     assert SEMVER_XYZ_RE.fullmatch(desktop.__version__) is not None
+
+
+def test_semver_regex_rejects_non_ascii_digits_and_invalid_formats() -> None:
+    """Проверяет, что шаблон принимает только ASCII semver X.Y.Z и отклоняет не-ASCII цифры."""
+    assert SEMVER_XYZ_RE.fullmatch("1٢.0.59") is None
+    assert SEMVER_XYZ_RE.fullmatch("01.0.59") is None
+    assert SEMVER_XYZ_RE.fullmatch("1.0") is None
+    assert SEMVER_XYZ_RE.fullmatch("v1.0.59") is None
+    assert SEMVER_XYZ_RE.fullmatch("1.0.59-rc1") is None
+    assert SEMVER_XYZ_RE.fullmatch("0.0.1") is not None
