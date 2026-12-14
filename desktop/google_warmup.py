@@ -15,6 +15,7 @@ from tempfile import NamedTemporaryFile
 import time
 from time import monotonic
 from typing import TYPE_CHECKING, Callable
+from urllib.parse import quote_plus
 
 from desktop.account_warmup import (
     ACCOUNT_NOT_ASSIGNED,
@@ -58,6 +59,7 @@ WARMUP_DEVICE_MISMATCH = "WARMUP_DEVICE_MISMATCH"
 AUTH_NOT_CONFIRMED = "AUTH_NOT_CONFIRMED"
 AUTH_2FA_REQUIRED = "AUTH_2FA_REQUIRED"
 AUTH_CHALLENGE_REQUIRED = "AUTH_CHALLENGE_REQUIRED"
+AGE_VERIFICATION_REQUIRED = "AGE_VERIFICATION_REQUIRED"
 ACCOUNT_MISMATCH = "ACCOUNT_MISMATCH"
 WARMUP_PLAN_PAUSED = "WARMUP_PLAN_PAUSED"
 
@@ -103,14 +105,26 @@ _CHALLENGE_KEYWORDS = (
 _HUMAN_CHECKPOINT_TIMEOUT_SECONDS = 600.0
 
 _CHROME_FRE_BUTTONS = (
+    "Yes, I'm in",
+    "Да",
     "Accept & continue",
     "Принять и продолжить",
-    "Use without an account",
-    "Без аккаунта",
-    "No thanks",
-    "Нет, спасибо",
+    "Alle akzeptieren",
+    "Akzeptieren und weiter",
+    "Tout accepter",
+    "Accepter et continuer",
+    "Alles accepteren",
+    "Accepteren en doorgaan",
+    "Zaakceptuj wszystko",
+    "Akceptuj i kontynuuj",
+    "Приемам всички",
+    "Tümünü kabul et",
     "Got it",
     "Понятно",
+    "No thanks",
+    "Нет, спасибо",
+    "Use without an account",
+    "Без аккаунта",
 )
 
 
@@ -135,15 +149,150 @@ _PASSWORD_KEYWORDS = (
 )
 
 _CONSENT_BUTTONS = (
+    "Accept all",
+    "Принять все",
+    "Alle akzeptieren",
+    "Tout accepter",
+    "Accepter tout",
+    "Alles accepteren",
+    "Zaakceptuj wszystko",
+    "Приемам всички",
+    "Tümünü kabul et",
     "I agree",
     "Принимаю",
+    "Ich stimme zu",
+    "Zustimmen",
+    "J'accepte",
+    "Ik ga akkoord",
+    "Zgadzam się",
+    "Akceptuję",
+    "Съгласен съм",
+    "Приемам",
+    "Kabul ediyorum",
     "Accept",
-    "More",
-    "Ещё",
-    "Skip",
-    "Пропустить",
+    "Akzeptieren",
+    "Accepter",
+    "Accepteren",
+    "Akkoord",
     "Yes, I'm in",
     "Да",
+    "Continue",
+    "Продолжить",
+    "Weiter",
+    "Continuer",
+    "Doorgaan",
+    "Dalej",
+    "Продължи",
+    "Devam et",
+    "More",
+    "Ещё",
+    "Mehr",
+    "Plus",
+    "Meer",
+    "Skip",
+    "Пропустить",
+)
+
+_DMA_LINK_BUTTONS = (
+    "Link all",
+    "Keep all services linked",
+    "Keep services linked",
+    "Link services",
+    "Связывать все",
+    "Связать все сервисы",
+    "Связать все",
+    "Связать",
+    "Alle Dienste verknüpfen",
+    "Alle verknüpfen",
+    "Verknüpfen",
+    "Associer tous les services",
+    "Tout associer",
+    "Associer",
+    "Alle services koppelen",
+    "Alles koppelen",
+    "Koppelen",
+    "Połącz wszystkie usługi",
+    "Połącz wszystko",
+    "Свързване на всички услуги",
+    "Свързване на всички",
+    "Confirm",
+    "Подтвердить",
+    "Bestätigen",
+    "Confirmer",
+    "Bevestigen",
+    "Potwierdź",
+    "Потвърждавам",
+    "Save",
+    "Сохранить",
+    "Speichern",
+    "Enregistrer",
+    "Opslaan",
+    "Zapisz",
+    "Запазване",
+    "Next",
+    "Далее",
+    "Weiter",
+    "Suivant",
+    "Volgende",
+    "Dalej",
+    "Напред",
+)
+
+_EU_CONSENT_SCREEN_KEYWORDS = (
+    "before you continue to google",
+    "before you continue to youtube",
+    "consent.google",
+    "privacy & terms",
+    "cookies and data",
+    "прежде чем перейти к google",
+    "прежде чем перейти на youtube",
+    "bevor sie zu google weitergehen",
+    "bevor sie zu youtube weitergehen",
+    "cookies und daten",
+    "avant de continuer vers google",
+    "avant d'accéder à youtube",
+    "voordat je doorgaat naar google",
+    "voordat je doorgaat naar youtube",
+    "zanim przejdziesz do google",
+    "zanim przejdziesz do youtube",
+    "преди да продължите към google",
+    "google oturum açmadan",
+)
+
+_DMA_LINK_SCREEN_KEYWORDS = (
+    "linked google services",
+    "link google services",
+    "choose which google services can link",
+    "связанные сервисы google",
+    "связать сервисы google",
+    "verknüpfte google-dienste",
+    "google-dienste verknüpfen",
+    "services google associés",
+    "associer vos services google",
+    "gekoppelde google-services",
+    "google-services koppelen",
+    "połączone usługi google",
+    "свързани услуги на google",
+)
+
+_AGE_VERIFICATION_KEYWORDS = (
+    "verify your age",
+    "confirm your age",
+    "confirm you're an adult",
+    "confirm you are an adult",
+    "use a credit card or id to verify",
+    "подтвердите свой возраст",
+    "подтвердите возраст",
+    "подтвердите, что вам исполнилось",
+    "altersbestätigung",
+    "alter bestätigen",
+    "vérifier votre âge",
+    "vérifiez votre âge",
+    "confirmer votre âge",
+    "leeftijd verifiëren",
+    "bevestig je leeftijd",
+    "zweryfikuj swój wiek",
+    "потвърдете възрастта си",
 )
 
 
@@ -158,6 +307,8 @@ class RegionProfile:
     ceid: str
     search_topics: tuple[str, ...]
     maps_query: str
+    youtube_topics: tuple[str, ...] = ()
+    maps_queries: tuple[str, ...] = ()
 
 
 REGION_PROFILES: dict[str, RegionProfile] = {
@@ -180,16 +331,30 @@ REGION_PROFILES: dict[str, RegionProfile] = {
         gl="us",
         ceid="US:en",
         search_topics=(
-            "weather in New York today",
-            "NBA highlights",
-            "best coffee shops near me",
-            "tech news 2026",
-            "apple iphone review",
-            "nfl schedule this week",
-            "top movies on streaming",
-            "easy healthy dinner recipes",
+            "S&P 500 index fund comparison 2026",
+            "mortgage refinance rates today US",
+            "IRS tax deduction checklist homeowners",
+            "auto insurance quote comparison tips",
+            "Federal Reserve interest rate outlook",
+            "home solar tax credit eligibility",
+            "401k vs Roth IRA contribution limits 2026",
+            "best business travel credit cards review",
         ),
-        maps_query="coffee+near+New+York",
+        maps_query="pharmacy+near+New+York",
+        youtube_topics=(
+            "S&P 500 long term investing strategy 2026",
+            "US housing market mortgage rates analysis",
+            "Federal Reserve economy briefing today",
+            "midsize SUV reliability comparison test",
+            "small business tax planning tips US",
+        ),
+        maps_queries=(
+            "pharmacy+near+New+York",
+            "hardware+store+near+New+York",
+            "bank+branch+near+New+York",
+            "dentist+near+New+York",
+            "supermarket+near+New+York",
+        ),
     ),
     "BG": RegionProfile(
         code="BG",
@@ -200,14 +365,28 @@ REGION_PROFILES: dict[str, RegionProfile] = {
         gl="bg",
         ceid="BG:bg",
         search_topics=(
-            "времето в София днес",
-            "новини технологии 2026",
-            "рецепти за вечеря",
-            "футбол класиране",
-            "интересни филми",
-            "кафенета в центъра на София",
+            "лихви по ипотечни кредити България 2026",
+            "инвестиции в ETF за начинаещи",
+            "данъчна декларация физически лица срокове",
+            "гражданска отговорност застраховка сравнение",
+            "икономически новини Европа и България днес",
+            "цени на имоти София анализ 2026",
         ),
-        maps_query="кафе+София",
+        maps_query="аптека+София",
+        youtube_topics=(
+            "инвестиции в акции и ETF България 2026",
+            "анализ пазар на имоти София",
+            "финансова грамотност личен бюджет",
+            "тест драйв семеен автомобил хибрид",
+            "икономически обзор новини България",
+        ),
+        maps_queries=(
+            "аптека+София",
+            "строителен+магазин+София",
+            "банков+клон+София",
+            "зъболекар+София",
+            "супермаркет+София",
+        ),
     ),
     "DE": RegionProfile(
         code="DE",
@@ -218,14 +397,30 @@ REGION_PROFILES: dict[str, RegionProfile] = {
         gl="de",
         ceid="DE:de",
         search_topics=(
-            "Wetter in Berlin heute",
-            "Bundesliga Ergebnisse",
-            "beste Cafes in der Naehe",
-            "Technik News 2026",
-            "schnelle Abendessen Rezepte",
-            "neue Filme diese Woche",
+            "ETF Sparplan Vergleich 2026 Deutschland",
+            "Steuererklärung Tipps Arbeitnehmer Homeoffice",
+            "Baufinanzierung Zinsen aktuell Vergleich",
+            "Tagesgeld Zinsen Vergleich deutsche Banken",
+            "Kfz Versicherung Vergleich Tipps",
+            "Wirtschaftsnachrichten EZB Leitzins heute",
+            "Mietrecht Nebenkostenabrechnung prüfen",
+            "Altersvorsorge Rente ETF Strategie",
         ),
-        maps_query="Kaffee+Berlin",
+        maps_query="Apotheke+Berlin",
+        youtube_topics=(
+            "ETF Portfolio für Anfänger Finanzfluss",
+            "EZB Zinsen Immobilienmarkt Deutschland Analyse 2026",
+            "Steuererklärung einfach erklärt Arbeitnehmer",
+            "ADAC Autotest Familienwagen Langzeittest",
+            "Tagesschau Wirtschaft und Börse Analyse",
+        ),
+        maps_queries=(
+            "Apotheke+Berlin",
+            "Baumarkt+Berlin",
+            "Sparkasse+Filiale+Berlin",
+            "Zahnarzt+Berlin",
+            "Supermarkt+Berlin",
+        ),
     ),
     "NL": RegionProfile(
         code="NL",
@@ -236,13 +431,29 @@ REGION_PROFILES: dict[str, RegionProfile] = {
         gl="nl",
         ceid="NL:nl",
         search_topics=(
-            "weer in Amsterdam vandaag",
-            "Eredivisie uitslagen",
-            "leuke koffietentjes in de buurt",
-            "technologie nieuws 2026",
-            "makkelijke recepten avondeten",
+            "hypotheekrente vergelijken Nederland 2026",
+            "beleggen in ETF indexfondsen uitleg",
+            "belastingaangifte aftrekposten eigen huis",
+            "autoverzekering vergelijken beste voorwaarden",
+            "economie nieuws Nederland ECB rente vandaag",
+            "spaarrente vergelijken Nederlandse banken 2026",
+            "energielabel woning verduurzamen subsidie",
         ),
-        maps_query="koffie+Amsterdam",
+        maps_query="Apotheek+Amsterdam",
+        youtube_topics=(
+            "beleggen in ETF voor beginners Nederland",
+            "woningmarkt Nederland hypotheekrente analyse 2026",
+            "belastingaangifte tips aftrekposten",
+            "ANWB autotest elektrische gezinsauto",
+            "economie en financieel nieuws uitleg",
+        ),
+        maps_queries=(
+            "Apotheek+Amsterdam",
+            "Bouwmarkt+Amsterdam",
+            "Tandarts+Amsterdam",
+            "Supermarkt+Amsterdam",
+            "Tankstation+Amsterdam",
+        ),
     ),
     "GB": RegionProfile(
         code="GB",
@@ -253,13 +464,29 @@ REGION_PROFILES: dict[str, RegionProfile] = {
         gl="gb",
         ceid="GB:en",
         search_topics=(
-            "weather in London today",
-            "Premier League highlights",
-            "best coffee shops near me",
-            "UK tech news 2026",
-            "quick dinner recipes",
+            "stocks and shares ISA rates UK 2026",
+            "UK mortgage rates comparison today",
+            "HMRC self assessment tax return deadlines",
+            "car insurance renewal comparison tips UK",
+            "Bank of England interest rate outlook 2026",
+            "FTSE 100 economic news today",
+            "workplace pension tax relief explained UK",
         ),
-        maps_query="coffee+London",
+        maps_query="Pharmacy+London",
+        youtube_topics=(
+            "UK stocks and shares ISA explained 2026",
+            "Bank of England interest rates housing market UK",
+            "HMRC self assessment tax return tips",
+            "What Car family SUV review UK",
+            "Financial Times UK economy analysis",
+        ),
+        maps_queries=(
+            "Pharmacy+London",
+            "Hardware+store+London",
+            "Dentist+London",
+            "Supermarket+London",
+            "Accountant+London",
+        ),
     ),
     "FR": RegionProfile(
         code="FR",
@@ -270,13 +497,29 @@ REGION_PROFILES: dict[str, RegionProfile] = {
         gl="fr",
         ceid="FR:fr",
         search_topics=(
-            "meteo Paris aujourd hui",
-            "actualites technologie 2026",
-            "meilleurs cafes a proximite",
-            "recettes faciles diner",
-            "Ligue 1 resultats",
+            "placement financier PEA assurance vie 2026",
+            "simulation credit immobilier taux France",
+            "declaration impots revenus frais reels",
+            "assurance auto comparatif devis France",
+            "actualite economique France inflation BCE",
+            "achat appartement frais de notaire calcul",
+            "droit du travail conges payes reglementation",
         ),
-        maps_query="cafe+Paris",
+        maps_query="Pharmacie+Paris",
+        youtube_topics=(
+            "investir en bourse PEA ETF France 2026",
+            "marche immobilier France taux credit analyse",
+            "optimiser ses impots sur le revenu France",
+            "essai voiture hybride familiale auto moto",
+            "journal economie finances analyse France",
+        ),
+        maps_queries=(
+            "Pharmacie+Paris",
+            "Magasin+bricolage+Paris",
+            "Agence+bancaire+Paris",
+            "Dentiste+Paris",
+            "Supermarche+Paris",
+        ),
     ),
     "PL": RegionProfile(
         code="PL",
@@ -287,13 +530,28 @@ REGION_PROFILES: dict[str, RegionProfile] = {
         gl="pl",
         ceid="PL:pl",
         search_topics=(
-            "pogoda Warszawa dzisiaj",
-            "wiadomosci technologiczne 2026",
-            "najlepsza kawa w okolicy",
-            "proste przepisy na obiad",
-            "Ekstraklasa wyniki",
+            "kredyt hipoteczny oprocentowanie Polska 2026",
+            "konto IKE IKZE inwestowanie ETF",
+            "rozliczenie podatku PIT ulgi podatkowe",
+            "ubezpieczenie samochodu OC AC porównanie",
+            "wiadomości gospodarcze NBP stopy procentowe",
+            "ceny mieszkań rynek pierwotny analiza",
         ),
-        maps_query="kawa+Warszawa",
+        maps_query="Apteka+Warszawa",
+        youtube_topics=(
+            "inwestowanie w ETF IKE IKZE poradnik 2026",
+            "rynek nieruchomości Polska kredyty analiza",
+            "rozliczenie PIT podatki porady",
+            "test samochodu rodzinnego motoryzacja",
+            "wiadomości ekonomiczne biznes analiza",
+        ),
+        maps_queries=(
+            "Apteka+Warszawa",
+            "Sklep+budowlany+Warszawa",
+            "Oddział+banku+Warszawa",
+            "Stomatolog+Warszawa",
+            "Supermarket+Warszawa",
+        ),
     ),
     "TR": RegionProfile(
         code="TR",
@@ -304,13 +562,26 @@ REGION_PROFILES: dict[str, RegionProfile] = {
         gl="tr",
         ceid="TR:tr",
         search_topics=(
-            "Istanbul hava durumu",
-            "teknoloji haberleri 2026",
-            "yakinlardaki kahve dukkanlari",
-            "pratik aksam yemegi tarifleri",
-            "Super Lig sonuclari",
+            "mevduat faiz oranlari karsilastirma 2026",
+            "yatirim fonlari ve borsa istanbul analizi",
+            "kasko trafik sigortasi fiyat teklifi",
+            "ekonomi haberleri merkez bankasi faiz karari",
+            "konut kredisi hesaplama emlak piyasasi",
         ),
-        maps_query="kahve+Istanbul",
+        maps_query="Eczane+Istanbul",
+        youtube_topics=(
+            "yatirim fonu ve portfoy yonetimi egitimi",
+            "ekonomi ve piyasa analizi 2026",
+            "otomobil test surusu aile araclari",
+            "vergi ve finansal planlama rehberi",
+        ),
+        maps_queries=(
+            "Eczane+Istanbul",
+            "Yapi+market+Istanbul",
+            "Banka+subesi+Istanbul",
+            "Dis+hekimi+Istanbul",
+            "Supermarket+Istanbul",
+        ),
     ),
     "CA": RegionProfile(
         code="CA",
@@ -329,13 +600,26 @@ REGION_PROFILES: dict[str, RegionProfile] = {
         gl="ca",
         ceid="CA:en",
         search_topics=(
-            "weather in Toronto today",
-            "NHL highlights tonight",
-            "best coffee shops near me",
-            "Canada tech news 2026",
-            "easy weeknight dinner recipes",
+            "TFSA vs RRSP contribution limits Canada 2026",
+            "Canadian mortgage renewal rates today",
+            "CRA income tax filing deductions guide",
+            "car insurance quotes comparison Ontario",
+            "Bank of Canada interest rate news today",
         ),
-        maps_query="coffee+Toronto",
+        maps_query="Pharmacy+Toronto",
+        youtube_topics=(
+            "TFSA RRSP investing strategy Canada 2026",
+            "Bank of Canada mortgage rates housing analysis",
+            "CRA personal tax filing tips Canada",
+            "SUV family vehicle winter review Canada",
+        ),
+        maps_queries=(
+            "Pharmacy+Toronto",
+            "Hardware+store+Toronto",
+            "Bank+branch+Toronto",
+            "Dentist+Toronto",
+            "Grocery+store+Toronto",
+        ),
     ),
 }
 
@@ -1077,6 +1361,42 @@ def _is_challenge_screen(xml_text: str) -> bool:
     return any(kw in lowered for kw in _CHALLENGE_KEYWORDS)
 
 
+def _is_age_verification_screen(xml_text: str) -> bool:
+    lowered = (xml_text or "").lower()
+    return any(kw in lowered for kw in _AGE_VERIFICATION_KEYWORDS)
+
+
+def _dismiss_eu_consent_or_dma(
+    probe: USBReadinessProbe,
+    device_id: str,
+    transport: str,
+    *,
+    cancelled: Callable[[], bool],
+    max_steps: int = 3,
+) -> bool:
+    """Закрывает GDPR/cookie-баннеры ЕС и подтверждает связку сервисов Google по DMA."""
+    tapped_any = False
+    for _ in range(max_steps):
+        if cancelled():
+            return tapped_any
+        xml_cur = _dump_ui(probe, device_id, transport)
+        if not xml_cur.strip():
+            break
+        lowered = xml_cur.lower()
+        btn = None
+        if any(kw in lowered for kw in _DMA_LINK_SCREEN_KEYWORDS):
+            btn = _find_action_button(xml_cur, _DMA_LINK_BUTTONS)
+        elif any(kw in lowered for kw in _EU_CONSENT_SCREEN_KEYWORDS):
+            btn = _find_action_button(xml_cur, _CONSENT_BUTTONS)
+        if not btn:
+            break
+        probe.input_tap(device_id, btn[0], btn[1], timeout=6.0, expected_transport_id=transport)
+        tapped_any = True
+        if not _safe_sleep(1.5, cancelled):
+            return tapped_any
+    return tapped_any
+
+
 def _wait_for_human_checkpoint(
     probe: USBReadinessProbe,
     device_id: str,
@@ -1275,7 +1595,7 @@ def _ensure_browser_google_account(
                 probe.input_key(device_id, 66, timeout=6.0, expected_transport_id=transport)
             if not _safe_sleep(3.5, cancelled):
                 return False
-        confirm_after = _find_action_button(xml_after, (*_CONSENT_BUTTONS, "Продолжить", "Continue"))
+        confirm_after = _find_action_button(xml_after, (*_DMA_LINK_BUTTONS, *_CONSENT_BUTTONS))
         if confirm_after:
             probe.input_tap(device_id, confirm_after[0], confirm_after[1], timeout=6.0, expected_transport_id=transport)
             if not _safe_sleep(2.5, cancelled):
@@ -1284,6 +1604,7 @@ def _ensure_browser_google_account(
     probe.open_url(device_id, "https://myaccount.google.com/", package=pkg, timeout=8.0, expected_transport_id=transport)
     if not _safe_sleep(2.5, cancelled):
         return False
+    _dismiss_eu_consent_or_dma(probe, device_id, transport, cancelled=cancelled)
     xml_verify = _wait_and_dump_ui(
         probe, device_id, transport, cancelled=cancelled, timeout=12.0, screen_h=screen_h,
     )
@@ -1333,10 +1654,26 @@ def _select_target_account_in_app(
     xml_app = _dump_ui(probe, device_id, transport)
     if not xml_app.strip():
         return
-    btn = _find_action_button(xml_app, (account_login, "Продолжить", "Continue", "Готово", "Got it"))
+    btn = _find_action_button(
+        xml_app,
+        (
+            account_login,
+            "Продолжить",
+            "Continue",
+            "Weiter",
+            "Continuer",
+            "Doorgaan",
+            "Dalej",
+            "Продължи",
+            "Devam et",
+            "Готово",
+            "Got it",
+        ),
+    )
     if btn:
         probe.input_tap(device_id, btn[0], btn[1], timeout=6.0, expected_transport_id=transport)
         _safe_sleep(1.5, cancelled)
+    _dismiss_eu_consent_or_dma(probe, device_id, transport, cancelled=cancelled, max_steps=2)
 
 
 def _perform_google_sign_in(
@@ -1939,12 +2276,40 @@ def run_google_warmup(
             raise ProbeError(ACCOUNT_MISMATCH)
 
     # 9. Длительный многофазный прогрев на основе правил текущего дня
+    def check_age_gate(context_label: str) -> bool:
+        xml_gate = _dump_ui(probe, device_id, transport)
+        if not _is_age_verification_screen(xml_gate):
+            return True
+        status_age, _ = _wait_for_human_checkpoint(
+            probe, device_id, transport,
+            account_login=account.login,
+            reason="age_verification",
+            code=AGE_VERIFICATION_REQUIRED,
+            human_message=(
+                f"Google/YouTube ({profile.code}) запросил подтверждение возраста 18+ при {context_label} "
+                f"для {account.login}. Пройдите проверку (карта/ID/селфи) — сценарий продолжит."
+            ),
+            auth_route=clean_auth_route,
+            notifier=tg,
+            cancelled=cancelled,
+            is_still_checkpoint=_is_age_verification_screen,
+            screen_h=screen_h,
+            checkpoint_dir=plans._path.parent,
+        )
+        return status_age != "cancelled"
+
     def perform_heavy_day_warmup() -> bool:
         screen_w, screen_h = _get_screen_dimensions(probe, device_id, transport)
         session_deadline = time.monotonic() + minutes_goal * 60.0
         topics = list(profile.search_topics)
         random.shuffle(topics)
         topic_idx = 0
+        yt_topics = list(profile.youtube_topics or profile.search_topics)
+        random.shuffle(yt_topics)
+        yt_idx = 0
+        maps_list = list(profile.maps_queries or (profile.maps_query,))
+        random.shuffle(maps_list)
+        maps_idx = 0
 
         while True:
             if cancelled():
@@ -1954,12 +2319,15 @@ def run_google_warmup(
             if cancelled():
                 return False
 
-            # Фаза А: Поиск в Google + переход по результату выдачи + чтение сайта
+            # Фаза А: Взрослый поиск в Google (финансы/налоги/экономика/недвижимость) + чтение сайта
             query = topics[topic_idx % len(topics)]
             topic_idx += 1
-            search_url = f"https://www.google.com/search?hl={profile.hl}&gl={profile.gl}&q={query.replace(' ', '+')}"
+            search_url = f"https://www.google.com/search?hl={profile.hl}&gl={profile.gl}&q={quote_plus(query)}"
             probe.open_url(device_id, search_url, package=browser_pkg, timeout=8.0, expected_transport_id=transport)
             if not _safe_sleep(random.uniform(3.0, 5.0), cancelled):
+                return False
+            _dismiss_eu_consent_or_dma(probe, device_id, transport, cancelled=cancelled)
+            if not check_age_gate("поиске Google"):
                 return False
 
             for _ in range(2):
@@ -1997,6 +2365,7 @@ def run_google_warmup(
                 probe.open_url(device_id, news_url, package=browser_pkg, timeout=8.0, expected_transport_id=transport)
                 if not _safe_sleep(random.uniform(4.0, 6.5), cancelled):
                     return False
+                _dismiss_eu_consent_or_dma(probe, device_id, transport, cancelled=cancelled)
                 probe.input_swipe(
                     device_id,
                     screen_w // 2, int(screen_h * 0.75), screen_w // 2, int(screen_h * 0.30),
@@ -2005,33 +2374,66 @@ def run_google_warmup(
                 if not _safe_sleep(random.uniform(3.0, 5.0), cancelled):
                     return False
 
-            # Фаза В: YouTube (начиная с 4-го дня)
+            # Фаза В: YouTube — поиск взрослой тематики и просмотр длинного ролика (начиная с 4-го дня)
             if rule.visit_youtube and time.monotonic() < session_deadline:
+                yt_query = yt_topics[yt_idx % len(yt_topics)]
+                yt_idx += 1
+                yt_search_url = (
+                    f"https://www.youtube.com/results?search_query={quote_plus(yt_query)}"
+                    f"&hl={profile.hl}&gl={profile.code}"
+                )
                 has_yt = probe.package_installed(
                     device_id, package="com.google.android.youtube", timeout=5.0, expected_transport_id=transport,
                 )
                 if has_yt:
                     probe.launch_app(device_id, "com.google.android.youtube", timeout=8.0, expected_transport_id=transport)
+                    if not _safe_sleep(random.uniform(3.0, 5.0), cancelled):
+                        return False
+                    _select_target_account_in_app(probe, device_id, transport, account.login, cancelled=cancelled)
+                    probe.open_url(
+                        device_id, yt_search_url, package="com.google.android.youtube",
+                        timeout=8.0, expected_transport_id=transport,
+                    )
                 else:
-                    yt_url = f"https://www.youtube.com/?gl={profile.code}&hl={profile.hl}"
-                    probe.open_url(device_id, yt_url, package=browser_pkg, timeout=8.0, expected_transport_id=transport)
-                if not _safe_sleep(random.uniform(5.0, 8.0), cancelled):
+                    probe.open_url(device_id, yt_search_url, package=browser_pkg, timeout=8.0, expected_transport_id=transport)
+                if not _safe_sleep(random.uniform(4.0, 6.5), cancelled):
                     return False
-                _select_target_account_in_app(probe, device_id, transport, account.login, cancelled=cancelled)
+                _dismiss_eu_consent_or_dma(probe, device_id, transport, cancelled=cancelled)
+                if not check_age_gate("просмотре YouTube"):
+                    return False
+                probe.input_swipe(
+                    device_id,
+                    screen_w // 2, int(screen_h * 0.72), screen_w // 2, int(screen_h * 0.36),
+                    duration_ms=380, timeout=8.0, expected_transport_id=transport,
+                )
+                if not _safe_sleep(random.uniform(1.5, 2.5), cancelled):
+                    return False
+                vid_x = random.randint(int(screen_w * 0.30), int(screen_w * 0.65))
+                vid_y = random.randint(int(screen_h * 0.30), int(screen_h * 0.52))
+                probe.input_tap(device_id, vid_x, vid_y, timeout=8.0, expected_transport_id=transport)
+                watch_budget = max(1.0, session_deadline - time.monotonic())
+                watch_seconds = min(random.uniform(14.0, 24.0), watch_budget)
+                if not _safe_sleep(watch_seconds, cancelled):
+                    return False
+                if not check_age_gate("открытии видео YouTube"):
+                    return False
                 probe.input_swipe(
                     device_id,
                     screen_w // 2, int(screen_h * 0.75), screen_w // 2, int(screen_h * 0.32),
                     duration_ms=400, timeout=8.0, expected_transport_id=transport,
                 )
-                if not _safe_sleep(random.uniform(4.0, 7.0), cancelled):
+                if not _safe_sleep(random.uniform(2.5, 4.5), cancelled):
                     return False
 
-            # Фаза Г: Google Maps (начиная с 4-го дня)
+            # Фаза Г: Google Maps — взрослые бытовые маршруты/организации (начиная с 4-го дня)
             if rule.visit_maps and time.monotonic() < session_deadline:
-                maps_url = f"https://www.google.com/maps/search/{profile.maps_query}/?hl={profile.hl}"
+                maps_q = maps_list[maps_idx % len(maps_list)]
+                maps_idx += 1
+                maps_url = f"https://www.google.com/maps/search/{quote_plus(maps_q.replace('+', ' '))}/?hl={profile.hl}"
                 probe.open_url(device_id, maps_url, package=browser_pkg, timeout=8.0, expected_transport_id=transport)
                 if not _safe_sleep(random.uniform(4.0, 6.5), cancelled):
                     return False
+                _dismiss_eu_consent_or_dma(probe, device_id, transport, cancelled=cancelled)
 
             # Фаза Д: Gmail (начиная с 7-го дня)
             if rule.visit_gmail and time.monotonic() < session_deadline:
