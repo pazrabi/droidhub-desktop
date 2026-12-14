@@ -955,6 +955,91 @@ class TestWarmupHelpersAndGuards(unittest.TestCase):
         finally:
             root.destroy()
 
+    def test_eu_and_uk_profiles_have_adult_topics_and_consent_dma_handlers(self) -> None:
+        from desktop.google_warmup import REGION_PROFILES, _dismiss_eu_consent_or_dma, _is_age_verification_screen
+
+        for code in ("DE", "NL", "GB", "FR", "PL", "BG"):
+            prof = REGION_PROFILES[code]
+            self.assertGreaterEqual(len(prof.search_topics), 6, code)
+            self.assertGreaterEqual(len(prof.youtube_topics), 4, code)
+            self.assertGreaterEqual(len(prof.maps_queries), 4, code)
+
+        self.assertTrue(_is_age_verification_screen('<hierarchy><node text="Alter bestätigen 18+" /></hierarchy>'))
+        self.assertTrue(_is_age_verification_screen('<hierarchy><node text="Veuillez vérifier votre âge" /></hierarchy>'))
+        self.assertTrue(_is_age_verification_screen('<hierarchy><node text="Confirm you are an adult" /></hierarchy>'))
+        self.assertFalse(_is_age_verification_screen('<hierarchy><node text="ETF Sparplan Vergleich" /></hierarchy>'))
+
+        probe = MagicMock()
+        dumps = iter([
+            '<hierarchy><node text="Bevor Sie zu Google weitergehen" /><node text="Alle akzeptieren" bounds="[100,800][500,900]" /></hierarchy>',
+            '<hierarchy><node text="Verknüpfte Google-Dienste" /><node text="Alle Dienste verknüpfen" bounds="[120,900][520,1000]" /></hierarchy>',
+            '<hierarchy><node text="Нормальная выдача без баннера" /></hierarchy>',
+        ])
+        probe.shell.side_effect = lambda _d, args, **_kw: next(dumps, "") if args[:2] == ["cat", "/data/local/tmp/window_dump.xml"] else ""
+        with patch("desktop.google_warmup._safe_sleep", return_value=True):
+            tapped = _dismiss_eu_consent_or_dma(probe, "DEV1", "t-1", cancelled=lambda: False)
+        self.assertTrue(tapped)
+        self.assertEqual(
+            [(c.args[1], c.args[2]) for c in probe.input_tap.call_args_list],
+            [(300, 850), (320, 950)],
+        )
+
+    def test_day4_eu_warmup_searches_adult_youtube_topics(self) -> None:
+        probe = MagicMock()
+        probe.adb_path = "/tmp/adb"
+        probe.check_transport.return_value = DeviceInfo(
+            serial="DEV_EU4", state="device", state_display="Готов",
+            is_network=False, connection_type="USB", is_ready=True,
+            usb_info="usb:1-1", transport_id="t-1",
+        )
+        probe.package_installed.return_value = True
+
+        def fake_shell(_dev, args, **_kwargs):
+            if args == ["getprop", "persist.sys.timezone"]:
+                return "Europe/Berlin\n"
+            if args == ["settings", "get", "system", "system_locales"]:
+                return "de-DE\n"
+            if args == ["wm", "size"]:
+                return "Physical size: 720x1600\n"
+            if args == ["dumpsys", "account"]:
+                return "  Account {name=adult.de@gmail.com, type=com.google}\n"
+            if args[:2] == ["cat", "/data/local/tmp/window_dump.xml"]:
+                return '<hierarchy><node text="adult.de@gmail.com" /></hierarchy>'
+            return ""
+
+        probe.shell.side_effect = fake_shell
+        entry_id = "9" * 32
+        with TemporaryDirectory() as temp:
+            net_svc = _make_network_service(temp, "DEV_EU4", "DE")
+            plans = GoogleWarmupPlanStore(Path(temp) / "plans.json")
+            for d in range(1, 4):
+                plans.record_session(
+                    entry_id, device_id="DEV_EU4", region="DE", target_days=7,
+                    day=d, phase="search_and_news", already_completed=False,
+                    today=f"2026-12-0{d}",
+                )
+            tg = MagicMock(spec=TelegramNotifier)
+            # Первые проверки session_deadline < deadline, затем завершаем цикл после 1 круга
+            ticks = itertools.chain([0.0] * 10, itertools.repeat(99999.0))
+            with (
+                patch("desktop.google_warmup.VaultStore") as vault,
+                patch("desktop.google_warmup._safe_sleep", side_effect=lambda _s, c: not c()),
+                patch("desktop.account_warmup._safe_sleep", side_effect=lambda _s, c: not c()),
+                patch("desktop.google_warmup.time.monotonic", side_effect=ticks),
+            ):
+                vault.return_value.get.return_value = VaultEntry(
+                    entry_id, 1, "google", "DE Adult Day 4", login="adult.de@gmail.com", password="secret",
+                )
+                res = run_google_warmup(
+                    probe, "DEV_EU4", account_entry_id=entry_id, region="DE",
+                    target_days=7, strict_env=True, force_session=True,
+                    network_service=net_svc, plan_store=plans, notifier=tg, cancelled=lambda: False,
+                )
+            self.assertEqual(res["status"], "succeeded", res)
+            opened_urls = [c.args[1] for c in probe.open_url.call_args_list]
+            self.assertTrue(any("youtube.com/results?search_query=" in u for u in opened_urls), opened_urls)
+            self.assertFalse(any("%2B" in u for u in opened_urls), opened_urls)
+
 
 if __name__ == "__main__":
     unittest.main()
