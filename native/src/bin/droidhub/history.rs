@@ -87,6 +87,9 @@ pub struct History {
     status_filter: Option<&'static str>,
     pub(super) export_requested: bool,
     runs: Vec<RunSummary>,
+    loaded_path: String,
+    stale: bool,
+    reveal: bool,
     selected_run_id: Option<String>,
     detail: Option<RunDetail>,
     detached: Option<RunDetail>,
@@ -290,21 +293,76 @@ impl Queue {
             .show(ui, |ui| {
                 let width = ui.available_width();
                 ui.set_width(width);
-                let widths = [0.32, 0.26, 0.23, 0.19].map(|fraction| (width - 18.) * fraction);
-                ui.horizontal(|ui| {
-                    for (name, w) in ["Сценарий", "Телефоны", "Состояние", "Прогресс"]
-                        .into_iter()
-                        .zip(widths)
-                    {
-                        ui.add_sized(
-                            [w, 22.],
-                            egui::Label::new(RichText::new(name).strong()).truncate(),
-                        );
+                let height = (ui.ctx().screen_rect().height() - 330.).clamp(155., 460.);
+                let list = RunList {
+                    id: "active-runs",
+                    headings: ["Сценарий", "Телефоны", "Состояние", "Прогресс"],
+                    widths: [0.32, 0.26, 0.23, 0.19],
+                    height,
+                    enabled: allowed,
+                    reveal: false,
+                };
+                let jobs = scheduled
+                    .iter()
+                    .filter(|j| !self.rows.iter().any(|r| r.belongs_to(j)))
+                    .collect::<Vec<_>>();
+                let count = if allowed {
+                    self.rows.len() + jobs.len()
+                } else {
+                    0
+                };
+                let selected = self
+                    .rows
+                    .iter()
+                    .position(|r| Some(&r.id) == self.selected.as_ref())
+                    .or_else(|| {
+                        jobs.iter()
+                            .position(|j| {
+                                Some(j.selection_key()) == self.schedule_selection.as_deref()
+                            })
+                            .map(|i| i + self.rows.len())
+                    });
+                let normal = ui.visuals().text_color();
+                let (choice, activate) = list.show(ui, count, selected, |i| {
+                    if let Some(row) = self.rows.get(i) {
+                        let job = scheduled.iter().find(|job| row.belongs_to(job));
+                        let status = if row.cancelling {
+                            "Отмена запрошена"
+                        } else {
+                            status_title(&row.status)
+                        };
+                        ListRow {
+                            key: egui::Id::new(("run", &row.id)),
+                            status: status_color(&row.status),
+                            note: job.map(|j| j.note.clone()),
+                            cells: [
+                                scenario_title(&row.scenario).to_owned(),
+                                row.phone_names(&alias),
+                                status.into(),
+                                job.map_or_else(
+                                    || format!("{} из {} телеф.", row.done, row.total),
+                                    |j| j.cells[3].clone(),
+                                ),
+                            ],
+                        }
+                    } else {
+                        let job = jobs[i - self.rows.len()];
+                        ListRow {
+                            key: egui::Id::new(("schedule", job.selection_key())),
+                            status: normal,
+                            note: Some(job.note.clone()),
+                            cells: job.cells.clone(),
+                        }
                     }
                 });
-                ui.separator();
-                let height = (ui.ctx().screen_rect().height() - 330.).clamp(155., 460.);
-                if (self.rows.is_empty() && scheduled.is_empty()) || !allowed {
+                if let Some(i) = choice {
+                    self.selected = self.rows.get(i).map(|row| row.id.clone());
+                    self.schedule_selection = i
+                        .checked_sub(self.rows.len())
+                        .map(|idx| jobs[idx].selection_key().to_owned());
+                }
+                open = activate;
+                if count == 0 {
                     ui.allocate_ui_with_layout(
                         egui::vec2(width, height),
                         egui::Layout::centered_and_justified(egui::Direction::TopDown),
@@ -316,78 +374,6 @@ impl Queue {
                             });
                         },
                     );
-                } else {
-                    egui::ScrollArea::vertical()
-                        .id_salt("active-runs")
-                        .max_height(height)
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            for row in &self.rows {
-                                let selected = self.selected.as_ref() == Some(&row.id);
-                                let status = if row.cancelling {
-                                    "Отмена запрошена"
-                                } else {
-                                    status_title(&row.status)
-                                };
-                                let cells = [
-                                    scenario_title(&row.scenario).to_owned(),
-                                    row.phone_names(&alias),
-                                    status.to_owned(),
-                                    format!("{} из {} телеф.", row.done, row.total),
-                                ];
-                                ui.push_id(&row.id, |ui| {
-                                    ui.horizontal(|ui| {
-                                        for (i, (text, w)) in
-                                            cells.into_iter().zip(widths).enumerate()
-                                        {
-                                            let mut label = RichText::new(&text);
-                                            if i == 2 {
-                                                label = label.color(status_color(&row.status));
-                                            }
-                                            let response = ui
-                                                .add_sized(
-                                                    [w, 28.],
-                                                    egui::Button::selectable(selected, label)
-                                                        .truncate(),
-                                                )
-                                                .on_hover_text(text);
-                                            let enter = response.has_focus()
-                                                && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                                            if response.clicked() || enter {
-                                                self.schedule_selection = None;
-                                                self.selected = Some(row.id.clone());
-                                                open |= response.double_clicked() || enter;
-                                            }
-                                        }
-                                    })
-                                });
-                            }
-                            for job in scheduled {
-                                if self.rows.iter().any(|r| r.belongs_to(job)) {
-                                    continue;
-                                }
-                                let chosen =
-                                    self.schedule_selection.as_deref() == Some(job.selection_key());
-                                ui.push_id(("schedule", job.selection_key()), |ui| {
-                                    ui.horizontal(|ui| {
-                                        for (text, w) in job.cells.iter().zip(widths) {
-                                            let r = ui
-                                                .add_sized(
-                                                    [w, 28.],
-                                                    egui::Button::selectable(chosen, text)
-                                                        .truncate(),
-                                                )
-                                                .on_hover_text(&job.note);
-                                            if r.clicked() {
-                                                self.selected = None;
-                                                self.schedule_selection =
-                                                    Some(job.selection_key().to_owned());
-                                            }
-                                        }
-                                    })
-                                });
-                            }
-                        });
                 }
             });
         let current = self
@@ -640,6 +626,9 @@ impl History {
 
     fn clear_journal(&mut self) {
         self.loaded = false;
+        self.loaded_path.clear();
+        self.stale = false;
+        self.reveal = true;
         self.pending = None;
         self.next_refresh = None;
         self.selected_run_id = None;
@@ -721,12 +710,31 @@ impl History {
         if load_clicked {
             self.reload();
         }
+        let old_status = self.status_filter;
         ui.horizontal_wrapped(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.search)
-                    .hint_text("Сценарий, ID или телефон")
-                    .desired_width(185.),
-            );
+            let find = ui.input_mut(|input| {
+                input.consume_key(egui::Modifiers::COMMAND, egui::Key::F)
+                    || input.consume_key(egui::Modifiers::CTRL, egui::Key::F)
+            });
+            let mut field = egui::TextEdit::singleline(&mut self.search)
+                .hint_text("Сценарий, статус, ID или телефон")
+                .desired_width(220.)
+                .show(ui);
+            self.reveal |= field.response.changed();
+            if find {
+                field.response.request_focus();
+                let mut range = egui::text::CCursorRange::default();
+                range.primary.index = self.search.chars().count();
+                field.state.cursor.set_char_range(Some(range));
+                field.state.store(ui.ctx(), field.response.id);
+            }
+            if (field.response.has_focus() || field.response.lost_focus())
+                && ui.input(|i| i.key_pressed(egui::Key::Escape))
+            {
+                self.search.clear();
+                self.reveal = true;
+                field.response.surrender_focus();
+            }
             egui::ComboBox::from_id_salt("history-status")
                 .selected_text(self.status_filter.map_or("Все статусы", status_title))
                 .show_ui(ui, |ui| {
@@ -750,6 +758,7 @@ impl History {
                 && ui.button("Сбросить").clicked()
             {
                 self.search.clear();
+                self.reveal = true;
                 self.status_filter = None;
             }
             if ui.button("Обновить").clicked() {
@@ -780,7 +789,11 @@ impl History {
             return false;
         }
 
+        self.reveal |= old_status != self.status_filter;
         let visible = self.visible_runs();
+        if self.stale {
+            ui.weak("Показаны данные предыдущего чтения. Обновите журнал для работы с отчётами.");
+        }
         let mut open_report = false;
         ui.horizontal_wrapped(|ui| {
             ui.weak(if visible.len() == self.runs.len() {
@@ -804,68 +817,15 @@ impl History {
         if visible.is_empty() {
             ui.label("Нет совпадений.");
         }
-        let mut clicked = None;
-        egui::ScrollArea::both()
-            .id_salt("history_runs")
-            .max_height(280.)
-            .show(ui, |ui| {
-                egui::Grid::new("history-rows")
-                    .striped(true)
-                    .num_columns(5)
-                    .spacing([12., 6.])
-                    .show(ui, |ui| {
-                        for label in [
-                            "Дата и время",
-                            "Сценарий",
-                            "Статус",
-                            "Телефоны",
-                            "ID запуска",
-                        ] {
-                            ui.strong(label);
-                        }
-                        ui.end_row();
-                        for index in visible {
-                            let run = &self.runs[index];
-                            let selected = self.selected_run_id.as_ref() == Some(&run.run_id);
-                            let cells = [
-                                format_time(run.created_at),
-                                run.scenario_label(),
-                                status_title(&run.status).to_owned(),
-                                device_count(run.target_count),
-                                run.run_id.clone(),
-                            ];
-                            for (col, text) in cells.into_iter().enumerate() {
-                                let color = if selected {
-                                    Color32::WHITE
-                                } else {
-                                    status_color(&run.status)
-                                };
-                                let button = egui::Button::selectable(
-                                    selected,
-                                    RichText::new(text).color(color),
-                                )
-                                .sense(egui::Sense::click());
-                                let response =
-                                    ui.push_id((&run.run_id, col), |ui| ui.add(button)).inner;
-                                let enter = response.has_focus()
-                                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                                if response.clicked() || enter {
-                                    clicked = Some(run.run_id.clone());
-                                    open_report |= response.double_clicked() || enter;
-                                }
-                            }
-                            ui.end_row();
-                        }
-                    });
-            });
+        open_report |= self.run_table(ui, &visible);
         ui.horizontal_wrapped(|ui| {
-            ui.weak("Enter или двойной клик открывает выбранный отчёт");
-            if self.more && ui.button("Загрузить ещё…").clicked() {
+            ui.weak("↑ ↓ — выбор запуска · Enter или двойной клик — открыть отчёт");
+            if self.more && !self.stale && ui.button("Загрузить ещё…").clicked() {
                 self.load_more();
             }
         });
-        if let Some(id) = clicked {
-            self.select_run(&id);
+        if self.stale {
+            return false;
         }
         if open_report {
             if let Some(detail) = &self.detail {
@@ -1018,6 +978,51 @@ impl History {
         false
     }
 
+    fn run_table(&mut self, ui: &mut egui::Ui, visible: &[usize]) -> bool {
+        if visible.is_empty() {
+            return false;
+        }
+        let selected = visible
+            .iter()
+            .position(|&i| self.selected_run_id.as_ref() == Some(&self.runs[i].run_id));
+        let list = RunList {
+            id: "history_runs",
+            headings: [
+                "Дата и время",
+                "Сценарий",
+                "Статус",
+                "Телефоны",
+                "ID запуска",
+            ],
+            widths: [0.22, 0.28, 0.16, 0.15, 0.19],
+            height: 280.,
+            enabled: !self.stale,
+            reveal: std::mem::take(&mut self.reveal),
+        };
+        let (choose, open) = list.show(ui, visible.len(), selected, |pos| {
+            let run = &self.runs[visible[pos]];
+            ListRow {
+                key: egui::Id::new(&run.run_id),
+                status: status_color(&run.status),
+                note: None,
+                cells: [
+                    format_time(run.created_at),
+                    run.scenario_label(),
+                    status_title(&run.status).into(),
+                    device_count(run.target_count),
+                    run.run_id.clone(),
+                ],
+            }
+        });
+        if let Some(pos) = choose {
+            let id = self.runs[visible[pos]].run_id.clone();
+            if self.selected_run_id.as_ref() != Some(&id) || self.detail.is_none() {
+                self.select_run(&id);
+            }
+        }
+        open
+    }
+
     fn visible_runs(&mut self) -> Vec<usize> {
         let visible: Vec<_> = self
             .runs
@@ -1154,11 +1159,22 @@ impl History {
 
     fn load(&mut self) {
         let previous = self.selected_run_id.clone();
+        let result = load_page(&self.path, None);
+        if result.is_err() && self.loaded_path == self.path && !self.runs.is_empty() {
+            self.pending = None;
+            self.next_refresh = None;
+            self.detail = None;
+            self.export_requested = false;
+            self.stale = true;
+            self.error = result.err();
+            return;
+        }
         self.clear_journal();
         self.loaded = true;
-        match load_page(&self.path, None) {
+        match result {
             Ok((runs, more)) => {
                 self.more = more;
+                self.loaded_path = self.path.clone();
                 self.runs = runs;
                 if let Some(previous) = previous {
                     if self.runs.iter().any(|run| run.run_id == previous) {
@@ -1543,6 +1559,186 @@ fn load_detail_page(path: &str, run_id: &str, page: EventPage) -> Result<RunDeta
     Ok(detail)
 }
 
+struct RunList<const N: usize> {
+    id: &'static str,
+    headings: [&'static str; N],
+    widths: [f32; N],
+    height: f32,
+    enabled: bool,
+    reveal: bool,
+}
+
+struct ListRow<const N: usize> {
+    key: egui::Id,
+    cells: [String; N],
+    status: Color32,
+    note: Option<String>,
+}
+
+impl<const N: usize> RunList<N> {
+    fn show(
+        &self,
+        ui: &mut egui::Ui,
+        len: usize,
+        mut selected: Option<usize>,
+        row: impl Fn(usize) -> ListRow<N>,
+    ) -> (Option<usize>, bool) {
+        use egui::Key::*;
+        let height = self.height;
+        let row_height = ui.text_style_height(&egui::TextStyle::Body).max(17.) + 10.;
+        let stride = row_height + ui.spacing().item_spacing.y;
+        let width = (ui.available_width() - 14.).max(1.);
+        let (_, header) = ui.allocate_space(egui::vec2(width, row_height));
+        let focus = ui.interact(
+            header,
+            ui.make_persistent_id((self.id, "focus")),
+            egui::Sense::focusable_noninteractive(),
+        );
+        let text = ui.visuals().text_color();
+        paint_cells(
+            ui,
+            header,
+            self.headings.map(str::to_owned),
+            self.widths,
+            text,
+            text,
+        );
+        if len == 0 {
+            return (None, false);
+        }
+        let mut reveal = self.reveal;
+        let mut choose = None;
+        let mut open = false;
+        if focus.has_focus() && self.enabled {
+            ui.memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    focus.id,
+                    egui::EventFilter {
+                        vertical_arrows: true,
+                        ..Default::default()
+                    },
+                )
+            });
+            let key = ui.input_mut(|input| {
+                [ArrowUp, ArrowDown, Home, End, PageUp, PageDown, Enter]
+                    .into_iter()
+                    .find(|key| input.consume_key(egui::Modifiers::NONE, *key))
+            });
+            let last = len - 1;
+            let page = ((height - 20.) / stride).floor().max(1.) as usize;
+            if let Some(key) = key {
+                let next = match key {
+                    Enter => {
+                        open = selected.is_some();
+                        selected
+                    }
+                    Home => Some(0),
+                    End => Some(last),
+                    ArrowUp | PageUp => {
+                        Some(selected.unwrap_or(0).saturating_sub(if key == PageUp {
+                            page
+                        } else {
+                            1
+                        }))
+                    }
+                    _ => Some(selected.map_or(0, |i| {
+                        (i + if key == PageDown { page } else { 1 }).min(last)
+                    })),
+                };
+                if selected != next {
+                    choose = next;
+                    selected = next;
+                    reveal = true;
+                }
+            }
+        }
+        let salt = egui::Id::new(self.id);
+        let mut list = egui::ScrollArea::vertical()
+            .id_salt(self.id)
+            .max_height(height)
+            .auto_shrink([false, true]);
+        if reveal {
+            let offset = egui::scroll_area::State::load(ui.ctx(), ui.make_persistent_id(salt))
+                .map_or(0., |s| s.offset.y);
+            let top = selected.unwrap_or(0) as f32 * stride;
+            list = list.vertical_scroll_offset(
+                offset.clamp((top + stride.min(height) - height).clamp(0., top), top),
+            );
+        }
+        list.show_rows(ui, row_height, len, |ui, range| {
+            for pos in range {
+                let entry = row(pos);
+                let (_, rect) = ui.allocate_space(egui::vec2(width, row_height));
+                let response = ui.interact(
+                    rect,
+                    ui.make_persistent_id((self.id, entry.key)),
+                    egui::Sense::click() - egui::Sense::focusable_noninteractive(),
+                );
+                let active = selected == Some(pos);
+                if active || response.hovered() || pos % 2 == 1 {
+                    let fill = if active {
+                        ui.visuals().selection.bg_fill
+                    } else if response.hovered() {
+                        ui.visuals().widgets.hovered.bg_fill
+                    } else {
+                        ui.visuals().faint_bg_color
+                    };
+                    ui.painter().rect_filled(rect, 3., fill);
+                }
+                let color = if active {
+                    ui.visuals().selection.stroke.color
+                } else {
+                    text
+                };
+                let status = if active { color } else { entry.status };
+                let mut tooltip = entry.cells.join(" · ");
+                if let Some(note) = entry.note {
+                    tooltip.push('\n');
+                    tooltip.push_str(&note);
+                }
+                paint_cells(ui, rect, entry.cells, self.widths, color, status);
+                if response.clicked() && self.enabled {
+                    focus.request_focus();
+                    choose = Some(pos);
+                    open = response.double_clicked() && active;
+                }
+                response.on_hover_text(tooltip);
+            }
+        });
+        (choose, open)
+    }
+}
+
+fn paint_cells<const N: usize>(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    cells: [String; N],
+    widths: [f32; N],
+    text: Color32,
+    status: Color32,
+) {
+    let mut x = rect.left();
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    for (col, (value, part)) in cells.into_iter().zip(widths).enumerate() {
+        let w = part * rect.width();
+        let color = if col == 2 { status } else { text };
+        let mut job = egui::text::LayoutJob::simple_singleline(value, font.clone(), color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width((w - 10.).max(1.));
+        let galley = ui.painter().layout_job(job);
+        let left = if col == 3 {
+            x + (w - galley.size().x) / 2.
+        } else {
+            x + 5.
+        };
+        ui.painter().galley(
+            egui::pos2(left, rect.center().y - galley.size().y / 2.),
+            galley,
+            color,
+        );
+        x += w;
+    }
+}
+
 fn matches_search(run: &RunSummary, query: &str) -> bool {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
@@ -1550,11 +1746,11 @@ fn matches_search(run: &RunSummary, query: &str) -> bool {
     }
     let mut haystack = format!(
         "{} {} {} {} {} {}",
+        run.scenario_label(),
+        status_title(&run.status),
         run.run_id,
         run.scenario,
-        run.scenario_label(),
         run.status,
-        status_title(&run.status),
         format_time(run.created_at)
     )
     .to_lowercase();
@@ -2116,6 +2312,119 @@ mod tests {
         conn
     }
 
+    #[test]
+    fn history_table_follows_filtered_rows_and_opens_by_keyboard() {
+        use egui::{Event, Key, PointerButton};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.sqlite3");
+        let db = create_fixture(&path);
+        for n in 0..105 {
+            let status = if n % 2 == 0 { "failed" } else { "succeeded" };
+            insert_run(&db, &format!("row-{n:03}"), "readiness", status, n, "{}");
+        }
+        let mut h = History {
+            path: path.to_string_lossy().into_owned(),
+            status_filter: Some("failed"),
+            ..Default::default()
+        };
+        h.load();
+        h.load_more();
+        let ctx = egui::Context::default();
+        let draw = |h: &mut History, events: Vec<Event>| {
+            let mut opened = false;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900., 540.),
+                )),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let visible = h.visible_runs();
+                    opened |= h.run_table(ui, &visible);
+                });
+            });
+            opened
+        };
+        let key = |h: &mut History, key| {
+            draw(
+                h,
+                vec![Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Default::default(),
+                }],
+            )
+        };
+        draw(&mut h, vec![]);
+        let pos = egui::pos2(455., 52.);
+        for pressed in [true, false] {
+            draw(
+                &mut h,
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ],
+            );
+        }
+        assert_eq!(h.selected_run_id.as_deref(), Some("row-104"));
+        draw(&mut h, vec![]);
+        key(&mut h, Key::ArrowDown);
+        assert_eq!(h.selected_run_id.as_deref(), Some("row-102"));
+        key(&mut h, Key::End);
+        assert_eq!(h.detail.as_ref().unwrap().run_id, "row-000");
+        assert!(key(&mut h, Key::Enter));
+        key(&mut h, Key::PageUp);
+        assert_ne!(h.selected_run_id.as_deref(), Some("row-000"));
+        key(&mut h, Key::Home);
+        assert_eq!(h.selected_run_id.as_deref(), Some("row-104"));
+        h.search = "ГОТОВНОСТИ СБОЙ ROW-002".into();
+        assert!(!key(&mut h, Key::Enter));
+        assert!(h.detail.is_none());
+        key(&mut h, Key::ArrowDown);
+        assert_eq!(h.selected_run_id.as_deref(), Some("row-002"));
+        assert!(key(&mut h, Key::Enter));
+    }
+
+    #[test]
+    fn failed_refresh_keeps_only_rows_from_the_same_file_and_recovers_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.sqlite3");
+        let db = create_fixture(&path);
+        insert_run(&db, "saved", "readiness", "succeeded", 1000, "{}");
+        let mut h = History {
+            path: path.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        h.load();
+        h.select_run("saved");
+        h.export_requested = true;
+        db.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        h.reload();
+        assert!(h.stale && h.error.is_some() && h.pending.is_none());
+        assert_eq!(h.runs[0].run_id, "saved");
+        assert!(!h.export_requested && h.support_run().is_none());
+        db.execute_batch("ROLLBACK").unwrap();
+        h.reload();
+        assert!(!h.stale && h.error.is_none());
+        assert_eq!(h.detail.as_ref().unwrap().run_id, "saved");
+        h.path = dir
+            .path()
+            .join("other.sqlite3")
+            .to_string_lossy()
+            .into_owned();
+        h.reload();
+        assert!(h.error.is_some() && h.runs.is_empty() && h.detail.is_none());
+    }
     fn insert_run(
         conn: &Connection,
         run_id: &str,
@@ -3454,4 +3763,89 @@ fn legacy_plans_open_read_only_and_invalid_rows_never_hide_the_report() {
     assert_eq!(set_plan("broken").excluded, None);
     db.execute_batch("DROP TABLE run_execution_plans").unwrap();
     assert!(load_detail(file, "legacy").unwrap().excluded.is_none());
+}
+
+#[test]
+fn active_table_keyboard_cannot_open_an_unstarted_schedule_as_a_run() {
+    use egui::{Event, Key, PointerButton};
+    let mut queue = Queue {
+        next: Some(std::time::Instant::now() + Duration::from_secs(3600)),
+        rows: vec![ActiveRow {
+            job: None,
+            run: Active {
+                id: "rust-1-2".into(),
+                scenario: "readiness".into(),
+                status: "running".into(),
+                total: 1,
+                done: 0,
+                cancelling: false,
+            },
+            phones: vec!["A".into()],
+            created: 0,
+        }],
+        ..Default::default()
+    };
+    let scheduled = [Activity {
+        local: Some(("plan".into(), "readiness".into(), "A".into())),
+        cells: Default::default(),
+        note: "daily".into(),
+    }];
+    let ctx = egui::Context::default();
+    let mut actions = super::actions::Actions::default();
+    let mut draw = |queue: &mut Queue, events| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(870., 520.),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut opened = None;
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                if let Some(id) = queue.show(ui, &mut actions, true, |_| String::new(), &scheduled)
+                {
+                    opened = Some(id);
+                }
+            });
+        });
+        opened
+    };
+    draw(&mut queue, vec![]);
+    let pos = egui::pos2(130., 63.);
+    for pressed in [true, false] {
+        draw(
+            &mut queue,
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ],
+        );
+    }
+    assert_eq!(queue.selected.as_deref(), Some("rust-1-2"));
+    draw(&mut queue, vec![]);
+    let key = |key| {
+        vec![Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }]
+    };
+    draw(&mut queue, key(Key::ArrowDown));
+    assert!(queue.selected.is_none());
+    assert_eq!(queue.schedule_selection.as_deref(), Some("plan"));
+    assert!(draw(&mut queue, key(Key::Enter)).is_none());
+    draw(&mut queue, key(Key::ArrowUp));
+    assert_eq!(
+        draw(&mut queue, key(Key::Enter)).as_deref(),
+        Some("rust-1-2")
+    );
 }
