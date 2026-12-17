@@ -53,3 +53,28 @@ pub fn storage_dir() -> PathBuf {
         home_dir().join(".config").join("DroidHub")
     }
 }
+
+/// Source for explicit read-only access to Desktop 1.0.60 files.
+pub fn desktop_import_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        home_dir().join("Library/Application Support/DroidHub")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        storage_dir()
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn desktop_import_is_separate_in_mac_lab() {
+    let source = desktop_import_dir();
+    assert_eq!(source.file_name().unwrap(), "DroidHub");
+    if cfg!(all(target_os = "macos", feature = "mac-lab")) {
+        assert_ne!(source, storage_dir());
+        assert_eq!(source.parent(), storage_dir().parent());
+    } else {
+        assert_eq!(source, storage_dir());
+    }
+}

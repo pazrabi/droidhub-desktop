@@ -131,6 +131,9 @@ impl Default for Tools {
 }
 impl Tools {
     pub fn show(&mut self, ui: &mut egui::Ui) {
+        self.panel(ui, false);
+    }
+    pub(super) fn panel(&mut self, ui: &mut egui::Ui, expanded: bool) {
         if self.pending.as_ref().is_some_and(|j| j.is_finished()) {
             self.status = if self.pending.take().unwrap().join().unwrap_or(false) {
                 "ADB запущен. Список обновится автоматически."
@@ -138,37 +141,41 @@ impl Tools {
                 "Не удалось запустить ADB"
             };
         }
-        ui.collapsing("Пути к ADB и scrcpy", |ui| {
-            ui.weak("Пустое поле включает автопоиск. Изменения действуют до закрытия приложения.");
-            for (name, input, current) in [
-                ("ADB", &mut self.adb, &self.paths.adb),
-                ("scrcpy", &mut self.scrcpy, &self.paths.scrcpy),
-            ] {
-                ui.label(name);
-                ui.add(egui::TextEdit::singleline(input).desired_width(500.));
+        egui::CollapsingHeader::new("Пути к ADB и scrcpy")
+            .default_open(expanded)
+            .show(ui, |ui| {
                 ui.weak(
-                    current
-                        .as_ref()
-                        .map_or_else(|| "Не найден".into(), |p| p.display().to_string()),
+                    "Пустое поле включает автопоиск. Изменения действуют до закрытия приложения.",
                 );
-            }
-            if ui
-                .add_enabled(
-                    self.checking.is_none() && self.pending.is_none(),
-                    egui::Button::new("Проверить и применить"),
-                )
-                .clicked()
-            {
-                match (resolve("adb", &self.adb), resolve("scrcpy", &self.scrcpy)) {
-                    (Ok(adb), Ok(scrcpy)) => {
-                        self.paths = Paths { adb, scrcpy };
-                        self.versions.clear();
-                        self.status = "Пути обновлены"
-                    }
-                    (Err(e), _) | (_, Err(e)) => self.status = e,
+                for (name, input, current) in [
+                    ("ADB", &mut self.adb, &self.paths.adb),
+                    ("scrcpy", &mut self.scrcpy, &self.paths.scrcpy),
+                ] {
+                    ui.label(name);
+                    ui.add(egui::TextEdit::singleline(input).desired_width(500.));
+                    ui.weak(
+                        current
+                            .as_ref()
+                            .map_or_else(|| "Не найден".into(), |p| p.display().to_string()),
+                    );
                 }
-            }
-        });
+                if ui
+                    .add_enabled(
+                        self.checking.is_none() && self.pending.is_none(),
+                        egui::Button::new("Проверить и применить"),
+                    )
+                    .clicked()
+                {
+                    match (resolve("adb", &self.adb), resolve("scrcpy", &self.scrcpy)) {
+                        (Ok(adb), Ok(scrcpy)) => {
+                            self.paths = Paths { adb, scrcpy };
+                            self.versions.clear();
+                            self.status = "Пути обновлены"
+                        }
+                        (Err(e), _) | (_, Err(e)) => self.status = e,
+                    }
+                }
+            });
         if self.checking.as_ref().is_some_and(|job| job.is_finished()) {
             self.versions = self.checking.take().unwrap().join().unwrap_or_default();
             self.status = "В отчёт войдут только распознанные версии.";

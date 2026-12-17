@@ -125,6 +125,7 @@ struct Park {
     history: history::History,
     hub: hub::Hub,
     setup: setup::Setup,
+    wizard: Option<setup::Wizard>,
     tools: tools::Tools,
     network: network::Network,
     binding_editor: bindings::Bindings,
@@ -372,6 +373,11 @@ impl eframe::App for Park {
             });
         });
         egui::CentralPanel::default().show(ctx, |ui| self.content(ui, pages[self.page], allowed));
+        if let Some(mut wizard) = self.wizard.take() {
+            if wizard.show(ctx, self, allowed) {
+                self.wizard = Some(wizard);
+            }
+        }
         let mut dialogs = std::mem::take(&mut self.settings);
         dialogs.show(ctx, self, allowed);
         self.settings = dialogs;
@@ -715,16 +721,17 @@ impl Park {
                 refresh = true;
             }
             if ui.button("Подключить телефон…").clicked() {
-                self.page = 6;
+                self.wizard = Some(setup::Wizard::default());
             }
         });
         let mut focus_list = false;
         ui.horizontal_wrapped(|ui| {
             ui.label("Поиск:");
-            let find = ui.input_mut(|i| {
-                i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)
-                    || i.consume_key(egui::Modifiers::CTRL, egui::Key::F)
-            });
+            let find = self.wizard.is_none()
+                && ui.input_mut(|i| {
+                    i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)
+                        || i.consume_key(egui::Modifiers::CTRL, egui::Key::F)
+                });
             let mut field = egui::TextEdit::singleline(&mut self.search)
                 .desired_width(if ui.available_width() < 740. {
                     100.
@@ -739,7 +746,8 @@ impl Park {
                 field.state.cursor.set_char_range(Some(range));
                 field.state.store(ui.ctx(), field.response.id);
             }
-            if (field.response.has_focus() || field.response.lost_focus())
+            if self.wizard.is_none()
+                && (field.response.has_focus() || field.response.lost_focus())
                 && ui.input(|i| i.key_pressed(egui::Key::Escape))
             {
                 self.search.clear();
@@ -933,7 +941,7 @@ impl Park {
         let mut focus = focus_list.then_some(0usize);
         let mut toggle = None;
         let mut open = None;
-        if self.card.is_none() {
+        if self.card.is_none() && self.wizard.is_none() {
             if let Some(i) = keys.iter().position(|id| ui.memory(|m| m.has_focus(*id))) {
                 ui.input_mut(|input| {
                     let mut pressed = |key| input.consume_key(egui::Modifiers::NONE, key);

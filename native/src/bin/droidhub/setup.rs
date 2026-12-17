@@ -12,6 +12,23 @@ fn report(rows: &[Value], error: bool, initialized: bool) -> Value {
 fn scoped_report(rows: &[Value], error: bool, initialized: bool, serial: Option<&str>) -> Value {
     let mut counts = [0usize; 6];
     if !error && initialized {
+        let mut serials = std::collections::BTreeMap::new();
+        let mut transports = std::collections::BTreeMap::new();
+        let transport = |row: &Value| {
+            row["transport"]
+                .as_str()?
+                .parse::<u64>()
+                .ok()
+                .filter(|id| *id > 0)
+        };
+        for row in rows {
+            if let Some(s) = row["serial"].as_str() {
+                *serials.entry(s).or_insert(0usize) += 1;
+            }
+            if let Some(id) = transport(row) {
+                *transports.entry(id).or_insert(0usize) += 1;
+            }
+        }
         for row in rows {
             let s = row["serial"].as_str().unwrap_or("");
             if serial.is_some_and(|target| target != s)
@@ -21,7 +38,18 @@ fn scoped_report(rows: &[Value], error: bool, initialized: bool, serial: Option<
                 continue;
             }
             let i = match row["status"].as_str() {
-                _ if s.is_empty() => 3,
+                _ if s.is_empty()
+                    || serials.get(s) != Some(&1)
+                    || transport(row).is_some_and(|id| transports[&id] > 1) =>
+                {
+                    3
+                }
+                Some("ready")
+                    if transport(row).is_none()
+                        || row["usb"].as_str().is_none_or(str::is_empty) =>
+                {
+                    4
+                }
                 Some("ready") => 0,
                 Some("unauthorized") => 1,
                 Some("offline") => 2,
@@ -220,7 +248,7 @@ mod tests {
     #[test]
     fn classification_and_privacy() {
         let rows = vec![
-            json!({"serial":"private","status":"ready","model":"secret"}),
+            json!({"serial":"private","status":"ready","model":"secret","usb":"1","transport":"7"}),
             json!({"serial":"b","status":"unauthorized"}),
             json!({"serial":"emulator-1","status":"offline"}),
             json!({"serial":"host:123","status":"ready"}),
@@ -264,4 +292,233 @@ fn scoped_report_counts_all_conflicting_rows_without_names() {
     assert_eq!(out["setup"]["ambiguous_count"], 2);
     assert_eq!(out["setup"]["ready_count"], 0);
     assert!(!out.to_string().contains("secret"));
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum Page {
+    #[default]
+    Overview,
+    Paths,
+    Support,
+}
+#[derive(Default)]
+pub(super) struct Wizard {
+    page: Page,
+    checking: bool,
+    support: Setup,
+}
+
+fn phones(n: u64) -> String {
+    let word = match (n % 100, n % 10) {
+        (11..=19, _) => "телефонов",
+        (_, 1) => "телефон",
+        (_, 2..=4) => "телефона",
+        _ => "телефонов",
+    };
+    format!("{n} {word}")
+}
+
+fn guidance(status: &str) -> (&'static str, &'static str, &'static str) {
+    match status{
+        "adb_missing"=>("ADB НЕ НАЙДЕН","Утилита ADB не найдена в системе","Откройте настройки ADB и укажите путь к adb из Android Platform Tools. Затем запустите локальный ADB."),
+        "checking"=>("ОПРОС…","Поиск и опрос подключений через ADB…","Дождитесь окончания проверки USB-портов."),
+        "adb_error"=>("СБОЙ ADB","Ошибка при обращении к ADB-серверу","Проверьте настройки ADB, запустите локальный сервер и нажмите «Проверить снова»."),
+        "empty"=>("НЕТ ТЕЛЕФОНОВ","ADB не обнаружил ни одного подключённого телефона","1. Используйте USB-кабель с передачей данных.\n2. Разблокируйте телефон и включите отладку по USB в параметрах разработчика.\n3. Проверьте питание хаба и нажмите «Проверить снова»."),
+        "unauthorized"=>("ЖДЁТ ДОВЕРИЯ","Телефон ожидает разрешения на отладку","Разблокируйте телефон и подтвердите запрос отладки по USB для этого компьютера."),
+        "offline"=>("НЕТ СВЯЗИ","ADB видит телефон, но связь потеряна","Проверьте кабель и питание хаба, переподключите телефон и нажмите «Проверить снова»."),
+        "ambiguous"=>("КОНФЛИКТ ID","Обнаружены повторяющиеся или некорректные идентификаторы","Подключайте телефоны по одному и сверяйте серийные номера."),
+        "unverified"=>("ВЕРИФИКАЦИЯ","USB-подключение не подтверждено","Используйте кабель с передачей данных и нажмите «Проверить снова»."),
+        "ready"=>("ГОТОВО","Все подключённые телефоны готовы к работе","Нажмите «Готово» или Enter, чтобы вернуться в «Парк»."),
+        "ready_with_issues"=>("ЧАСТИЧНО","Часть телефонов готова к работе","Можно продолжить с готовыми телефонами. Для остальных проверьте состояние подключения ниже."),
+        _=>("НЕДОСТУПЕН","Телефон сейчас недоступен для проверки","Дождитесь обычной загрузки Android и нажмите «Проверить снова»."),
+    }
+}
+
+fn wizard_state(rows: &[Value], failed: bool, initialized: bool, no_adb: bool) -> Value {
+    let mut setup = report(rows, failed, initialized)["setup"].take();
+    // A server already running can answer even without a local adb executable.
+    if failed && no_adb {
+        setup["status"] = json!("adb_missing");
+    }
+    setup
+}
+
+impl Wizard {
+    pub(super) fn show(
+        &mut self,
+        ctx: &egui::Context,
+        park: &mut super::Park,
+        allowed: bool,
+    ) -> bool {
+        self.checking &= park.pending.is_some();
+        let initialized = park.updated.is_some() && !self.checking;
+        let failed = park.error.is_some() && !self.checking;
+        let mut close = false;
+        let modal = egui::Modal::new("connect-usb".into()).show(ctx, |ui| {
+            ui.set_width(600.);
+            ui.horizontal(|ui| {
+                ui.heading("Подключение телефонов по USB");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    close = ui.button("Закрыть").clicked();
+                });
+            });
+            ui.separator();
+            if self.page != Page::Overview {
+                if ui.button("К проверке подключения").clicked() {
+                    self.page = Page::Overview;
+                    return;
+                }
+                egui::ScrollArea::vertical()
+                    .max_height(350.)
+                    .show(ui, |ui| {
+                        if self.page == Page::Paths && allowed {
+                            park.tools.panel(ui, true);
+                        } else {
+                            self.support.show(
+                                ui,
+                                &park.rows,
+                                failed,
+                                initialized,
+                                &park.history,
+                                allowed.then_some(&park.tools),
+                            );
+                        }
+                    });
+                return;
+            }
+            let state = wizard_state(
+                &park.rows,
+                failed,
+                initialized,
+                allowed && park.tools.paths.adb.is_none(),
+            );
+            let status = state["status"].as_str().unwrap_or_default();
+            let ready = state["ready_count"].as_u64().unwrap_or_default();
+            let (badge, title, next) = guidance(status);
+            let color = match status {
+                "ready" => egui::Color32::LIGHT_GREEN,
+                "adb_error" | "adb_missing" => egui::Color32::LIGHT_RED,
+                "checking" => egui::Color32::LIGHT_BLUE,
+                _ => egui::Color32::GOLD,
+            };
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.colored_label(color, egui::RichText::new(badge).strong());
+                ui.heading(title);
+                if park.demo {
+                    ui.weak("Демонстрационные данные");
+                }
+                if ready > 0 {
+                    ui.label(format!("Готово к работе: {}", phones(ready)));
+                }
+            });
+            ui.strong("Следующее действие");
+            ui.label(next);
+            for (key, reason) in [
+                ("unauthorized_count", "Подтвердите отладку USB на телефоне"),
+                ("offline_count", "Нет связи по USB"),
+                ("ambiguous_count", "Конфликт идентификаторов"),
+                ("unverified_count", "Подключение не подтверждено"),
+                ("other_count", "Неизвестный режим устройства"),
+            ] {
+                if let Some(n) = state[key].as_u64().filter(|n| *n > 0) {
+                    ui.label(format!("{reason} · {n}"));
+                }
+            }
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(allowed, egui::Button::new("Настройки ADB…"))
+                    .clicked()
+                {
+                    self.page = Page::Paths;
+                }
+                if ui
+                    .add_enabled(park.pending.is_none(), egui::Button::new("Проверить снова"))
+                    .clicked()
+                {
+                    park.refresh(ctx);
+                    self.checking = true;
+                }
+                if ui.button("Диагностика…").clicked() {
+                    self.page = Page::Support;
+                }
+                let done = ready > 0 && !self.checking;
+                if ui.add_enabled(done, egui::Button::new("Готово")).clicked()
+                    || (done
+                        && !ctx.wants_keyboard_input()
+                        && ctx.input(|i| i.key_pressed(egui::Key::Enter)))
+                {
+                    close = true;
+                }
+            });
+            ui.weak("Enter — применить готовое подключение  |  Esc — закрыть");
+        });
+        !close && !modal.should_close()
+    }
+}
+
+#[test]
+fn wizard_only_counts_fresh_unambiguous_usb_phones() {
+    let ready = json!({"serial":"A","state":"device","usb":"1","status":"ready","transport":"7"});
+    let rows = std::slice::from_ref(&ready);
+    for (failed, initialized, no_adb, expected) in [
+        (false, false, false, "checking"),
+        (true, true, false, "adb_error"),
+        (true, true, true, "adb_missing"),
+        (false, true, true, "ready"),
+    ] {
+        let state = wizard_state(rows, failed, initialized, no_adb);
+        assert_eq!(state["status"], expected);
+        assert_eq!(state["ready_count"], u64::from(expected == "ready"));
+    }
+    let repeated = wizard_state(&[ready.clone(), ready.clone()], false, true, false);
+    assert_eq!(repeated["status"], "ambiguous");
+    assert_eq!(repeated["ready_count"], 0);
+    let mut second = ready.clone();
+    second["serial"] = json!("B");
+    let collision = wizard_state(&[ready.clone(), second], false, true, false);
+    assert_eq!(collision["ambiguous_count"], 2);
+    for field in ["usb", "transport"] {
+        let mut incomplete = ready.clone();
+        incomplete[field] = Value::Null;
+        assert_eq!(
+            wizard_state(&[incomplete], false, true, false)["status"],
+            "unverified"
+        );
+    }
+    let unauthorized = json!({"serial":"B","status":"unauthorized"});
+    let state = wizard_state(&[ready, unauthorized], false, true, false);
+    assert_eq!(state["status"], "ready_with_issues");
+    assert_eq!(state["ready_count"], 1);
+    assert_eq!(state["unauthorized_count"], 1);
+}
+#[test]
+fn wizard_covers_every_status_and_phone_count() {
+    let statuses = [
+        "adb_missing",
+        "checking",
+        "adb_error",
+        "empty",
+        "unauthorized",
+        "offline",
+        "ambiguous",
+        "unverified",
+        "unavailable",
+        "ready",
+        "ready_with_issues",
+    ];
+    let labels: std::collections::BTreeSet<_> = statuses.iter().map(|s| guidance(s).0).collect();
+    assert_eq!(labels.len(), statuses.len());
+    for (n, title) in [
+        (0, "0 телефонов"),
+        (1, "1 телефон"),
+        (2, "2 телефона"),
+        (11, "11 телефонов"),
+        (14, "14 телефонов"),
+        (21, "21 телефон"),
+        (22, "22 телефона"),
+    ] {
+        assert_eq!(phones(n), title);
+    }
 }

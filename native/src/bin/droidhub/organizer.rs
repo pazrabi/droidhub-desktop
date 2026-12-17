@@ -213,9 +213,9 @@ impl Organizer {
             }
             if self.path.is_some()
                 && self.stamp.is_none()
-                && ui.button("Импорт из 1.0.60").clicked()
+                && ui.button("Импорт из 1.0.60").on_hover_text("Скопировать имена и группы из прежней версии. Исходные файлы останутся без изменений.").clicked()
             {
-                self.message = Some(match self.import_previous(&super::history::storage_dir()) {
+                self.message = Some(match self.import_previous(&droidhub_core::paths::desktop_import_dir()) {
                     Ok(()) => (false, "Имена и группы скопированы".into()),
                     Err(e) => (true, e),
                 });
@@ -1252,4 +1252,23 @@ fn import_preserves_original() {
     assert!(org.state.groups["A"].contains("PHONE"));
     assert!(org.import_previous(tmp.path()).is_err());
     assert_eq!(fs::read_to_string(old).unwrap(), bytes);
+}
+
+#[test]
+fn invalid_group_file_blocks_partial_import_and_allows_retry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("lab.json");
+    let mut org = Organizer::new(Some(dest.clone()));
+    fs::write(
+        tmp.path().join("device-aliases.json"),
+        r#"{"version":1,"aliases":{"A":"Стол"}}"#,
+    )
+    .unwrap();
+    let groups = tmp.path().join("device-groups.json");
+    fs::write(&groups, b"invalid").unwrap();
+    assert!(org.import_previous(tmp.path()).is_err());
+    assert!(org.alias("A").is_empty() && !dest.exists());
+    fs::write(&groups, r#"{"version":1,"groups":{"A":["A"]}}"#).unwrap();
+    org.import_previous(tmp.path()).unwrap();
+    assert_eq!(Organizer::new(Some(dest)).alias("A"), "Стол");
 }

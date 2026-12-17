@@ -833,7 +833,7 @@ impl History {
 }
 
 fn default_journal_path() -> PathBuf {
-    storage_dir().join("script-runs.sqlite3")
+    droidhub_core::paths::desktop_import_dir().join("script-runs.sqlite3")
 }
 
 fn expand_home(raw: &str) -> PathBuf {
