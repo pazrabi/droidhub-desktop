@@ -442,6 +442,25 @@ impl History {
             .map_or("Отчёт запуска", |d| scenario_title(&d.scenario))
     }
 
+    fn label_targets(
+        &mut self,
+        native: bool,
+        rows: &[serde_json::Value],
+        alias: impl Fn(&str) -> String,
+    ) {
+        let Some(detail) = self.detail.as_mut() else {
+            return;
+        };
+        if !native && !detail.simulated {
+            return;
+        }
+        for target in &mut detail.targets {
+            if target.title.is_empty() {
+                target.title = phone_title(&target.device_id, &alias(&target.device_id), rows);
+            }
+        }
+    }
+
     pub(super) fn render_report(
         &mut self,
         ui: &mut egui::Ui,
@@ -461,20 +480,14 @@ impl History {
                 .as_ref()
                 .is_some_and(|d| super::catalog::archived(&d.scenario))
             && std::path::Path::new(&self.path) == super::runner::path();
-        if native {
-            if let Some(detail) = &mut self.detail {
-                for target in &mut detail.targets {
-                    if target.title.is_empty() {
-                        target.title =
-                            phone_title(&target.device_id, &alias(&target.device_id), rows);
-                    }
-                }
-            }
-        }
+        self.label_targets(native, rows, alias);
         let mut new_run = false;
         ui.horizontal_wrapped(|ui| {
-            ui.heading("Отчёт запуска");
-            new_run = ui.button("Новый запуск").clicked();
+            ui.label(RichText::new("Отчёт запуска").font(super::chrome::bold(ui, 23.)));
+            ui.spacing_mut().interact_size.y = 31.;
+            new_run = ui
+                .add(egui::Button::new("Новый запуск").fill(Color32::from_rgb(29, 92, 194)))
+                .clicked();
             if let Some(detail) = &self.detail {
                 if ui.button("В отдельном окне").clicked() {
                     self.detached = Some(detail.clone());
@@ -510,8 +523,7 @@ impl History {
         let active = matches!(detail.status.as_str(), "queued" | "running");
         ui.horizontal_wrapped(|ui| {
             ui.colored_label(status_color(&detail.status), status_title(&detail.status));
-            ui.label(format_time(detail.created_at));
-            ui.monospace(&id);
+            report_identity(ui, detail, native);
             if native
                 && active
                 && ui
@@ -709,6 +721,8 @@ impl History {
         ui: &mut egui::Ui,
         actions: &mut super::actions::Actions,
         bindings: &serde_json::Value,
+        rows: &[serde_json::Value],
+        alias: impl Fn(&str) -> String,
         allowed: bool,
     ) -> bool {
         if !allowed {
@@ -889,6 +903,7 @@ impl History {
                 .as_ref()
                 .is_some_and(|d| super::catalog::archived(&d.scenario))
             && std::path::Path::new(&self.path) == super::runner::path();
+        self.label_targets(native, rows, alias);
         if let Some(detail) = &self.detail {
             if matches!(detail.status.as_str(), "queued" | "running") {
                 let done = detail
@@ -2208,23 +2223,44 @@ fn target_card(ui: &mut egui::Ui, detail: &RunDetail, target: &TargetInfo, nativ
 
 fn target_header(ui: &mut egui::Ui, detail: &RunDetail, t: &TargetInfo, native: bool) -> bool {
     let mut clicked = false;
-    ui.horizontal_wrapped(|ui|{
-        ui.colored_label(status_color(&t.status),status_title(&t.status));
-        if t.title.is_empty() || t.title == t.device_id {
-            ui.strong(&t.device_id);
+    ui.horizontal_wrapped(|ui| {
+        let title = if t.title.is_empty() {
+            &t.device_id
         } else {
-            ui.strong(&t.title);
+            &t.title
+        };
+        ui.label(RichText::new(title).font(super::chrome::bold(ui, 16.)));
+        if title != &t.device_id {
             ui.monospace(&t.device_id);
         }
-        if let Some(level)=t.battery{ui.label(format!("Заряд {level}%"));}
-        if retryable(detail,t){
-            if native {
-                clicked=ui.small_button("Подготовить повтор").on_hover_text("Отметьте этот телефон в Парке. Остальные отметки в повтор не попадут. Перед запуском потребуется подтверждение USB.").clicked();
-            }else{
-                ui.weak("Повтор доступен из основного журнала Rust");
-            }
+        if let Some(level) = t.battery {
+            ui.weak(format!("Заряд {level}%"));
         }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let color = status_color(&t.status);
+            egui::Frame::new()
+                .fill(color.gamma_multiply(0.13))
+                .corner_radius(5)
+                .inner_margin(egui::Margin::symmetric(8, 3))
+                .show(ui, |ui| {
+                    ui.colored_label(color, status_title(&t.status));
+                });
+        });
     });
+    if retryable(detail, t) {
+        if native {
+            let name = if t.title.is_empty() {
+                &t.device_id
+            } else {
+                &t.title
+            };
+            clicked = ui.small_button(format!("Повторить только для {name}"))
+                .on_hover_text("Перед повтором потребуется подтверждение USB. Остальные отметки в повтор не попадут.")
+                .clicked();
+        } else {
+            ui.weak("Повтор доступен из основного журнала Rust");
+        }
+    }
     if let Some(step) = &t.step {
         ui.label(format!("Этап · {}", step_title(step)));
     }
@@ -2305,6 +2341,16 @@ fn manual_note(ui: &mut egui::Ui, detail: &RunDetail) {
     }
 }
 
+fn report_identity(ui: &mut egui::Ui, detail: &RunDetail, native: bool) {
+    ui.label(format_time(detail.created_at));
+    if detail.simulated {
+        ui.strong("Демо · без подключения к телефону");
+    } else if native {
+        ui.weak("USB");
+    }
+    ui.monospace(format!("ID: {}", detail.run_id));
+}
+
 fn draw_snapshot(
     ui: &mut egui::Ui,
     detail: &RunDetail,
@@ -2312,13 +2358,10 @@ fn draw_snapshot(
     retry: &mut Option<(String, String)>,
 ) {
     ui.heading(scenario_title(&detail.scenario));
-    if detail.simulated {
-        ui.strong("Демо · тестовые данные, без подключения к телефону");
-    }
-    ui.label(format!(
-        "Снимок отчёта · {}",
-        format_time(detail.created_at)
-    ));
+    ui.horizontal_wrapped(|ui| {
+        ui.weak("Снимок отчёта");
+        report_identity(ui, detail, native);
+    });
     report_summary(ui, detail);
     manual_note(ui, detail);
     for target in &detail.targets {
@@ -4137,15 +4180,24 @@ fn demo_probe(key: &str) -> Result<Vec<u8>, &'static str> {
 }
 
 impl History {
-    pub(super) fn simulate(&mut self, req: &serde_json::Value) {
+    fn demo_view(&self) -> Option<Self> {
+        let detail = self.detail.as_ref().filter(|d| d.simulated)?;
+        Some(Self {
+            selected_run_id: Some(detail.run_id.clone()),
+            detail: Some(detail.clone()),
+            ..Default::default()
+        })
+    }
+
+    pub(super) fn simulate(&mut self, req: &serde_json::Value) -> Option<Self> {
         if !can_simulate(req) {
-            return;
+            return None;
         }
         let Some(bindings) = req["bindings"]
             .as_object()
             .filter(|b| (1..=20).contains(&b.len()))
         else {
-            return;
+            return None;
         };
         let scenario = req["scenario"].as_str().unwrap();
         let mut targets = Vec::new();
@@ -4165,7 +4217,7 @@ impl History {
                 ),
             };
             let Some(status) = result["status"].as_str() else {
-                return;
+                return None;
             };
             let mut target = extract_target(Some(&result.to_string()), serial, status);
             target.device_id = serial.clone();
@@ -4195,12 +4247,11 @@ impl History {
         self.search.clear();
         self.status_filter = None;
         self.selected_run_id = Some(detail.run_id.clone());
-        self.detail = Some(detail.clone());
-        self.detached = Some(detail);
-        self.detached_native = false;
+        self.detail = Some(detail);
+        self.demo_view()
     }
 
-    pub(super) fn preview_history(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn preview_history(&mut self, ui: &mut egui::Ui) -> Option<Self> {
         self.runs = self
             .demo_log
             .iter()
@@ -4218,7 +4269,7 @@ impl History {
         let visible = self.visible_runs();
         if self.runs.is_empty() {
             empty_history(ui, true);
-            return;
+            return None;
         }
         let mut open = false;
         super::chrome::surface().show(ui, |ui| {
@@ -4237,10 +4288,9 @@ impl History {
                 .clicked();
         });
         if open {
-            self.detached = self.detail.clone();
-            self.detached_native = false;
-            ui.ctx().request_repaint();
+            return self.demo_view();
         }
+        None
     }
 }
 fn empty_history(ui: &mut egui::Ui, demo: bool) {
@@ -4264,6 +4314,40 @@ fn empty_history(ui: &mut egui::Ui, demo: bool) {
 mod demo_tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn embedded_demo_reopens_without_journal_and_never_labels_external_data() {
+        let mut h = History::default();
+        let mut view = h
+            .simulate(&json!({"scenario":"readiness","params":{},"bindings":{"A":"1"}}))
+            .unwrap();
+        let rows = [json!({"serial":"A","model":"Pixel 8","status":"ready"})];
+        let ctx = egui::Context::default();
+        let mut actions = super::super::actions::Actions::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                assert!(!view.render_report(ui, &mut actions, &rows, |_| "Стол".into(), false));
+            });
+        });
+        assert!(view.path.is_empty() && view.pending.is_none() && view.detached.is_none());
+        assert_eq!(
+            view.detail.as_ref().unwrap().targets[0].title,
+            "Стол (Pixel 8)"
+        );
+        let mut reopened = h.demo_view().unwrap();
+        assert_eq!(reopened.selected_run_id, view.selected_run_id);
+        reopened.label_targets(false, &rows, |_| "Новое имя".into());
+        assert_eq!(
+            reopened.detail.unwrap().targets[0].title,
+            "Новое имя (Pixel 8)"
+        );
+        h.detail.as_mut().unwrap().simulated = false;
+        assert!(h.demo_view().is_none());
+        h.label_targets(false, &rows, |_| panic!("external journal alias lookup"));
+        assert!(h.detail.as_ref().unwrap().targets[0].title.is_empty());
+        h.label_targets(true, &rows, |_| "Стол".into());
+        assert_eq!(h.detail.unwrap().targets[0].title, "Стол (Pixel 8)");
+    }
+
     #[test]
     fn diagnostics_use_real_threshold_and_package_rules_without_usb() {
         let mut h = History::default();
@@ -4293,9 +4377,12 @@ mod demo_tests {
             ),
         ] {
             let before = h.demo_sequence;
-            h.simulate(&json!({"scenario":scenario,"params":params,"bindings":{"A001":"1"}}));
+            let view = h
+                .simulate(&json!({"scenario":scenario,"params":params,"bindings":{"A001":"1"}}))
+                .unwrap();
             assert_eq!(h.demo_sequence, before + 1);
-            let d = h.detached.as_ref().unwrap();
+            assert!(h.detached.is_none());
+            let d = view.detail.as_ref().unwrap();
             assert_eq!(d.targets[0].code.as_deref(), code, "{scenario} {d:?}");
             assert_eq!(
                 d.status,

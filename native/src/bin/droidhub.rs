@@ -694,7 +694,13 @@ impl Park {
                             }
                             _ => {
                                 if self.demo {
-                                    if !self.history.demo_archive(ui) { self.history.preview_history(ui); }
+                                    if !self.history.demo_archive(ui) {
+                                        if let Some(view) = self.history.preview_history(ui) {
+                                            self.actions.open_report(view);
+                                            self.scripts_tab = 3;
+                                            ui.ctx().request_repaint();
+                                        }
+                                    }
                                     return;
                                 }
                                 if allowed && self.history.google_archive() {
@@ -703,7 +709,9 @@ impl Park {
                                         org.map(|o| o.alias(serial)).unwrap_or_default()
                                     });
                                 }
-                                if self.history.show(ui, &mut self.actions, &bindings, allowed) {
+                                let org = self.organizer.as_ref();
+                                if self.history.show(ui, &mut self.actions, &bindings, &self.rows,
+                                    |serial| org.map(|o| o.alias(serial)).unwrap_or_default(), allowed) {
                                     if self.actions.report.is_none() {
                                         self.workspace.reset(&self.rows, &self.actions.retry_target());
                                     }

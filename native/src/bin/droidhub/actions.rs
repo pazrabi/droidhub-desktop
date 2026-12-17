@@ -416,7 +416,9 @@ impl Actions {
                 ui.weak("Демо · Android 14, заряд 85%, установлены Настройки Android. Отчёты хранятся до закрытия приложения.");
             }
             if start && self.demo_confirmation.take() == Some(request.clone()) && current {
-                history.simulate(&request);
+                if let Some(view) = history.simulate(&request) {
+                    self.open_report(view);
+                }
                 ui.ctx().request_repaint();
             }
             return;
