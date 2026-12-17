@@ -156,17 +156,72 @@ pub(super) fn current(rows: &[Value], targets: &Selection) -> bool {
 #[derive(Default)]
 pub(super) struct Workspace {
     pub targets: Selection,
-    pub stale: bool,
+    pub excluded: BTreeMap<String, &'static str>,
 }
 impl Workspace {
     pub fn reset(&mut self, rows: &[Value], selected: &Selection) {
         self.targets.clone_from(selected);
-        self.stale = !selected.is_empty() && !current(rows, selected);
+        self.excluded.clear();
+        self.recheck(rows);
+    }
+    pub fn suspend(&mut self) {
+        for (serial, _) in std::mem::take(&mut self.targets) {
+            self.excluded.insert(serial, "Пауза в опросе USB");
+        }
+    }
+    pub fn recheck(&mut self, rows: &[Value]) -> bool {
+        let before = self.targets.len();
+        self.targets.retain(|serial, tid| {
+            let reason = match pilot_usb::presence(rows, serial) {
+                Some(false) => "USB отключён",
+                None => "Телефон не готов или серийный номер неоднозначен",
+                Some(true)
+                    if !rows
+                        .iter()
+                        .any(|r| r["serial"] == *serial && r["transport"] == *tid) =>
+                {
+                    "USB-подключение изменилось"
+                }
+                Some(true) if rows.iter().filter(|r| r["transport"] == *tid).count() != 1 => {
+                    "Конфликт USB-транспорта"
+                }
+                Some(true) => return true,
+            };
+            self.excluded.insert(serial.clone(), reason);
+            false
+        });
+        before != self.targets.len()
     }
 }
 
 impl Workspace {
     pub fn table(&self, ui: &mut egui::Ui, rows: &[Value], alias: impl Fn(&str) -> String) {
+        if !self.excluded.is_empty() {
+            ui.strong(format!(
+                "Пойдут: {}   Исключены: {}",
+                self.targets.len(),
+                self.excluded.len()
+            ));
+            ui.label("Исключённые устройства (не войдут в запуск)");
+            egui::ScrollArea::vertical()
+                .id_salt("excluded-targets")
+                .max_height(88.)
+                .show(ui, |ui| {
+                    for (serial, reason) in &self.excluded {
+                        ui.label(format!("{serial} · {reason}"));
+                    }
+                });
+        }
+        if self.targets.is_empty() {
+            if self.excluded.is_empty() {
+                ui.weak(
+                    "В «Парке» не выбрано ни одного телефона. Выберите устройства для запуска.",
+                );
+            } else {
+                ui.weak("Выберите телефоны заново.");
+            }
+            return;
+        }
         let width = (ui.available_width() - 26.).max(500.);
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_width(width);
@@ -215,8 +270,6 @@ impl Workspace {
                             .unwrap_or_else(|| "—".into());
                         let status = if row.is_none() {
                             "USB недоступен"
-                        } else if self.stale {
-                            "Повторите выбор"
                         } else {
                             "USB · Готов"
                         };
@@ -224,10 +277,29 @@ impl Workspace {
                     }
                 });
         });
-        if self.targets.is_empty() {
-            ui.weak("В «Парке» не выбрано ни одного телефона. Выберите устройства для запуска.");
-        } else {
-            ui.weak(format!("Выбрано телефонов: {}", self.targets.len()));
-        }
     }
+}
+
+#[test]
+fn exclusions_preserve_remaining_targets_and_never_automatically_rejoin() {
+    use serde_json::json;
+    let rows = [
+        json!({"serial":"A","transport":"7","usb":"1","status":"ready"}),
+        json!({"serial":"B","transport":"8","usb":"2","status":"ready"}),
+    ];
+    let mut w = Workspace::default();
+    let selected = Selection::from([("A".into(), "7".into()), ("B".into(), "8".into())]);
+    w.reset(&rows, &selected);
+    assert!(w.recheck(&rows[1..]));
+    assert_eq!(w.excluded["A"], "USB отключён");
+    assert!(!w.recheck(&rows));
+    assert_eq!(w.targets.len(), 1);
+    assert_eq!(w.targets["B"], "8");
+    w.suspend();
+    assert!(!w.recheck(&rows));
+    assert!(w.targets.is_empty());
+    assert_eq!(w.excluded.len(), 2);
+    w.reset(&rows, &selected);
+    assert_eq!(w.targets, selected);
+    assert!(w.excluded.is_empty());
 }

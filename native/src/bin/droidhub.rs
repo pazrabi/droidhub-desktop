@@ -172,7 +172,7 @@ impl Park {
         self.wall = Default::default();
         self.thumbnails = Default::default();
         self.picker = None;
-        self.workspace.stale = !self.workspace.targets.is_empty();
+        self.workspace.suspend();
         self.actions.invalidate_plan();
         self.error = Some("После паузы выполняется новая проверка подключений".into());
     }
@@ -218,12 +218,10 @@ impl Park {
                 })
             });
         }
-        if !self.workspace.targets.is_empty()
-            && !self.workspace.stale
-            && !picker::current(&self.rows, &self.workspace.targets)
-        {
-            self.workspace.stale = true;
+        if self.workspace.recheck(&self.rows) {
             self.actions.invalidate_plan();
+            self.actions.message =
+                "Состав телефонов изменился. Подтвердите новый состав заново.".into();
         }
         let interval = Duration::from_secs(2);
         if self.updated.is_none_or(|t| t.elapsed() >= interval) {
@@ -402,8 +400,7 @@ impl Park {
             let (closed, selection) = picker.show(&ctx, &self.rows);
             if let Some(selection) = selection {
                 self.actions.invalidate_plan();
-                self.workspace.targets = selection;
-                self.workspace.stale = false;
+                self.workspace.reset(&self.rows, &selection);
             }
             if closed {
                 self.picker = None;
@@ -546,15 +543,10 @@ impl Park {
                                     );
                                 });
                                 self.workspace.table(ui, &self.rows, alias);
-                                if self.workspace.stale {
-                                    ui.label(
-                                        "USB-подключение изменилось. Выберите телефоны заново.",
-                                    );
-                                }
                                 self.actions.scripts(
                                     ui,
                                     &json!(self.workspace.targets),
-                                    allowed && !self.workspace.stale,
+                                    allowed && picker::current(&self.rows, &self.workspace.targets),
                                 );
                             }
                             _ => {
@@ -1079,14 +1071,16 @@ fn script_selection_is_separate_and_reconnect_requires_confirmation() {
     park.workspace.reset(&park.rows, &park.selected);
     park.selected.clear();
     assert_eq!(park.workspace.targets["A"], "7");
-    assert!(!park.workspace.stale);
+    assert!(park.workspace.excluded.is_empty());
     let ctx = egui::Context::default();
     park.rows[0]["transport"] = json!("9");
     park.poll(&ctx);
-    assert!(park.workspace.stale);
+    assert!(park.workspace.targets.is_empty());
+    assert!(park.workspace.excluded.contains_key("A"));
     park.rows[0]["transport"] = json!("7");
     park.poll(&ctx);
-    assert!(park.workspace.stale);
+    assert!(park.workspace.targets.is_empty());
+    assert!(park.workspace.excluded.contains_key("A"));
     assert!(park.selected.is_empty());
     assert!(!park.actions.busy());
 }

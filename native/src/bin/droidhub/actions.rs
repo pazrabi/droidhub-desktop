@@ -5,7 +5,8 @@ use std::{sync::mpsc, thread};
 #[derive(Default)]
 pub struct Actions {
     pending: Option<mpsc::Receiver<Value>>,
-    preparing: bool,
+    preparing: Option<Value>,
+    checked_at: Option<std::time::Instant>,
     pub message: String,
     plan: Option<Value>,
     retry: Option<Value>,
@@ -19,9 +20,10 @@ pub struct Actions {
 
 impl Actions {
     pub(super) fn invalidate_plan(&mut self) {
-        if self.preparing {
+        self.checked_at = None;
+        if self.preparing.is_some() {
             self.pending = None;
-            self.preparing = false;
+            self.preparing = None;
         }
         if self.plan.take().is_some() {
             self.message = "Повторите проверку USB перед запуском.".into();
@@ -33,7 +35,10 @@ impl Actions {
         }
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
-        self.preparing = req["op"] == "plan";
+        if req["op"] == "plan" {
+            self.preparing = Some(req.clone());
+            self.checked_at = Some(std::time::Instant::now());
+        }
         self.message.clear();
         let ctx = ui.ctx().clone();
         thread::spawn(move || {
@@ -53,7 +58,7 @@ impl Actions {
             }
         };
         self.pending = None;
-        self.preparing = false;
+        self.preparing = None;
         if let Some(error) = answer["error"].as_str() {
             self.message = error.into();
         } else if answer["instance"].is_string() {
@@ -75,6 +80,15 @@ impl Actions {
     }
     pub(super) fn busy(&self) -> bool {
         self.pending.is_some()
+    }
+    fn check_scope(&mut self, request: &Value, allowed: bool) {
+        if !allowed
+            || self.preparing.as_ref().is_some_and(|r| r != request)
+            || self.plan.as_ref().is_some_and(|p| p["request"] != *request)
+            || self.checked_at.is_some_and(|t| t.elapsed().as_secs() >= 60)
+        {
+            self.invalidate_plan();
+        }
     }
     fn load_catalog(&mut self) {
         if self.catalog.is_empty() {
@@ -229,44 +243,72 @@ impl Actions {
                 ));
             }
         }
-        if self.plan.as_ref().is_some_and(|p| p["request"] != request) {
-            self.plan = None;
-        }
+        self.check_scope(&request, allowed);
         ui.separator();
-        if self.plan.is_some() && allowed {
-            ui.label("USB проверен. Сценарий может выполнять действия на телефоне.");
+        let count = bindings.as_object().unwrap().len();
+        let noun = match count {
+            1 => "устройство",
+            2..=4 => "устройства",
+            _ => "устройств",
+        };
+        let mut confirmed = self.plan.is_some();
+        let mut start = false;
+        ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(
-                    self.pending.is_none(),
-                    egui::Button::new("Подтвердить и запустить"),
+                    allowed && !self.busy() && (1..=20).contains(&count),
+                    egui::Checkbox::new(
+                        &mut confirmed,
+                        format!("Подтверждаю область запуска ({count} {noun})"),
+                    ),
                 )
-                .clicked()
+                .changed()
             {
-                let mut req = request;
-                req["instance"] = self.plan.take().unwrap()["instance"].clone();
-                req["op"] = json!("start");
-                req["request_id"] = json!(format!(
-                    "desktop-{}-{}",
-                    std::process::id(),
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap()
-                        .as_nanos()
-                ));
-                self.submit(ui, req);
+                if confirmed {
+                    self.submit(ui, request.clone());
+                } else {
+                    self.invalidate_plan();
+                    self.message.clear();
+                }
             }
-        } else if ui
-            .add_enabled(
-                allowed && self.pending.is_none() && !bindings.as_object().unwrap().is_empty(),
-                egui::Button::new("Проверить USB перед запуском"),
-            )
-            .clicked()
-        {
-            self.submit(ui, request);
+            start = ui
+                .add_enabled(
+                    allowed && self.plan.is_some() && !self.busy(),
+                    egui::Button::new("Запустить проверку"),
+                )
+                .clicked();
+        });
+        if self.preparing.is_some() {
+            ui.weak("Проверяем USB-подключения…");
+        }
+        if self.plan.is_some() {
+            ui.weak("USB проверен. Сценарий может выполнять действия на телефоне.");
+        }
+        if start {
+            let mut req = request;
+            req["instance"] = self.plan.take().unwrap()["instance"].clone();
+            req["op"] = json!("start");
+            req["request_id"] = json!(format!(
+                "desktop-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            self.submit(ui, req);
         }
         if !self.run.is_empty() {
             ui.horizontal_wrapped(|ui| {
+                ui.label("Последний запуск");
                 ui.monospace(&self.run);
+                if ui
+                    .add_enabled(!self.busy(), egui::Button::new("Отменить этот запуск"))
+                    .on_hover_text("Запросить отмену указанного запуска")
+                    .clicked()
+                {
+                    self.submit(ui, json!({"op":"cancel","run_id":self.run}));
+                }
                 if ui
                     .add_enabled(!self.busy(), egui::Button::new("Проверить статус"))
                     .clicked()
@@ -319,4 +361,31 @@ fn retry_restores_parameters_without_dispatch_and_rejects_replacement() {
     assert!(actions
         .prepare_retry(Ok(req.clone()), &req["bindings"])
         .is_err());
+}
+
+#[test]
+fn scope_cannot_survive_edits_timeout_or_late_reply() {
+    let req = json!({"params":{"min_battery":20},"bindings":{"a":"3"}});
+    let mut changed = req.clone();
+    changed["params"]["min_battery"] = json!(30);
+    let response = json!({"request":req,"instance":"native-usb"});
+    let mut actions = Actions {
+        plan: Some(response.clone()),
+        ..Default::default()
+    };
+    actions.check_scope(&req, true);
+    assert!(actions.plan.is_some());
+    actions.check_scope(&changed, true);
+    assert!(actions.plan.is_none());
+    actions.plan = Some(response.clone());
+    actions.checked_at = Some(std::time::Instant::now() - std::time::Duration::from_secs(60));
+    actions.check_scope(&req, true);
+    assert!(actions.plan.is_none());
+    let (tx, rx) = mpsc::channel();
+    actions.pending = Some(rx);
+    actions.preparing = Some(req.clone());
+    tx.send(response).unwrap();
+    actions.check_scope(&changed, true);
+    actions.poll();
+    assert!(!actions.busy() && actions.plan.is_none());
 }
