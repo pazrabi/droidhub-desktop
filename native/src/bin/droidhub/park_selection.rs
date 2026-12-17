@@ -11,24 +11,26 @@ pub(super) struct Marks {
     hidden: Targets,
     unavailable: BTreeSet<String>,
     hidden_unavailable: BTreeSet<String>,
-    seen: BTreeMap<String, (String, Instant)>,
+    seen: BTreeMap<String, (String, String)>,
+    battery: BTreeMap<String, (String, u8, Instant, bool)>,
 }
 
 impl Marks {
     pub fn observe(&mut self, rows: &[Value], selected: &mut Targets) {
+        let time = chrono::Local::now().format("%H:%M:%S").to_string();
+        for (s, (tid, _, _, stale)) in &mut self.battery {
+            *stale |= !valid(rows, s, tid);
+        }
         for row in rows {
             if let Some(serial) = row["serial"].as_str().filter(|s| pilot_usb::local(s)) {
                 if row["status"] == "conflict" {
                     continue;
                 }
-                let entry = self
-                    .seen
-                    .entry(serial.into())
-                    .or_insert_with(|| (String::new(), Instant::now()));
+                let entry = self.seen.entry(serial.into()).or_default();
                 if let Some(model) = row["model"].as_str().filter(|m| !m.is_empty()) {
                     entry.0 = model.into();
                 }
-                entry.1 = Instant::now();
+                entry.1.clone_from(&time);
             }
         }
         for bindings in [selected, &mut self.hidden] {
@@ -46,8 +48,36 @@ impl Marks {
         self.seen.iter().filter(|(s,_)|!rows.iter().any(|r|r["serial"]==s.as_str()))
             .map(|(serial,(model,_))|serde_json::json!({"serial":serial,"model":model,"status":"offline","missing":true})).collect()
     }
-    pub fn age(&self, s: &str) -> u64 {
-        self.seen.get(s).map_or(0, |(_, t)| t.elapsed().as_secs())
+    pub fn seen_at(&self, s: &str) -> &str {
+        self.seen.get(s).map_or("—", |(_, time)| time.as_str())
+    }
+    pub fn measured(&mut self, serial: &str, tid: &str, level: u8, at: Instant, stale: bool) {
+        if level <= 100 {
+            self.battery
+                .insert(serial.into(), (tid.into(), level, at, stale));
+        }
+    }
+    pub fn charge(&self, serial: &str, tid: &str, hub: Option<(&str, bool)>) -> String {
+        let mut previous = None;
+        if let Some((id, level, at, stale)) = self.battery.get(serial) {
+            if !stale && id == tid && at.elapsed().as_secs() < 60 {
+                return format!("{level}%");
+            }
+            previous = Some(format!("{level}% (устар.)"));
+        }
+        if let Some((text, stale)) = hub {
+            if let Some(level) = text
+                .strip_suffix('%')
+                .and_then(|v| v.parse::<u8>().ok())
+                .filter(|v| *v <= 100)
+            {
+                if !stale {
+                    return format!("{level}%");
+                }
+                previous.get_or_insert_with(|| format!("{level}% (устар.)"));
+            }
+        }
+        previous.unwrap_or_else(|| "—".into())
     }
     pub fn filter(&mut self, selected: &mut Targets, visible: &BTreeSet<String>) {
         for s in selected.keys() {
@@ -184,4 +214,41 @@ mod tests {
         assert!(targets.is_empty());
         assert!(m.checked("A"));
     }
+}
+
+#[test]
+fn charge_uses_fresh_readings_and_expires_on_loss() {
+    let mut m = Marks::default();
+    assert_eq!(m.charge("A", "7", None), "—");
+    m.measured("A", "7", 85, Instant::now(), false);
+    assert_eq!(m.charge("A", "7", Some(("50%", false))), "85%");
+    assert_eq!(m.charge("A", "8", None), "85% (устар.)");
+    m.observe(&[], &mut Targets::new());
+    assert_eq!(m.charge("A", "7", None), "85% (устар.)");
+    assert_eq!(m.charge("A", "7", Some(("50%", false))), "50%");
+    assert_eq!(m.charge("B", "8", Some(("0%", true))), "0% (устар.)");
+    assert_eq!(m.charge("B", "8", Some(("101%", false))), "—");
+    m.measured(
+        "A",
+        "7",
+        10,
+        Instant::now() - std::time::Duration::from_secs(60),
+        false,
+    );
+    assert_eq!(m.charge("A", "7", None), "10% (устар.)");
+}
+
+#[test]
+fn last_seen_keeps_local_clock_when_disconnected() {
+    let mut m = Marks::default();
+    let mut selected = Targets::new();
+    m.observe(
+        &[serde_json::json!({"serial":"A","status":"ready"})],
+        &mut selected,
+    );
+    let at = m.seen_at("A").to_owned();
+    assert!(chrono::NaiveTime::parse_from_str(&at, "%H:%M:%S").is_ok());
+    m.observe(&[], &mut selected);
+    assert_eq!(m.seen_at("A"), at);
+    assert_eq!(m.seen_at("B"), "—");
 }

@@ -185,6 +185,10 @@ impl Card {
         self.sync_transport(tid);
         if allowed {
             self.poll(ui.ctx());
+            if let (Some(t), Some(reading)) = (tid, &self.reading) {
+                park.marks
+                    .measured(&self.serial, t, reading.level, reading.at, self.stale);
+            }
         }
         if let Some(r) = row {
             if let Some(at) = park.updated {

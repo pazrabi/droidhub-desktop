@@ -398,6 +398,11 @@ impl Inventory<'_> {
             "офлайн"
         }
     }
+    pub(super) fn charge(&self, serial: &str) -> Option<(&str, bool)> {
+        self.merged
+            .get(serial)
+            .map(|row| (row.battery.as_str(), self.stale || !row.online))
+    }
     pub(super) fn linked(&self, ui: &mut egui::Ui, serial: &str) {
         if let Some(r) = self.merged.get(serial) {
             ui.small(format!(

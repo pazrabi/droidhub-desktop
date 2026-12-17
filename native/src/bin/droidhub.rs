@@ -713,6 +713,7 @@ impl Park {
                 refresh = true;
             }
         });
+        let mut focus_list = false;
         let org = self.organizer.as_mut().unwrap();
         ui.horizontal_wrapped(|ui| {
             if ui.button("Подключить телефон…").clicked() {
@@ -738,6 +739,7 @@ impl Park {
             {
                 self.search.clear();
                 field.response.surrender_focus();
+                focus_list = true;
             }
             org.toolbar(ui, &self.marks.all(&self.selected));
         });
@@ -892,108 +894,204 @@ impl Park {
             }
             return;
         }
+        let width = (ui.available_width() - 18.).max(600.);
+        let device_width = width - 493.;
+        let cell = |ui: &mut egui::Ui, w: f32, text: RichText| {
+            ui.add_sized(
+                [w, 25.],
+                egui::Label::new(text).halign(egui::Align::Min).truncate(),
+            )
+        };
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.;
+            for (w, name) in [
+                (24., ""),
+                (device_width, "Устройство"),
+                (155., "Связь и готовность"),
+                (96., "Заряд"),
+                (84., "Свежесть"),
+            ] {
+                cell(ui, w, RichText::new(name).strong());
+            }
+        });
+        let keys: Vec<_> = visible_rows
+            .iter()
+            .map(|r| {
+                ui.make_persistent_id((
+                    "phone-row",
+                    r["serial"].as_str(),
+                    r["transport"].as_str(),
+                    r["usb"].as_str(),
+                ))
+            })
+            .collect();
+        let mut focus = focus_list.then_some(0usize);
+        let mut toggle = None;
+        let mut open = None;
+        if self.card.is_none() {
+            if let Some(i) = keys.iter().position(|id| ui.memory(|m| m.has_focus(*id))) {
+                ui.input_mut(|input| {
+                    let mut pressed = |key| input.consume_key(egui::Modifiers::NONE, key);
+                    if pressed(egui::Key::ArrowDown) {
+                        focus = Some((i + 1).min(keys.len() - 1));
+                    }
+                    if pressed(egui::Key::ArrowUp) {
+                        focus = Some(i.saturating_sub(1));
+                    }
+                    if pressed(egui::Key::Home) {
+                        focus = Some(0);
+                    }
+                    if pressed(egui::Key::End) {
+                        focus = Some(keys.len() - 1);
+                    }
+                    if pressed(egui::Key::Space) {
+                        toggle = Some(i);
+                    }
+                    if pressed(egui::Key::Enter) {
+                        open = Some(i);
+                    }
+                });
+            }
+        }
         egui::ScrollArea::vertical().show(ui, |ui| {
             let mut count = 0;
-            for row in visible_rows {
+            for (i, row) in visible_rows.into_iter().enumerate() {
                 let field = |key: &str| row[key].as_str().unwrap_or("—");
                 let serial = field("serial");
+                let tid = field("transport");
+                let local = droidhub_core::pilot_usb::local(serial);
+                let ready = allowed && ready_rows.get(serial).is_some_and(|t| t == tid);
                 let alias = org.alias(serial);
+                let model = field("model");
+                let name = if alias.is_empty() {
+                    model.into()
+                } else if alias == model || model == "—" {
+                    alias
+                } else {
+                    format!("{alias} ({model})")
+                };
                 count += 1;
                 let (status, color) = label(row);
+                let status = match field("status") {
+                    "ready" => "Готов · USB".into(),
+                    "offline" => "Нет связи".into(),
+                    _ => format!("! {status}"),
+                };
                 ui.separator();
                 ui.horizontal(|ui| {
-                    self.thumbnails.tile(ui, serial, field("transport"));
+                    ui.spacing_mut().item_spacing.x = 4.;
                     let mut checked =
                         self.selected.contains_key(serial) || self.marks.checked(serial);
-                    if ui
-                        .add_enabled(
-                            droidhub_core::pilot_usb::local(serial),
-                            egui::Checkbox::without_text(&mut checked),
-                        )
-                        .changed()
-                    {
+                    let check = ui
+                        .add_enabled_ui(local, |ui| {
+                            ui.add_sized([24., 25.], egui::Checkbox::without_text(&mut checked))
+                        })
+                        .inner;
+                    if local && (check.changed() || toggle == Some(i)) {
+                        if !check.changed() {
+                            checked = !checked;
+                        }
                         self.marks.mark(
                             &mut self.selected,
                             serial,
                             ready_rows.get(serial),
                             checked,
                         );
+                        focus = Some(i);
                     }
-                    ui.vertical(|ui| {
-                        if !alias.is_empty() {
-                            ui.strong(&alias);
-                        }
-                        let model = ui.add(
-                            egui::Label::new(RichText::new(field("model")).strong().size(17.))
-                                .sense(egui::Sense::click()),
+                    let data = ui.horizontal(|ui| {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(device_width, 38.),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.y = 0.;
+                                cell(ui, device_width, RichText::new(&name).strong());
+                                ui.add_sized(
+                                    [device_width, 16.],
+                                    egui::Label::new(RichText::new(serial).small().weak())
+                                        .truncate()
+                                        .halign(egui::Align::Min),
+                                );
+                            },
                         );
-                        if model.double_clicked() && allowed && row["status"] == "ready" {
-                            self.marks.clear();
-                            self.selected = BTreeMap::from([(
-                                serial.to_owned(),
-                                field("transport").to_owned(),
-                            )]);
-                            self.card = None;
-                            self.page = 4;
-                        } else if model.clicked()
-                            && !serial.contains(':')
-                            && !serial.to_ascii_lowercase().starts_with("emulator-")
-                        {
-                            self.card = Some(card::Card::new(row));
-                        }
-                        if row["missing"] == true {
-                            ui.weak(format!(
-                                "{serial} · Последняя связь {} с назад",
-                                self.marks.age(serial)
-                            ));
+                        cell(ui, 155., RichText::new(status).color(color));
+                        let charge = if field("status") == "conflict" {
+                            "—".into()
                         } else {
-                            ui.monospace(format!(
-                                "{}    USB {}    ID {}",
-                                field("serial"),
-                                field("usb"),
-                                field("transport")
-                            ));
-                        }
-                        inventory.linked(ui, serial);
+                            self.marks.charge(serial, tid, inventory.charge(serial))
+                        };
+                        cell(ui, 96., RichText::new(charge));
+                        let time = if field("status") == "conflict" {
+                            "—"
+                        } else {
+                            self.marks.seen_at(serial)
+                        };
+                        cell(ui, 84., RichText::new(time).monospace());
                     });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.colored_label(color, status);
-                        if !serial.contains(':')
-                            && !serial.to_ascii_lowercase().starts_with("emulator-")
-                            && ui.small_button("Карточка").clicked()
-                        {
+                    let response = ui
+                        .interact(data.response.rect, keys[i], egui::Sense::click())
+                        .on_hover_text(format!(
+                            "{name} · {serial}\nUSB {} · ID {tid}",
+                            field("usb")
+                        ));
+                    if response.clicked() || focus == Some(i) {
+                        response.request_focus();
+                        ui.ctx().request_repaint();
+                    }
+                    if focus == Some(i) {
+                        response.scroll_to_me(None);
+                    }
+                    if response.has_focus() {
+                        ui.memory_mut(|m| {
+                            m.set_focus_lock_filter(
+                                keys[i],
+                                egui::EventFilter {
+                                    vertical_arrows: true,
+                                    ..Default::default()
+                                },
+                            )
+                        });
+                    }
+                    if response.has_focus() {
+                        ui.painter().rect_stroke(
+                            response.rect,
+                            4.,
+                            ui.visuals().selection.stroke,
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                    let mut screen = response.double_clicked() || open == Some(i);
+                    let mut diagnostics = false;
+                    ui.vertical(|ui| {
+                        if local && ui.small_button("Карточка").clicked() {
                             self.card = Some(card::Card::new(row));
                         }
-                        if allowed && row["status"] == "ready" {
-                            let screen = ui
-                                .small_button("Экран")
-                                .on_hover_text("Выбрать только этот телефон и перейти к просмотру")
-                                .clicked();
-                            let diagnostics = ui
-                                .small_button("Диагностика")
-                                .on_hover_text(
-                                    "Выбрать только этот телефон и открыть параметры диагностики",
-                                )
-                                .clicked();
-                            if screen || diagnostics {
-                                self.marks.clear();
-                                self.selected = BTreeMap::from([(
-                                    serial.to_owned(),
-                                    field("transport").to_owned(),
-                                )]);
-                                if diagnostics {
-                                    self.actions.choose_phone_diagnostics();
-                                    self.workspace.reset(&self.rows, &self.selected);
-                                    self.scripts_tab = 3;
-                                    self.page = 1;
-                                } else {
-                                    self.page = 4;
-                                }
-                            }
+                        if ready {
+                            ui.horizontal(|ui| {
+                                screen |= ui.small_button("Экран").clicked();
+                                diagnostics = ui
+                                    .small_button("Тест")
+                                    .on_hover_text("Полная диагностика телефона")
+                                    .clicked();
+                            });
                         }
                     });
+                    if ready && (screen || diagnostics) {
+                        self.marks.clear();
+                        self.selected = BTreeMap::from([(serial.to_owned(), tid.to_owned())]);
+                        self.card = None;
+                        if diagnostics {
+                            self.actions.choose_phone_diagnostics();
+                            self.workspace.reset(&self.rows, &self.selected);
+                            self.scripts_tab = 3;
+                            self.page = 1;
+                        } else {
+                            self.page = 4;
+                        }
+                    }
                 });
-                ui.add_space(6.);
+                inventory.linked(ui, serial);
+                self.thumbnails.tile(ui, serial, tid);
             }
             if self.filter != ParkFilter::Ready {
                 count +=

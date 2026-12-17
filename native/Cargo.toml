@@ -35,7 +35,7 @@ required-features = ["eframe"]
 mac-lab = []
 route-probe = ["dep:rustls","dep:httparse","dep:subtle","dep:chrono","dep:url"]
 default = ["eframe"]
-eframe = ["dep:chrono","dep:chrono-tz","dep:sysinfo","dep:keyring","dep:eframe","dep:rusqlite","dep:ureq","dep:url","dep:zip"]
+eframe = ["dep:chrono","chrono/clock","dep:chrono-tz","dep:sysinfo","dep:keyring","dep:eframe","dep:rusqlite","dep:ureq","dep:url","dep:zip"]
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"
