@@ -13,6 +13,8 @@ pub(super) struct Dialogs {
     pub open: bool,
     pub(super) paths: bool,
     draft: Option<(String, String)>,
+    inline_paths: Option<(String, String)>,
+    inline_status: Option<(bool, String)>,
     path_error: Option<&'static str>,
     pub help: bool,
     lab: Option<gateway_lab::Lab>,
@@ -92,9 +94,7 @@ impl Dialogs {
             }
             return;
         }
-        if ctx.input(|i| i.key_pressed(egui::Key::F1))
-            && park.wizard.is_none()
-        {
+        if ctx.input(|i| i.key_pressed(egui::Key::F1)) && park.wizard.is_none() {
             self.help = true;
         }
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -169,27 +169,52 @@ impl Dialogs {
         }
         let mut page = None;
         let mut close = false;
-        egui::Window::new("Настройки DroidHub").open(&mut self.open).default_size([620.,470.]).min_width(490.).collapsible(false).show(ctx,|ui|{
-            ui.heading("Настройки");
+        if !self.open {
+            self.inline_paths = None;
+            self.inline_status = None;
+        }
+        egui::Window::new("Настройки DroidHub").open(&mut self.open).title_bar(false).frame(egui::Frame::window(&ctx.style()).fill(egui::Color32::from_gray(24)).inner_margin(16)).default_size([608.,488.]).min_width(490.).collapsible(false).show(ctx,|ui|{
+            ui.label(egui::RichText::new("Настройки").font(super::chrome::bold(ui,23.)));
+            ui.add_space(6.);
             egui::ScrollArea::vertical().max_height((ui.available_height()-44.).max(260.)).show(ui,|ui|{
-                if allowed{
-                    ui.group(|ui|{ui.set_width(ui.available_width());park.tools.panel(ui,true);});
-                }else{ui.weak("В режиме просмотра доступны справка и диагностика.");}
-                ui.group(|ui|{
+                super::chrome::surface().show(ui,|ui|{
                     ui.set_width(ui.available_width());
-                    ui.strong("USB и локальные устройства");
+                    ui.label(egui::RichText::new("Пути к утилитам (ADB и scrcpy)").font(super::chrome::bold(ui,16.)));
+                    let (adb,scrcpy)=self.inline_paths.get_or_insert_with(||{
+                        let display=|p:&Option<PathBuf>|p.as_ref().map(|p|p.display().to_string()).unwrap_or_default();
+                        if allowed {(display(&park.tools.paths.adb),display(&park.tools.paths.scrcpy))}else{Default::default()}
+                    });
+                    for (label,input) in [("adb",&mut *adb),("scrcpy",&mut *scrcpy)]{
+                        ui.weak(format!("Исполняемый файл {label}"));
+                        ui.add_enabled(allowed,egui::TextEdit::singleline(input).margin(egui::Margin::symmetric(8,6)).desired_width(f32::INFINITY).hint_text("Автопоиск"));
+                    }
+                    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(),32.),egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                        if ui.add_enabled(allowed && !park.tools.busy(),egui::Button::new(egui::RichText::new("Сохранить и проверить").font(super::chrome::bold(ui,15.))).fill(egui::Color32::from_rgb(29,92,194))).clicked(){
+                            self.inline_status=Some(match park.tools.save_paths(adb.trim().into(),scrcpy.trim().into()){
+                                Ok(())=>{park.refresh(ctx);let state=|ok|if ok{"найден"}else{"не найден"};(false,format!("Сохранено · ADB {}, scrcpy {}",state(park.tools.paths.adb.is_some()),state(park.tools.paths.scrcpy.is_some())))},
+                                Err(e)=>(true,e.into()),
+                            });
+                        }
+                        if !allowed {ui.weak("Режим просмотра");}
+                    });
+                    if let Some((error,text))=&self.inline_status{ui.colored_label(if *error{egui::Color32::LIGHT_RED}else{egui::Color32::LIGHT_GREEN},text);}
+                });
+                ui.add_space(6.);
+                super::chrome::surface().show(ui,|ui|{
+                    ui.set_width(ui.available_width());
+                    ui.label(egui::RichText::new("USB и локальные устройства").font(super::chrome::bold(ui,16.)));
                     ui.weak("Пошаговая диагностика USB-подключения и расширенный список устройств ADB.");
                     ui.horizontal_wrapped(|ui|{
-                        if ui.button("Мастер подключения USB…").clicked(){
+                        ui.spacing_mut().interact_size.y=30.;if ui.button("Мастер подключения USB…").clicked(){
                             page=Some(0);park.wizard=Some(Default::default());
                         }
                         if ui.button("Список устройств USB…").clicked(){page=Some(7);}
                         if ui.button("Диагностика USB").clicked(){page=Some(6);}
                     });
                 });
-                ui.group(|ui|{
+                super::chrome::surface().show(ui,|ui|{
                     ui.set_width(ui.available_width());
-                    ui.strong("Удалённый сервер (Hub) и стенд");
+                    ui.label(egui::RichText::new("Удалённый сервер (Hub) и стенд").font(super::chrome::bold(ui,16.)));
                     ui.weak("Подключение к серверу DroidHub и привязка USB-телефонов к устройствам Hub.");
                     if ui.button("Шлюз стенда…").clicked(){self.lab=Some(gateway_lab::Lab::new(2));close=true;}
                     ui.add_enabled_ui(allowed,|ui|{
@@ -203,7 +228,7 @@ impl Dialogs {
                 if allowed{
                     ui.group(|ui|{
                         ui.set_width(ui.available_width());
-                        ui.strong("Запуск и данные");
+                        ui.label(egui::RichText::new("Запуск и данные").font(super::chrome::bold(ui,16.)));
                         if droidhub_core::paths::desktop_import_dir()!=history::storage_dir(){
                             ui.collapsing("Перенос из Desktop 1.0.60",|ui|self.import.show(ui,park));
                         }
@@ -482,4 +507,32 @@ impl Import {
         }
         ui.label(&self.message);
     }
+}
+
+#[test]
+fn settings_preview_keeps_usb_visible_and_does_not_copy_paths() {
+    let ctx = egui::Context::default();
+    let mut park = Park::default();
+    park.tools.paths.adb = Some(PathBuf::from("private-tool-location"));
+    let mut dialogs = Dialogs {
+        open: true,
+        ..Default::default()
+    };
+    let draw = |dialogs: &mut Dialogs, park: &mut Park| {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1040., 620.),
+                )),
+                ..Default::default()
+            },
+            |ctx| dialogs.show(ctx, park, false),
+        )
+    };
+    draw(&mut dialogs, &mut park);
+    let output = draw(&mut dialogs, &mut park);
+    assert_eq!(dialogs.inline_paths, Some((String::new(), String::new())));
+    assert!(output.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="USB и локальные устройства" && t.pos.y <400.)));
+    assert!(park.pending.is_none());
 }

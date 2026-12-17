@@ -202,6 +202,78 @@ pub struct Profiles {
 }
 
 impl Profiles {
+    pub(super) fn preview(ui: &mut egui::Ui) {
+        Self::table(ui, &[], None);
+        ui.horizontal_wrapped(|ui| {
+            for label in ["Добавить каскад…", "Изменить", "Активировать", "Удалить"]
+            {
+                ui.add_enabled(false, egui::Button::new(label));
+            }
+        });
+    }
+
+    fn table(ui: &mut egui::Ui, rows: &[Row], selected: Option<&str>) -> Option<(String, bool)> {
+        let mut choice = None;
+        super::chrome::surface().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            egui::ScrollArea::both()
+                .id_salt("profiles_list")
+                .max_height(240.)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    egui::Grid::new("profile_columns")
+                        .striped(true)
+                        .spacing([12., 6.])
+                        .show(ui, |ui| {
+                            let widths = [156., 104., 145., 145., 66., 72.];
+                            for (label, width) in [
+                                "Название",
+                                "Протокол",
+                                "Мост (Entry)",
+                                "Выход (Exit)",
+                                "Страна",
+                                "Активен",
+                            ]
+                            .into_iter()
+                            .zip(widths)
+                            {
+                                ui.add_sized(
+                                    [width, 24.],
+                                    egui::Label::new(RichText::new(label).weak()),
+                                );
+                            }
+                            ui.end_row();
+                            for row in rows {
+                                let cells = [
+                                    row.name.clone(),
+                                    protocol_title(&row.protocol).to_owned(),
+                                    format!("{}:{}", dash(&row.entry_host), row.entry_port),
+                                    format!("{}:{}", dash(&row.exit_host), row.exit_port),
+                                    country_value(&row.country).to_owned(),
+                                    if row.is_active { "Да" } else { "Нет" }.to_owned(),
+                                ];
+                                for (value, width) in cells.into_iter().zip(widths) {
+                                    let r = ui
+                                        .add_sized(
+                                            [width, 26.],
+                                            egui::Button::selectable(
+                                                selected == Some(row.id.as_str()),
+                                                &value,
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(&value);
+                                    if r.clicked() {
+                                        choice = Some((row.id.clone(), r.double_clicked()));
+                                    }
+                                }
+                                ui.end_row();
+                            }
+                        });
+                });
+        });
+        choice
+    }
     pub fn clear_extra(&mut self) {
         self.extra = Extra::default();
     }
@@ -210,16 +282,10 @@ impl Profiles {
             self.reset(path);
         }
 
-        ui.weak(
-            "network-module.sqlite3 · запись только по явному действию · шаблон и заметки заменяются отдельно",
-        );
-        ui.add_space(6.);
-
-        ui.horizontal_wrapped(|ui| {
-            ui.label("База сети:");
+        ui.collapsing("Источник данных", |ui| {
             ui.monospace(path.display().to_string());
+            ui.weak("Шаблоны и заметки скрыты. Запись только после подтверждения.");
         });
-
         let mut reload = false;
         let mut create = false;
         ui.horizontal(|ui| {
@@ -233,7 +299,7 @@ impl Profiles {
                 reload = true;
             }
             if ui
-                .add_enabled(self.draft.is_none(), egui::Button::new("Новый профиль"))
+                .add_enabled(self.draft.is_none(), egui::Button::new("Добавить каскад…"))
                 .clicked()
             {
                 create = true;
@@ -258,7 +324,7 @@ impl Profiles {
         }
 
         if !self.loaded && self.draft.is_none() {
-            ui.add_space(6.);
+            Self::table(ui, &[], None);
             ui.weak(
                 "Нажмите «Загрузить», чтобы прочитать профили. Новый профиль можно создать без предварительного чтения: таблица появится только при сохранении.",
             );
@@ -326,53 +392,24 @@ impl Profiles {
                 ui.colored_label(ACTIVE_COLOR, format!("Активен: {}", active.name));
             }
         });
-        if self.rows.is_empty() {
-            ui.add_space(6.);
-            ui.weak("Профилей пока нет. Нажмите «Новый профиль».");
-            return;
-        }
-
-        let rows = self.rows.clone();
-        let mut clicked = None;
-        egui::ScrollArea::vertical()
-            .id_salt("profiles_list")
-            .max_height(240.)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                for row in &rows {
-                    let selected = self.selected.as_deref() == Some(row.id.as_str());
-                    let mut picked = false;
-                    ui.horizontal_wrapped(|ui| {
-                        picked = ui
-                            .selectable_label(selected, RichText::new(row.name.as_str()).strong())
-                            .clicked();
-                        if row.is_active {
-                            ui.colored_label(ACTIVE_COLOR, "АКТИВЕН");
-                        }
-                        ui.label(protocol_title(&row.protocol));
-                        ui.weak(country_value(&row.country));
-                        ui.monospace(format!(
-                            "{}:{} → {}:{}",
-                            dash(&row.entry_host),
-                            row.entry_port,
-                            dash(&row.exit_host),
-                            row.exit_port
-                        ));
-                        ui.weak(row.updated_at.as_str());
-                    });
-                    if picked {
-                        clicked = Some(row.id.clone());
-                    }
-                    ui.separator();
-                }
-            });
-        if let Some(id) = clicked {
-            self.selected = Some(id);
+        if let Some((id, edit)) = Self::table(ui, &self.rows, self.selected.as_deref()) {
+            self.selected = Some(id.clone());
             self.pending = None;
             self.notice = None;
             self.error = None;
+            if edit {
+                self.draft = self
+                    .rows
+                    .iter()
+                    .find(|row| row.id == id)
+                    .map(Draft::from_row);
+                return;
+            }
         }
-
+        if self.rows.is_empty() {
+            ui.weak("Профилей пока нет. Нажмите «Добавить каскад…».");
+            return;
+        }
         let Some(id) = self.selected.clone() else {
             ui.weak("Выберите профиль, чтобы изменить его или активировать.");
             return;
@@ -1320,6 +1357,51 @@ mod tests {
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
         assert_eq!(version, 0, "версия схемы Desktop не подменяется");
+    }
+
+    #[test]
+    fn double_click_selects_the_profile_for_edit_without_writing() {
+        let (_dir, path) = fixture();
+        let rows = load(&path).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let ctx = egui::Context::default();
+        let draw = |events: Vec<egui::Event>| {
+            let mut selected = None;
+            let out = ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        selected = Profiles::table(ui, &rows, None);
+                    });
+                },
+            );
+            let point = out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == rows[0].name => {
+                    Some(t.pos + egui::vec2(4., 5.))
+                }
+                _ => None,
+            });
+            (point, selected)
+        };
+        draw(vec![]);
+        let pos = draw(vec![]).0.unwrap();
+        for double in [false, true] {
+            let event = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            draw(vec![egui::Event::PointerMoved(pos), event(true)]);
+            assert_eq!(
+                draw(vec![event(false)]).1,
+                Some((rows[0].id.clone(), double))
+            );
+        }
+        assert_eq!(before, std::fs::read(path).unwrap());
     }
 
     #[test]

@@ -268,34 +268,48 @@ impl Editor {
                 }
             }
         }
+        self.browser(ui, Some(path));
+    }
+    pub(super) fn preview(&mut self, ui: &mut egui::Ui) {
+        if !self.initialized {
+            self.initialized = true;
+            self.filter = Filter::Folder(FOLDERS.len() - 1);
+        }
+        self.browser(ui, None);
+    }
+    fn browser(&mut self, ui: &mut egui::Ui, path: Option<&Path>) {
         let mut action = None;
         ui.horizontal(|ui| {
-            ui.heading("Хранилище");
+            ui.label(RichText::new("Хранилище").font(super::chrome::bold(ui, 23.)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add_enabled(
-                        self.loaded && matches!(self.filter, Filter::Folder(_)),
-                        egui::Button::new("Новая запись"),
+                        path.is_some() && self.loaded && matches!(self.filter, Filter::Folder(_)),
+                        egui::Button::new(
+                            RichText::new("Новая запись").font(super::chrome::bold(ui, 15.)),
+                        ),
                     )
                     .clicked()
                 {
                     action = Some(Action::New);
                 }
-                if ui
-                    .button(if self.loaded {
-                        "Обновить"
-                    } else {
-                        "Повторить загрузку"
-                    })
-                    .clicked()
+                if path.is_some()
+                    && ui
+                        .button(if self.loaded {
+                            "Обновить"
+                        } else {
+                            "Повторить загрузку"
+                        })
+                        .clicked()
                 {
                     action = Some(Action::Reload);
                 }
             });
         });
-        self.status(ui);
+        ui.add_space(12.);
+        ui.spacing_mut().item_spacing.x = 10.;
         let width = ui.available_width();
-        let height = (ui.available_height() - 25.).max(330.);
+        let height = (ui.available_height() - 65.).max(330.);
         let panel = egui::Frame::new()
             .fill(Color32::from_gray(36))
             .inner_margin(10)
@@ -304,27 +318,38 @@ impl Editor {
         ui.horizontal_top(|ui| {
             panel.show(ui, |ui| {
                 ui.vertical(|ui| {
-                    ui.set_width((width * 0.2 - 20.).clamp(128., 150.));
+                    ui.set_width((width * 0.22 - 20.).clamp(128., 150.));
                     ui.set_min_height(height);
-                    ui.strong("Папки");
+                    ui.label(RichText::new("Папки").font(super::chrome::bold(ui, 16.)));
+                    ui.spacing_mut().interact_size.y = 29.;
+                    ui.visuals_mut().selection.bg_fill = Color32::from_gray(49);
+                    ui.visuals_mut().selection.stroke.color = Color32::from_gray(236);
                     let counts = folder_counts(&self.entries);
+                    let caption = |s: &str, n: usize| {
+                        RichText::new(if self.loaded && n > 0 {
+                            format!("{s} ({n})")
+                        } else {
+                            s.to_owned()
+                        })
+                        .size(16.)
+                    };
                     let proxy = FOLDERS.len() - 1;
                     ui.selectable_value(
                         &mut filter,
                         Filter::Folder(proxy),
-                        format!("Прокси ({})", counts[proxy]),
+                        caption("Прокси", counts[proxy]),
                     );
                     ui.selectable_value(
                         &mut filter,
                         Filter::Accounts,
-                        format!("Аккаунты ({})", self.entries.len() - counts[proxy]),
+                        caption("Аккаунты", self.entries.len() - counts[proxy]),
                     );
                     ui.indent("account-folders", |ui| {
                         for (i, (_, label)) in FOLDERS.iter().take(proxy).enumerate() {
                             ui.selectable_value(
                                 &mut filter,
                                 Filter::Folder(i),
-                                format!("{label} ({})", counts[i]),
+                                caption(label, counts[i]),
                             );
                         }
                     });
@@ -332,7 +357,7 @@ impl Editor {
             });
             panel.show(ui, |ui| {
                 ui.vertical(|ui| {
-                    ui.set_width((width * 0.27 - 20.).clamp(164., 210.));
+                    ui.set_width((width * 0.295 - 20.).clamp(164., 210.));
                     ui.set_min_height(height);
                     self.list(ui, &mut action, filter);
                 })
@@ -346,12 +371,29 @@ impl Editor {
                     } else if self.current.is_some() {
                         self.details(ui, &mut action);
                     } else {
-                        ui.heading("Выберите запись");
-                        ui.weak("Выберите запись в списке или создайте новую.");
+                        ui.label(
+                            RichText::new("Выберите запись").font(super::chrome::bold(ui, 19.)),
+                        );
+                        let (rect, _) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), height - 70.),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter().rect_filled(rect, 7., Color32::from_gray(20));
+                        ui.horizontal_wrapped(|ui| {
+                            for label in ["Скрыть", "Изменить", "Копировать ID"]
+                            {
+                                ui.add_enabled(false, egui::Button::new(label));
+                            }
+                        });
                     }
                 })
             });
         });
+        let Some(path) = path else {
+            ui.weak("Режим просмотра · данные хранилища не загружаются.");
+            return;
+        };
+        self.status(ui);
         if self.editing {
             let modal = egui::Modal::new("vault-editor".into()).show(ui.ctx(), |ui| {
                 ui.set_width(550.);
@@ -463,11 +505,14 @@ impl Editor {
     }
 
     fn list(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>, filter: Filter) {
-        ui.strong(match filter {
-            Filter::Folder(i) => FOLDERS[i].1,
-            Filter::Accounts => "Аккаунты",
-            Filter::All => "Записи",
-        });
+        ui.label(
+            RichText::new(match filter {
+                Filter::Folder(i) => FOLDERS[i].1,
+                Filter::Accounts => "Аккаунты",
+                Filter::All => "Записи",
+            })
+            .font(super::chrome::bold(ui, 16.)),
+        );
         if filter == Filter::Accounts {
             if !self.dirty && (self.current.is_some() || self.editing) {
                 self.clear_form();
@@ -485,6 +530,7 @@ impl Editor {
                 .add(
                     egui::TextEdit::singleline(&mut *self.query)
                         .hint_text("Поиск по названию")
+                        .margin(egui::Margin::symmetric(6, 6))
                         .char_limit(100)
                         .desired_width((ui.available_width() - 26.).max(80.)),
                 )
@@ -508,7 +554,9 @@ impl Editor {
             }
         }
         if !self.loaded {
-            ui.weak("Список недоступен.");
+            if self.message.is_some() {
+                ui.weak("Список недоступен.");
+            }
             return;
         }
         let query = Zeroizing::new(self.query.trim().to_lowercase());
@@ -1285,4 +1333,18 @@ mod tests {
             assert!(!editor.dirty && editor.current.is_none());
         }
     }
+}
+
+#[test]
+fn preview_browses_folders_without_opening_a_store() {
+    let mut editor = Editor::default();
+    let ctx = egui::Context::default();
+    for _ in 0..2 {
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| editor.preview(ui));
+        });
+        assert!(!editor.loaded && editor.entries.is_empty() && editor.current.is_none());
+        assert!(!editor.editing && editor.message.is_none());
+    }
+    assert!(matches!(editor.filter,Filter::Folder(i) if FOLDERS[i].0=="proxy"));
 }

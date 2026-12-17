@@ -90,15 +90,7 @@ pub(super) fn empty_grid(ui: &mut egui::Ui, empty: bool, height: f32) {
     };
     ui.add_space((height * 0.43 - 96.).max(0.));
     ui.vertical_centered(|ui| {
-        let (icon, _) = ui.allocate_exact_size(vec2(22., 34.), egui::Sense::hover());
-        let blue = Stroke::new(1.7_f32, C::from_rgb(75, 139, 244));
-        ui.painter()
-            .rect_stroke(icon, 2., blue, egui::StrokeKind::Inside);
-        ui.painter().hline(
-            icon.center().x - 3. ..=icon.center().x + 3.,
-            icon.bottom() - 5.,
-            blue,
-        );
+        phone_icon(ui);
         ui.add_space(8.);
         ui.label(RichText::new(heading).font(bold(ui, 19.)));
         ui.label(RichText::new(hint).size(16.).color(MUTED));
@@ -572,4 +564,24 @@ mod tests {
             assert_eq!(park.page, expected);
         }
     }
+}
+
+pub(super) fn phone_icon(ui: &mut egui::Ui) {
+    let (icon, _) = ui.allocate_exact_size(vec2(22., 34.), egui::Sense::hover());
+    let blue = Stroke::new(1.7_f32, C::from_rgb(75, 139, 244));
+    ui.painter()
+        .rect_stroke(icon, 2., blue, egui::StrokeKind::Inside);
+    ui.painter().hline(
+        icon.center().x - 3. ..=icon.center().x + 3.,
+        icon.bottom() - 5.,
+        blue,
+    );
+}
+
+pub(super) fn surface() -> egui::Frame {
+    egui::Frame::new()
+        .fill(C::from_gray(36))
+        .stroke(Stroke::new(1_f32, C::from_gray(46)))
+        .corner_radius(11)
+        .inner_margin(egui::Margin::symmetric(16, 12))
 }

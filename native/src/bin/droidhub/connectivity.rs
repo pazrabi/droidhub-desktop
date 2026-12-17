@@ -429,9 +429,8 @@ impl super::Park {
         }
     }
 
-    pub(super) fn network_phones(&mut self, ui: &mut egui::Ui, path: &std::path::Path) {
-        let devices: BTreeMap<String, String> = self
-            .rows
+    pub(super) fn network_targets(&self) -> BTreeMap<String, String> {
+        self.rows
             .iter()
             .filter(|r| r["status"] == "ready")
             .filter_map(|r| {
@@ -441,23 +440,20 @@ impl super::Park {
                 ))
             })
             .filter(|(s, t): &(String, String)| super::park_selection::valid(&self.rows, s, t))
-            .collect();
+            .collect()
+    }
+    pub(super) fn network_phones(
+        &mut self,
+        ui: &mut egui::Ui,
+        path: &std::path::Path,
+        devices: &BTreeMap<String, String>,
+        height: f32,
+    ) {
         let enabled = !self.connectivity.busy();
-        if ui
-            .add_enabled(
-                !devices.is_empty() && enabled,
-                egui::Button::new("Проверить все телефоны"),
-            )
-            .on_hover_text("Проверить сеть и внешний IP готовых USB-телефонов через api.country.is")
-            .clicked()
-        {
-            self.connectivity
-                .check_all(&devices, &self.network_selected);
-        }
         let mut menu = None;
         let mut edit = false;
         if devices.is_empty() {
-            ui.weak("Нет подключённых USB-телефонов для проверки.");
+            super::network::empty_phones(ui, height);
         } else {
             egui::ScrollArea::horizontal()
                 .id_salt("network-phones")
@@ -475,7 +471,7 @@ impl super::Park {
                                 ui.strong(title);
                             }
                             ui.end_row();
-                            for (serial, t) in &devices {
+                            for (serial, t) in devices {
                                 let mut checked = self.network_selected.get(serial) == Some(t);
                                 let model = self
                                     .rows
@@ -579,4 +575,25 @@ fn replacing_a_network_target_cancels_confirmation_without_changing_park() {
     assert!(park.network_selected.is_empty());
     assert!(park.connectivity.confirm.is_none());
     assert_eq!(park.selected["A"], "1");
+}
+
+#[test]
+fn network_header_targets_only_unambiguous_ready_devices() {
+    let mut park = super::Park::default();
+    for (serial, transport, status) in [
+        ("A", "1", "ready"),
+        ("B", "2", "offline"),
+        ("C", "3", "ready"),
+        ("C", "4", "ready"),
+        ("D", "5", "ready"),
+        ("E", "5", "ready"),
+    ] {
+        park.rows.push(
+            serde_json::json!({"serial":serial,"transport":transport,"status":status,"usb":"1"}),
+        );
+    }
+    assert_eq!(
+        park.network_targets(),
+        BTreeMap::from([("A".into(), "1".into())])
+    );
 }

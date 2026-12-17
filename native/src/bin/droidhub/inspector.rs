@@ -72,6 +72,59 @@ impl Inspector {
                 }
             })
             .collect::<Vec<_>>();
+        let command = self.panel(ui, slots, &names, all_ready);
+        if let Some(cmd) = command {
+            self.power = false;
+            for (i, (_, v)) in slots.iter_mut().enumerate() {
+                if (i == self.active || self.broadcast) && ready(v) {
+                    if let Some(action) = cmd.action((1, 1)) {
+                        v.send(action);
+                    }
+                }
+            }
+        }
+        self.frames(ui, slots, &names)
+    }
+    pub(crate) fn empty(ui: &mut egui::Ui) -> bool {
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("Экран телефона").font(super::super::chrome::bold(ui, 23.)),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_enabled(false, egui::Button::new("Закрыть экраны"));
+                ui.add_enabled(false, egui::Button::new("Отдельные окна").frame(false));
+            });
+        });
+        ui.add_space(6.);
+        Self::default().panel(ui, &mut [], &[], false);
+        egui::Frame::new()
+            .fill(egui::Color32::from_gray(20))
+            .corner_radius(10)
+            .stroke(egui::Stroke::new(1_f32, egui::Color32::from_gray(45)))
+            .show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                ui.add_space((ui.available_height() * 0.5 - 59.).max(0.));
+                ui.vertical_centered(|ui| {
+                    super::super::chrome::phone_icon(ui);
+                    ui.add_space(10.);
+                    ui.label(
+                        egui::RichText::new("Нет активного экрана")
+                            .font(super::super::chrome::bold(ui, 19.)),
+                    );
+                    ui.weak("Дважды нажмите на карточку телефона в Парке.");
+                    ui.button("В Парк").clicked()
+                })
+                .inner
+            })
+            .inner
+    }
+    fn panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        slots: &mut [(Targets, Viewer)],
+        names: &[String],
+        all_ready: bool,
+    ) -> Option<GroupCommand> {
         let mut command = None;
         egui::SidePanel::right("phone-actions")
             .exact_width(256.)
@@ -85,7 +138,18 @@ impl Inspector {
                 egui::ScrollArea::vertical()
                     .id_salt("phone-tools")
                     .show(ui, |ui| {
-                        ui.strong(format!("Активное: {}", names[self.active]));
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Активное: {}",
+                                names
+                                    .get(self.active)
+                                    .map(String::as_str)
+                                    .unwrap_or("не выбрано")
+                            ))
+                            .font(super::super::chrome::bold(ui, 13.))
+                            .color(egui::Color32::from_rgb(86, 150, 255))
+                            .background_color(egui::Color32::from_rgb(29, 44, 68)),
+                        );
                         if ui
                             .add_enabled(
                                 all_ready,
@@ -98,10 +162,15 @@ impl Inspector {
                         let enabled = if self.broadcast {
                             slots.iter().all(|(_, v)| ready(v))
                         } else {
-                            ready(&slots[self.active].1)
+                            slots.get(self.active).is_some_and(|(_, v)| ready(v))
                         };
+                        ui.spacing_mut().button_padding.x = 4.;
+                        ui.spacing_mut().text_edit_width = ui.available_width() - 12.;
                         ui.add_enabled_ui(enabled, |ui| {
-                            ui.strong("Аппаратные клавиши");
+                            ui.label(
+                                egui::RichText::new("Аппаратные клавиши")
+                                    .font(super::super::chrome::bold(ui, 16.)),
+                            );
                             egui::Grid::new("phone-keys")
                                 .num_columns(3)
                                 .spacing([3., 4.])
@@ -117,7 +186,13 @@ impl Inspector {
                                     .into_iter()
                                     .enumerate()
                                     {
-                                        if ui.small_button(label).clicked() {
+                                        if ui
+                                            .add(
+                                                egui::Button::new(label)
+                                                    .min_size(egui::vec2(68., 26.)),
+                                            )
+                                            .clicked()
+                                        {
                                             if k == 26 && self.broadcast {
                                                 self.power = true;
                                             } else {
@@ -136,11 +211,18 @@ impl Inspector {
                                 command = Some(GroupCommand::Key(26));
                             }
                             ui.separator();
-                            ui.strong("Текст");
+                            ui.label(
+                                egui::RichText::new("Текст")
+                                    .font(super::super::chrome::bold(ui, 16.)),
+                            );
                             let field = ui.text_edit_singleline(&mut self.text);
                             let valid = droidhub_core::usb::valid_text(&self.text);
                             if ui
-                                .add_enabled(valid, egui::Button::new("Отправить"))
+                                .add_enabled(
+                                    valid,
+                                    egui::Button::new("Отправить")
+                                        .min_size(egui::vec2(ui.available_width(), 30.)),
+                                )
                                 .clicked()
                                 || (valid
                                     && field.lost_focus()
@@ -152,13 +234,20 @@ impl Inspector {
                                 ui.weak("До 512 печатных ASCII-символов без апострофа и %s.");
                             }
                             ui.separator();
-                            ui.strong("URL");
+                            ui.label(
+                                egui::RichText::new("URL")
+                                    .font(super::super::chrome::bold(ui, 16.)),
+                            );
                             let field = ui.add(
                                 egui::TextEdit::singleline(&mut self.url).hint_text("https://"),
                             );
                             let valid = droidhub_core::usb::checked_url(self.url.trim()).is_ok();
                             if ui
-                                .add_enabled(valid, egui::Button::new("Открыть"))
+                                .add_enabled(
+                                    valid,
+                                    egui::Button::new("Открыть")
+                                        .min_size(egui::vec2(ui.available_width(), 30.)),
+                                )
                                 .clicked()
                                 || (valid
                                     && field.lost_focus()
@@ -168,8 +257,20 @@ impl Inspector {
                             }
                         });
                         ui.separator();
-                        ui.strong("Поток");
-                        let (binding, v) = &mut slots[self.active];
+                        ui.label(
+                            egui::RichText::new("Поток").font(super::super::chrome::bold(ui, 16.)),
+                        );
+                        let Some((binding, v)) = slots.get_mut(self.active) else {
+                            for label in ["Сохранить кадр…", "Перезапустить"]
+                            {
+                                ui.add_enabled(
+                                    false,
+                                    egui::Button::new(label)
+                                        .min_size(egui::vec2(ui.available_width(), 30.)),
+                                );
+                            }
+                            return;
+                        };
                         v.controls(ui, binding);
                         ui.checkbox(&mut v.taps, "Нажатия и свайпы на этом экране");
                         if v.texture.is_some() {
@@ -177,16 +278,14 @@ impl Inspector {
                         }
                     });
             });
-        if let Some(cmd) = command {
-            self.power = false;
-            for (i, (_, v)) in slots.iter_mut().enumerate() {
-                if (i == self.active || self.broadcast) && ready(v) {
-                    if let Some(action) = cmd.action((1, 1)) {
-                        v.send(action);
-                    }
-                }
-            }
-        }
+        command
+    }
+    fn frames(
+        &mut self,
+        ui: &mut egui::Ui,
+        slots: &mut [(Targets, Viewer)],
+        names: &[String],
+    ) -> Option<usize> {
         let mut closed = None;
         egui::Frame::new()
             .fill(egui::Color32::from_gray(20))
@@ -247,4 +346,17 @@ fn closing_one_slot_preserves_active_identity_and_disarms_broadcast() {
     assert!(!controls.broadcast && !controls.power && controls.text.is_empty());
     controls.remove(1);
     assert_eq!(controls.active, 0);
+}
+
+#[test]
+fn empty_inspector_cannot_dispatch_or_broadcast() {
+    let ctx = egui::Context::default();
+    let mut inspector = Inspector::default();
+    let _ = ctx.run(Default::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            assert!(inspector.panel(ui, &mut [], &[], false).is_none());
+        });
+    });
+    assert!(!inspector.broadcast && !inspector.power);
+    assert!(inspector.text.is_empty() && inspector.url.is_empty());
 }

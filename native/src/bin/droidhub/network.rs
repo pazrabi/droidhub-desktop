@@ -262,7 +262,7 @@ impl Network {
         }
     }
 
-    pub(super) fn header(&mut self, ui: &mut egui::Ui, allowed: bool) {
+    pub(super) fn header(&mut self, ui: &mut egui::Ui, allowed: bool, can_scan: bool) -> bool {
         if !allowed {
             self.check = None;
         }
@@ -274,34 +274,81 @@ impl Network {
         }
         let mut refresh = false;
         let active = self.snapshot.cascades.iter().find(|c| c.is_active);
-        ui.horizontal_wrapped(|ui| {
-            ui.heading("Модуль сети и каскадов");
-            ui.weak(format!(
-                "Активный каскад: {}",
-                active.map_or("не выбран", |c| c.name.as_str())
-            ));
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut self.cascades_tab, false, "Телефоны");
-            ui.selectable_value(&mut self.cascades_tab, true, "Каскады и серверы");
-            let can_check = allowed
-                && active.is_some_and(|c| {
-                    !c.entry_host.trim().is_empty() || !c.exit_host.trim().is_empty()
-                })
-                && !self.check.as_ref().is_some_and(Check::pending);
-            if ui
-                .add_enabled(can_check, egui::Button::new("Проверить каскад"))
-                .on_hover_text("TCP-подключение к узлам активного профиля с этого компьютера")
-                .clicked()
-            {
-                if let Some(c) = active {
-                    self.cascades_tab = true;
-                    self.selected = Some(c.id.clone());
-                    self.check = Some(Check::start(c));
+        let mut scan = false;
+        super::chrome::surface().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Модуль сети и каскадов").font(super::chrome::bold(ui, 19.)),
+                );
+                ui.weak(format!(
+                    "Активный каскад: {}",
+                    active.map_or("не задан", |c| c.name.as_str())
+                ));
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().interact_size.y = 31.;
+                scan = ui
+                    .add_enabled(
+                        allowed && can_scan,
+                        egui::Button::new(
+                            RichText::new("Проверить все телефоны")
+                                .font(super::chrome::bold(ui, 15.)),
+                        )
+                        .fill(Color32::from_rgb(29, 92, 194)),
+                    )
+                    .on_hover_text(
+                        "Проверить сеть и внешний IP готовых USB-телефонов через api.country.is",
+                    )
+                    .clicked();
+                if scan {
+                    self.cascades_tab = false;
                 }
-            }
-            refresh = ui.button("Обновить").clicked();
+                let can_check = allowed
+                    && active.is_some_and(|c| {
+                        !c.entry_host.trim().is_empty() || !c.exit_host.trim().is_empty()
+                    })
+                    && !self.check.as_ref().is_some_and(Check::pending);
+                if ui
+                    .add_enabled(can_check, egui::Button::new("Проверить каскад"))
+                    .on_hover_text("TCP-подключение к узлам активного профиля с этого компьютера")
+                    .clicked()
+                {
+                    if let Some(c) = active {
+                        self.cascades_tab = true;
+                        self.selected = Some(c.id.clone());
+                        self.check = Some(Check::start(c));
+                    }
+                }
+                refresh = ui
+                    .add_enabled(allowed, egui::Button::new("Обновить"))
+                    .clicked();
+            });
         });
+        ui.add_space(7.);
+        ui.weak(if !allowed {
+            "Режим просмотра · проверка сети отключена."
+        } else if !can_scan {
+            "Нет доступных телефонов для новой проверки."
+        } else {
+            "Готово к проверке сети."
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().button_padding = egui::vec2(13., 8.);
+            ui.visuals_mut().selection.bg_fill = Color32::from_gray(49);
+            for (tab, label) in [(false, "Телефоны"), (true, "Каскады и серверы")]
+            {
+                let color = Color32::from_gray(if self.cascades_tab == tab { 236 } else { 154 });
+                ui.selectable_value(
+                    &mut self.cascades_tab,
+                    tab,
+                    RichText::new(label)
+                        .font(super::chrome::bold(ui, 15.))
+                        .color(color),
+                );
+            }
+        });
+        ui.add_space(14.);
         if refresh {
             if Path::new(&self.path) == default_path() && !default_path().is_file() {
                 self.clear_source();
@@ -309,9 +356,16 @@ impl Network {
                 self.reload();
             }
         }
+        scan
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, allowed: bool) {
+        if !allowed {
+            if self.cascades_tab {
+                ui.weak("Профили каскадов доступны в рабочем режиме.");
+            }
+            return;
+        }
         if self.loaded {
             if self.cascades_tab {
                 self.show_cascades(ui, allowed);
@@ -959,4 +1013,22 @@ mod tests {
         panel.clear_source();
         assert!(!panel.loaded && panel.selected.is_none() && panel.snapshot.cascades.is_empty());
     }
+}
+
+pub(super) fn empty_phones(ui: &mut egui::Ui, height: f32) {
+    super::chrome::surface().show(ui, |ui| {
+        ui.set_min_height((height - 34.).max(120.));
+        ui.set_width(ui.available_width());
+        ui.columns(5, |cols| {
+            for (col, title) in cols.iter_mut().zip([
+                "Телефон",
+                "Выбранный профиль",
+                "На телефоне",
+                "Интернет",
+                "Проверено",
+            ]) {
+                col.weak(title);
+            }
+        });
+    });
 }

@@ -429,7 +429,7 @@ impl eframe::App for Park {
             editor.guard_navigation(ctx, &mut self.page);
         }
         let mut panel = egui::CentralPanel::default();
-        if self.page < 2 {
+        if self.page <= 4 {
             panel = panel.frame(egui::Frame::central_panel(&ctx.style()).inner_margin(
                 egui::Margin::symmetric(if self.page == 1 { 32 } else { 18 }, 14),
             ));
@@ -470,7 +470,7 @@ impl Park {
             }
         }
         let bindings = json!(self.selected);
-        if self.page > 1 { ui.add_space(12.); }
+        if self.page > 4 { ui.add_space(12.); }
         if !self.actions.message.is_empty() {
             ui.label(&self.actions.message);
         }
@@ -508,15 +508,13 @@ impl Park {
                 self.page = 0;
                 return;
             }
-            if (!matches!(self.page, 1..=3) || (!allowed && self.page == 3))
-                && !(self.page == 4 && self.opening.has_slots())
-            {
+            if self.page > 4 {
                 ui.heading(title);
             }
-            if !allowed && self.page != 1 {
+            if !allowed && self.page > 4 {
                 ui.weak("Режим просмотра. Управление доступно при прямом подключении ADB.");
             }
-            if self.page != 1 {
+            if self.page > 4 {
                 ui.add_space(8.);
             }
             match self.page {
@@ -713,7 +711,11 @@ impl Park {
                         });
                 }
                 2 => {
-                    self.network.header(ui, allowed);
+                    let devices = self.network_targets();
+                    if self.network.header(ui, allowed, !devices.is_empty() && !self.connectivity.busy()) && allowed {
+                        self.connectivity.check_all(&devices, &self.network_selected);
+                    }
+                    let height = ui.available_height();
                     egui::ScrollArea::vertical()
                         .id_salt(("network", self.network.cascades_tab))
                         .show(ui, |ui| {
@@ -721,9 +723,13 @@ impl Park {
                             if self.network.cascades_tab {
                                 if allowed {
                                     self.profiles.show(ui, &path);
+                                } else {
+                                    profiles::Profiles::preview(ui);
                                 }
                             } else if allowed {
-                                self.network_phones(ui, &path);
+                                self.network_phones(ui, &path, &devices, height);
+                            } else {
+                                network::empty_phones(ui, height);
                             }
                             self.network.show(ui, allowed);
                         });
@@ -736,52 +742,23 @@ impl Park {
                                 .show(ui, &history::storage_dir().join("vault.dhv"))
                         });
                     } else {
-                        ui.label("Хранилище закрыто в режиме просмотра.");
+                        self.vault.get_or_insert_with(Default::default).preview(ui);
                     }
                 }
                 _ => {
-                    if self.selected.is_empty()
+                    if !allowed || (self.selected.is_empty()
                         && !self.screens.has_windows()
-                        && !self.opening.has_slots()
+                        && !self.opening.has_slots())
                     {
                         self.opening.leave();
                         self.wall = Default::default();
                         self.viewer = None;
-                        egui::Frame::new()
-                            .fill(Color32::from_gray(20))
-                            .corner_radius(8)
-                            .show(ui, |ui| {
-                                ui.set_min_size(ui.available_size());
-                                ui.add_space((ui.available_height() * 0.43 - 45.).max(0.));
-                                ui.vertical_centered(|ui| {
-                                    let (rect, _) = ui.allocate_exact_size(
-                                        egui::vec2(24., 42.),
-                                        egui::Sense::hover(),
-                                    );
-                                    let stroke =
-                                        egui::Stroke::new(1.6_f32, Color32::from_gray(154));
-                                    ui.painter().rect_stroke(
-                                        rect,
-                                        5,
-                                        stroke,
-                                        egui::StrokeKind::Inside,
-                                    );
-                                    ui.painter().line_segment(
-                                        [
-                                            rect.center_bottom() + egui::vec2(-4., -5.),
-                                            rect.center_bottom() + egui::vec2(4., -5.),
-                                        ],
-                                        stroke,
-                                    );
-                                    ui.strong("Нет активного экрана");
-                                    ui.weak("Дважды нажмите на карточку телефона в Парке.");
-                                    if ui.button("В Парк").clicked() {
-                                        self.page = 0;
-                                    }
-                                });
-                            });
+                        if viewer::Inspector::empty(ui) {
+                            self.page = 0;
+                        }
                         return;
                     }
+                    if !self.opening.has_slots() { ui.heading(title); }
                     if allowed {
                         if self.show_embedded(ui) {
                             return;
