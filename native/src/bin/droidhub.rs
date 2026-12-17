@@ -127,6 +127,7 @@ struct Park {
     usb_table: screens::UsbTable,
     profiles: profiles::Profiles,
     vault: Option<vault_ui::Editor>,
+    demo_vault: std::cell::RefCell<droidhub_core::vault::DemoVault>,
     viewer: Option<viewer::Viewer>,
     wall: viewer::Wall,
     selected: BTreeMap<String, String>,
@@ -751,15 +752,16 @@ impl Park {
                         });
                 }
                 3 => {
-                    if allowed {
-                        egui::ScrollArea::vertical().show(ui, |ui| {
-                            self.vault
-                                .get_or_insert_with(Default::default)
-                                .show(ui, &history::storage_dir().join("vault.dhv"))
-                        });
-                    } else {
-                        self.vault.get_or_insert_with(Default::default).preview(ui);
-                    }
+                    let editor = self.vault.get_or_insert_with(Default::default);
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        if allowed {
+                            editor.show(ui,vault_ui::Store::Disk(&history::storage_dir().join("vault.dhv")));
+                        } else if self.demo && self.snapshot.is_none() && self.pilot_end.is_none() {
+                            editor.show(ui, vault_ui::Store::Demo(&self.demo_vault));
+                        } else {
+                            editor.preview(ui);
+                        }
+                    });
                 }
                 _ => {
                     if !allowed || (self.selected.is_empty()

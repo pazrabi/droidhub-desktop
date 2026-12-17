@@ -5,9 +5,17 @@
 //! маскированном виде, а все поля очищаются через `zeroize` при
 //! сохранении, удалении и закрытии раздела.
 
+use droidhub_core::vault::{self, DemoVault};
 use eframe::egui::{self, Color32, RichText};
 use serde_json::{json, Value};
+use std::cell::RefCell;
 use std::path::Path;
+
+#[derive(Clone, Copy)]
+pub(super) enum Store<'a> {
+    Disk(&'a Path),
+    Demo(&'a RefCell<DemoVault>),
+}
 use zeroize::{Zeroize, Zeroizing};
 
 /// Папки хранилища: ключ в файле и подпись в интерфейсе.
@@ -94,6 +102,7 @@ enum Leave {
 #[derive(Default)]
 pub struct Editor {
     initialized: bool,
+    accounts_collapsed: bool,
     focus_title: bool,
     scroll_to_current: bool,
     editing: bool,
@@ -220,7 +229,7 @@ impl Editor {
         }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, path: &Path) {
+    pub fn show(&mut self, ui: &mut egui::Ui, store: Store<'_>) {
         if self.leave.is_some() {
             return;
         }
@@ -239,7 +248,7 @@ impl Editor {
                 .current
                 .as_ref()
                 .map_or(Action::Clear, |c| Action::Select(c.id.clone()));
-            self.apply(action, path, ui.ctx());
+            self.apply(action, store, ui.ctx());
             return;
         }
         if self.pending.is_some() {
@@ -249,7 +258,7 @@ impl Editor {
                     if ui.button("Отменить изменения").clicked() {
                         let action = self.pending.take().unwrap();
                         self.clear_form();
-                        self.apply(action, path, ui.ctx());
+                        self.apply(action, store, ui.ctx());
                     } else if ui.button("Вернуться к редактированию").clicked()
                     {
                         self.pending = None;
@@ -263,12 +272,12 @@ impl Editor {
             if !self.loaded {
                 self.filter = Filter::Folder(FOLDERS.len() - 1);
                 self.folder = self.filter.default_folder();
-                if let Err(e) = self.reload(path) {
+                if let Err(e) = self.reload(store) {
                     self.message = Some((true, e));
                 }
             }
         }
-        self.browser(ui, Some(path));
+        self.browser(ui, Some(store));
     }
     pub(super) fn preview(&mut self, ui: &mut egui::Ui) {
         if !self.initialized {
@@ -277,23 +286,24 @@ impl Editor {
         }
         self.browser(ui, None);
     }
-    fn browser(&mut self, ui: &mut egui::Ui, path: Option<&Path>) {
+    fn browser(&mut self, ui: &mut egui::Ui, store: Option<Store<'_>>) {
         let mut action = None;
         ui.horizontal(|ui| {
             ui.label(RichText::new("Хранилище").font(super::chrome::bold(ui, 23.)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add_enabled(
-                        path.is_some() && self.loaded && matches!(self.filter, Filter::Folder(_)),
+                        store.is_some() && self.loaded && matches!(self.filter, Filter::Folder(_)),
                         egui::Button::new(
                             RichText::new("Новая запись").font(super::chrome::bold(ui, 15.)),
-                        ),
+                        )
+                        .fill(Color32::from_rgb(29, 92, 194)),
                     )
                     .clicked()
                 {
                     action = Some(Action::New);
                 }
-                if path.is_some()
+                if store.is_some()
                     && ui
                         .button(if self.loaded {
                             "Обновить"
@@ -306,6 +316,9 @@ impl Editor {
                 }
             });
         });
+        if matches!(store, Some(Store::Demo(_))) {
+            ui.weak("Демо · используйте только вымышленные данные. Записи исчезнут при закрытии приложения.");
+        }
         ui.add_space(12.);
         ui.spacing_mut().item_spacing.x = 10.;
         let width = ui.available_width();
@@ -326,7 +339,7 @@ impl Editor {
                     ui.visuals_mut().selection.stroke.color = Color32::from_gray(236);
                     let counts = folder_counts(&self.entries);
                     let caption = |s: &str, n: usize| {
-                        RichText::new(if self.loaded && n > 0 {
+                        RichText::new(if self.loaded {
                             format!("{s} ({n})")
                         } else {
                             s.to_owned()
@@ -339,11 +352,38 @@ impl Editor {
                         Filter::Folder(proxy),
                         caption("Прокси", counts[proxy]),
                     );
-                    ui.selectable_value(
-                        &mut filter,
-                        Filter::Accounts,
-                        caption("Аккаунты", self.entries.len() - counts[proxy]),
-                    );
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.;
+                        let (rect, toggle) =
+                            ui.allocate_exact_size(egui::vec2(16., 24.), egui::Sense::click());
+                        let center = rect.center();
+                        let points = if self.accounts_collapsed {
+                            [(-3., -5.), (2., 0.), (-3., 5.)]
+                        } else {
+                            [(-5., -3.), (0., 2.), (5., -3.)]
+                        };
+                        let stroke = ui.style().interact(&toggle).fg_stroke;
+                        ui.painter().add(egui::Shape::line(
+                            points.map(|(x, y)| center + egui::vec2(x, y)).to_vec(),
+                            stroke,
+                        ));
+                        let toggle = toggle.on_hover_text(if self.accounts_collapsed {
+                            "Развернуть папки"
+                        } else {
+                            "Свернуть папки"
+                        });
+                        let accounts = ui.selectable_value(
+                            &mut filter,
+                            Filter::Accounts,
+                            caption("Аккаунты", self.entries.len() - counts[proxy]),
+                        );
+                        if toggle.clicked() || accounts.double_clicked() {
+                            self.accounts_collapsed = !self.accounts_collapsed;
+                        }
+                    });
+                    if self.accounts_collapsed {
+                        return;
+                    }
                     ui.indent("account-folders", |ui| {
                         for (i, (_, label)) in FOLDERS.iter().take(proxy).enumerate() {
                             ui.selectable_value(
@@ -369,7 +409,7 @@ impl Editor {
                     if self.editing {
                         ui.heading("Редактирование");
                     } else if self.current.is_some() {
-                        self.details(ui, &mut action);
+                        self.details(ui, &mut action, height);
                     } else {
                         ui.label(
                             RichText::new("Выберите запись").font(super::chrome::bold(ui, 19.)),
@@ -389,7 +429,7 @@ impl Editor {
                 })
             });
         });
-        let Some(path) = path else {
+        let Some(store) = store else {
             ui.weak("Режим просмотра · данные хранилища не загружаются.");
             return;
         };
@@ -397,14 +437,17 @@ impl Editor {
         if self.editing {
             let modal = egui::Modal::new("vault-editor".into()).show(ui.ctx(), |ui| {
                 ui.set_width(550.);
+                if matches!(store, Store::Demo(_)) {
+                    ui.strong("Демо · не вводите настоящие пароли и адреса прокси.");
+                }
                 egui::ScrollArea::vertical()
-                    .max_height((ui.ctx().screen_rect().height() - 60.).max(250.))
-                    .show(ui, |ui| {
-                        self.form(ui, &mut action);
-                        if self.message.as_ref().is_some_and(|(error, _)| *error) {
-                            self.status(ui);
-                        }
-                    });
+                    .id_salt(("vault-fields", self.generation))
+                    .max_height((ui.ctx().screen_rect().height() - 150.).max(100.))
+                    .show(ui, |ui| self.form(ui, &mut action));
+                if self.message.as_ref().is_some_and(|(error, _)| *error) {
+                    self.status(ui);
+                }
+                self.form_buttons(ui, &mut action);
             });
             if modal.backdrop_response.clicked() && action.is_none() {
                 action = Some(
@@ -415,10 +458,10 @@ impl Editor {
             }
         }
         if let Some(action) = action {
-            self.apply(action, path, ui.ctx());
+            self.apply(action, store, ui.ctx());
         }
     }
-    fn details(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
+    fn details(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>, height: f32) {
         ui.heading(self.title.as_str());
         ui.weak(FOLDERS[self.folder].1);
         let proxy = FOLDERS[self.folder].0 == "proxy";
@@ -447,8 +490,9 @@ impl Editor {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 egui::ScrollArea::vertical()
-                    .id_salt("vault-details")
-                    .max_height(MAX_LIST_HEIGHT)
+                    .id_salt(("vault-details", self.generation))
+                    .auto_shrink([false, false])
+                    .max_height((height - 145.).max(130.))
                     .show(ui, |ui| {
                         for (label, value, secret) in
                             fields
@@ -586,7 +630,10 @@ impl Editor {
             ui.weak(format!(
                 "Показано {} из {}",
                 visible.len(),
-                self.entries.len()
+                self.entries
+                    .iter()
+                    .filter(|e| filter.matches(e, ""))
+                    .count()
             ));
         }
         let current = self.current.as_ref().map(|c| c.id.as_str());
@@ -751,14 +798,17 @@ impl Editor {
                     .changed();
                 ui.end_row();
             });
-        if self.dirty {
-            ui.weak("Есть несохранённые изменения.");
-        }
         if let Some(current) = &self.current {
             ui.weak(format!("ID: {}", current.id));
         }
+    }
+
+    fn form_buttons(&self, ui: &mut egui::Ui, action: &mut Option<Action>) {
         ui.horizontal(|ui| {
-            if ui.button("Сохранить").clicked() {
+            if ui
+                .add(egui::Button::new("Сохранить").fill(Color32::from_rgb(29, 92, 194)))
+                .clicked()
+            {
                 *action = Some(Action::Save);
             }
             if ui.button("Отмена").clicked() {
@@ -767,6 +817,9 @@ impl Editor {
                         .as_ref()
                         .map_or(Action::Clear, |c| Action::Select(c.id.clone())),
                 );
+            }
+            if self.dirty {
+                ui.weak("Есть несохранённые изменения.");
             }
         });
     }
@@ -791,7 +844,7 @@ impl Editor {
         }
     }
 
-    fn apply(&mut self, action: Action, path: &Path, ctx: &egui::Context) {
+    fn apply(&mut self, action: Action, store: Store<'_>, ctx: &egui::Context) {
         if let Action::Folder(index) = &action {
             if self.current.is_some() {
                 return;
@@ -835,11 +888,11 @@ impl Editor {
                 self.focus_title = true;
                 self.folder = i;
             }
-            Action::Reload => match self.reload(path) {
+            Action::Reload => match self.reload(store) {
                 Ok(()) => self.message = Some((false, "Список обновлён.".into())),
                 Err(error) => self.message = Some((true, error)),
             },
-            Action::Edit(id) => match self.load(path, &id) {
+            Action::Edit(id) => match self.load(store, &id) {
                 Ok(()) => {
                     self.message = None;
                     self.editing = true;
@@ -847,7 +900,7 @@ impl Editor {
                 }
                 Err(error) => self.message = Some((true, error)),
             },
-            Action::Select(id) => match self.load(path, &id) {
+            Action::Select(id) => match self.load(store, &id) {
                 Ok(()) => self.message = None,
                 Err(error) => self.message = Some((true, error)),
             },
@@ -857,8 +910,8 @@ impl Editor {
                 self.focus_title = true;
                 self.message = None;
             }
-            Action::Save => self.save(path),
-            Action::Delete => self.delete(path),
+            Action::Save => self.save(store),
+            Action::Delete => self.delete(store),
             Action::CancelDelete => self.confirm_delete = false,
             Action::Clear => {
                 self.clear_form();
@@ -871,14 +924,17 @@ impl Editor {
         }
     }
 
-    fn reload(&mut self, path: &Path) -> Result<(), String> {
+    fn reload(&mut self, store: Store<'_>) -> Result<(), String> {
         self.clear_form();
         self.loaded = false;
         self.entries.clear();
         self.confirm_delete = false;
         self.reveal_password = false;
         self.reveal_proxy = false;
-        let value = droidhub_core::vault::list(path)?;
+        let value = match store {
+            Store::Disk(p) => vault::list(p),
+            Store::Demo(d) => d.borrow().list(),
+        }?;
         self.set_entries(&value)
     }
 
@@ -912,8 +968,11 @@ impl Editor {
         Ok(())
     }
 
-    fn load(&mut self, path: &Path, id: &str) -> Result<(), String> {
-        let mut row = droidhub_core::vault::get(path, id)?;
+    fn load(&mut self, store: Store<'_>, id: &str) -> Result<(), String> {
+        let mut row = match store {
+            Store::Disk(p) => vault::get(p, id),
+            Store::Demo(d) => d.borrow().get(id),
+        }?;
         let result = self.fill(&row, id);
         clear_strings(&mut row);
         result
@@ -980,7 +1039,7 @@ impl Editor {
         row
     }
 
-    fn save(&mut self, path: &Path) {
+    fn save(&mut self, store: Store<'_>) {
         if self.title.trim().is_empty() {
             self.message = Some((true, "Введите название записи.".into()));
             return;
@@ -997,13 +1056,16 @@ impl Editor {
         }
 
         let mut row = self.payload();
-        let result = droidhub_core::vault::save_and_select(path, &row);
+        let result = match store {
+            Store::Disk(p) => vault::save_and_select(p, &row),
+            Store::Demo(d) => d.borrow_mut().save(&row),
+        };
         clear_strings(&mut row);
         match result {
             Ok(id) => {
                 self.filter = Filter::Folder(self.folder);
                 self.query.zeroize();
-                match self.reload(path).and_then(|_| self.load(path, &id)) {
+                match self.reload(store).and_then(|_| self.load(store, &id)) {
                     Ok(()) => {
                         self.scroll_to_current = true;
                         self.message = Some((false, "Запись сохранена.".into()));
@@ -1020,17 +1082,21 @@ impl Editor {
         }
     }
 
-    fn delete(&mut self, path: &Path) {
+    fn delete(&mut self, store: Store<'_>) {
         let Some(current) = &self.current else {
             self.message = Some((true, "Сначала выберите запись.".into()));
             return;
         };
         let id = current.id.clone();
         let revision = current.revision;
-        match droidhub_core::vault::delete(path, &id, revision) {
+        let result = match store {
+            Store::Disk(p) => vault::delete(p, &id, revision),
+            Store::Demo(d) => d.borrow_mut().delete(&id, revision),
+        };
+        match result {
             Ok(()) => {
                 self.clear_form();
-                match self.reload(path) {
+                match self.reload(store) {
                     Ok(()) => self.message = Some((false, "Запись удалена.".into())),
                     Err(error) => {
                         self.message = Some((
@@ -1152,7 +1218,7 @@ mod tests {
         assert!(payload.get("login").is_none() && payload.get("password").is_none());
         e.apply(
             Action::Folder(idx("google")),
-            Path::new("unused"),
+            Store::Disk(Path::new("unused")),
             &egui::Context::default(),
         );
         assert_eq!(e.folder, idx("proxy"));
@@ -1166,7 +1232,7 @@ mod tests {
         e.dirty = true;
         e.apply(
             Action::Edit("A".into()),
-            Path::new("unused"),
+            Store::Disk(Path::new("unused")),
             &egui::Context::default(),
         );
         assert!(
@@ -1224,10 +1290,10 @@ mod tests {
     #[test]
     fn draft_is_kept_until_explicit_discard() {
         let ctx = egui::Context::default();
-        let path = Path::new("unused");
+        let store = Store::Disk(Path::new("unused"));
         let mut e = Editor::default();
         e.filter = Filter::Folder(idx("youtube"));
-        e.apply(Action::New, path, &ctx);
+        e.apply(Action::New, store, &ctx);
         assert_eq!(e.folder, idx("youtube"));
         e.password.push_str("draft");
         e.dirty = true;
@@ -1240,13 +1306,13 @@ mod tests {
             Action::Edit("other".into()),
             Action::Folder(idx("proxy")),
         ] {
-            e.apply(action, path, &ctx);
+            e.apply(action, store, &ctx);
             assert!(e.pending.take().is_some() && e.dirty && !e.reveal_password);
             assert_eq!(e.password.as_str(), "draft");
         }
         e.clear_form();
         assert!(e.password.is_empty() && !e.dirty);
-        e.apply(Action::Folder(idx("proxy")), path, &ctx);
+        e.apply(Action::Folder(idx("proxy")), store, &ctx);
         assert_eq!(e.folder, idx("proxy"));
     }
     #[test]
@@ -1284,8 +1350,8 @@ mod tests {
         let mut editor = Editor::default();
         editor.set_entries(&json!({"entries":[]})).unwrap();
         editor.filter = Filter::Folder(idx("google"));
-        let path = Path::new("unused");
-        editor.apply(Action::New, path, &ctx);
+        let store = Store::Disk(Path::new("unused"));
+        editor.apply(Action::New, store, &ctx);
         let frame = |editor: &mut Editor, events| {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -1296,7 +1362,7 @@ mod tests {
                 ..Default::default()
             };
             let _ = ctx.run(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| editor.show(ui, path));
+                egui::CentralPanel::default().show(ctx, |ui| editor.show(ui, store));
             });
         };
         frame(&mut editor, vec![]);
@@ -1328,7 +1394,8 @@ mod tests {
             editor.editing = true;
             editor.folder = folder;
             let _ = ctx.run(Default::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| editor.show(ui, Path::new("unused")));
+                egui::CentralPanel::default()
+                    .show(ctx, |ui| editor.show(ui, Store::Disk(Path::new("unused"))));
             });
             assert!(!editor.dirty && editor.current.is_none());
         }
@@ -1347,4 +1414,62 @@ fn preview_browses_folders_without_opening_a_store() {
         assert!(!editor.editing && editor.message.is_none());
     }
     assert!(matches!(editor.filter,Filter::Folder(i) if FOLDERS[i].0=="proxy"));
+}
+
+#[test]
+fn demo_edits_survive_navigation_but_not_another_session() {
+    let demo = RefCell::new(DemoVault::default());
+    let store = Store::Demo(&demo);
+    let ctx = egui::Context::default();
+    let mut editor = Editor::default();
+    editor.reload(store).unwrap();
+    for (folder, (key, _)) in FOLDERS.iter().enumerate() {
+        editor.filter = Filter::Folder(folder);
+        editor.apply(Action::New, store, &ctx);
+        editor.title.push_str(key);
+        if *key == "proxy" {
+            editor.proxy_url.push_str("demo.invalid:8080");
+        } else {
+            editor.login.push_str("test@example.invalid");
+            editor.password.push_str("test-value");
+        }
+        editor.apply(Action::Save, store, &ctx);
+        assert!(!editor.editing && editor.current.is_some());
+        assert!(!editor.reveal_password && !editor.reveal_proxy);
+    }
+    assert_eq!(folder_counts(&editor.entries), [1; 5]);
+    let id = editor.current.as_ref().unwrap().id.clone();
+    drop(editor);
+    let mut next = Editor::default();
+    next.reload(store).unwrap();
+    next.apply(Action::Edit(id.clone()), store, &ctx);
+    assert_eq!(next.proxy_url.as_str(), "demo.invalid:8080");
+    next.title.push_str(" new");
+    next.apply(Action::Save, store, &ctx);
+    assert_eq!(next.current.as_ref().unwrap().revision, 2);
+    assert_eq!(next.title.as_str(), "proxy new");
+    next.apply(Action::Delete, store, &ctx);
+    assert!(next.current.is_none() && next.proxy_url.is_empty());
+    assert_eq!(next.entries.len(), 4);
+    assert!(demo.borrow().get(&id).is_err());
+    assert_eq!(DemoVault::default().list().unwrap(), json!({"entries":[]}));
+}
+
+#[test]
+fn demo_vault_rolls_back_invalid_and_stale_changes() {
+    let mut demo = DemoVault::default();
+    let id = demo.save(&json!({"folder":"google","title":"A","login":"test@example.invalid","password":"test-value"})).unwrap();
+    let mut row = demo.get(&id).unwrap();
+    row["title"] = json!("B");
+    demo.save(&row).unwrap();
+    assert!(demo.save(&row).is_err());
+    assert!(demo.delete(&id, 1).is_err());
+    row["revision"] = json!(2);
+    row["title"] = json!("");
+    assert!(demo.save(&row).is_err());
+    assert_eq!(demo.get(&id).unwrap()["revision"], 2);
+    assert_eq!(
+        demo.list().unwrap(),
+        json!({"entries":[{"id":id,"folder":"Google","title":"B"}]})
+    );
 }

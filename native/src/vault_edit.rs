@@ -85,6 +85,56 @@ fn modify(doc: &mut Value, row: &Value, remove: bool) -> Result<String, String> 
     Ok(saved_id)
 }
 
+/// Temporary archive for the demo window. No filesystem or OS key store.
+pub struct DemoVault {
+    doc: Archive,
+}
+
+impl Default for DemoVault {
+    fn default() -> Self {
+        Self {
+            doc: Archive(json!({"version":1,"entries":[]})),
+        }
+    }
+}
+
+impl DemoVault {
+    pub fn list(&self) -> Result<Value, String> {
+        parse_archive_value(&self.doc.0).map(build_metadata)
+    }
+
+    pub fn get(&self, id: &str) -> Result<Value, String> {
+        self.doc.0["entries"]
+            .as_array()
+            .ok_or(ERR_CORRUPT)?
+            .iter()
+            .find(|row| row["id"] == id)
+            .cloned()
+            .ok_or_else(|| CHANGED.into())
+    }
+
+    pub fn save(&mut self, row: &Value) -> Result<String, String> {
+        self.change(row, false)
+    }
+
+    pub fn delete(&mut self, id: &str, revision: u64) -> Result<(), String> {
+        self.change(&json!({"id":id,"revision":revision}), true)
+            .map(drop)
+    }
+
+    fn change(&mut self, row: &Value, remove: bool) -> Result<String, String> {
+        // modify validates the entire document after mutation. Discard failed edits.
+        let mut next = Archive(self.doc.0.clone());
+        let id = modify(&mut next.0, row, remove)?;
+        let bytes = Zeroizing::new(serde_json::to_vec(&next.0).map_err(|_| WRITE)?);
+        if bytes.len() > MAX_BYTES {
+            return Err(ERR_SIZE.into());
+        }
+        self.doc = next;
+        Ok(id)
+    }
+}
+
 fn edit(path: &Path, row: &Value, remove: bool) -> Result<String, String> {
     ensure_supported()?;
     let dir = path.parent().ok_or(WRITE)?;

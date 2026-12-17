@@ -772,7 +772,7 @@ mod tests {
 
 #[path = "vault_edit.rs"]
 mod edit;
-pub use edit::{delete, get, save, save_and_select};
+pub use edit::{delete, get, save, save_and_select, DemoVault};
 
 #[cfg(feature = "eframe")]
 pub use edit::proxy_choices;
