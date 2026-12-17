@@ -44,9 +44,27 @@ impl Marks {
         }
     }
 
+    pub fn include_group(&mut self, serials: impl Iterator<Item = impl AsRef<str>>) {
+        for serial in serials {
+            let s = serial.as_ref();
+            self.seen
+                .entry(s.to_owned())
+                .or_insert_with(|| (String::new(), "—".into()));
+        }
+    }
+    pub fn model(&self, serial: &str) -> &str {
+        self.seen.get(serial).map_or("", |(model, _)| model)
+    }
     pub fn missing(&self, rows: &[Value]) -> Vec<Value> {
-        self.seen.iter().filter(|(s,_)|!rows.iter().any(|r|r["serial"]==s.as_str()))
-            .map(|(serial,(model,_))|serde_json::json!({"serial":serial,"model":model,"status":"offline","missing":true})).collect()
+        let present: BTreeSet<_> = rows.iter().filter_map(|r| r["serial"].as_str()).collect();
+        self.seen
+            .iter()
+            .filter(|(s, _)| !present.contains(s.as_str()))
+            .map(|(serial, (model, _))| {
+                let title = (!model.is_empty()).then_some(model);
+                serde_json::json!({"serial":serial,"model":title,"status":"offline","missing":true})
+            })
+            .collect()
     }
     pub fn seen_at(&self, s: &str) -> &str {
         self.seen.get(s).map_or("—", |(_, time)| time.as_str())

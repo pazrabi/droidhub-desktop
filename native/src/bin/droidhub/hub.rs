@@ -348,7 +348,7 @@ pub(super) struct Inventory<'a> {
     stale: bool,
 }
 impl Hub {
-    pub(super) fn inventory(&self, usb: &[Value]) -> Inventory<'_> {
+    pub(super) fn inventory<'a>(&self, usb: impl IntoIterator<Item = &'a Value>) -> Inventory<'_> {
         let mut unique = BTreeMap::new();
         for row in usb {
             if let Some(serial) = row["serial"].as_str() {

@@ -82,7 +82,6 @@ pub(super) struct Card {
     serial: String,
     model: String,
     tid: Option<String>,
-    last_seen: Instant,
     reading: Option<Reading>,
     pending: Option<Receiver<Option<Reading>>>,
     failed: bool,
@@ -97,7 +96,6 @@ impl Card {
             serial: row["serial"].as_str().unwrap_or_default().into(),
             model: row["model"].as_str().unwrap_or("—").into(),
             tid: None,
-            last_seen: Instant::now(),
             reading: None,
             pending: None,
             failed: false,
@@ -191,9 +189,6 @@ impl Card {
             }
         }
         if let Some(r) = row {
-            if let Some(at) = park.updated {
-                self.last_seen = at;
-            }
             if status != "conflict" {
                 self.model = r["model"].as_str().unwrap_or("—").into();
             }
@@ -230,7 +225,7 @@ impl Card {
             }
             ui.end_row();
             ui.label("Последний ответ");
-            ui.label(format!("{} с назад", self.last_seen.elapsed().as_secs()));
+            ui.label(park.marks.seen_at(&self.serial));
             ui.end_row();
             if allowed {
                 ui.label("Hub");

@@ -69,6 +69,7 @@ pub struct Organizer {
     rename_name: String,
     rename_source: Option<String>,
     confirm_delete: Option<String>,
+    replacement: Option<(String, BTreeSet<String>)>,
     drafts: BTreeMap<String, String>,
     message: Option<(bool, String)>,
     edit_message: Option<(bool, String)>,
@@ -88,6 +89,7 @@ impl Organizer {
             rename_name: String::new(),
             rename_source: None,
             confirm_delete: None,
+            replacement: None,
             drafts: BTreeMap::new(),
             message: None,
             edit_message: None,
@@ -151,7 +153,21 @@ impl Organizer {
     }
 
     /// Компактная строка фильтра групп и кнопка управления группами.
-    pub fn toolbar(&mut self, ui: &mut egui::Ui, selected: &BTreeSet<String>) {
+    pub(super) fn active_members(&self) -> impl Iterator<Item = &str> {
+        self.filter
+            .as_ref()
+            .and_then(|n| self.state.groups.get(n))
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+    }
+
+    pub fn toolbar(
+        &mut self,
+        ui: &mut egui::Ui,
+        selected: &BTreeSet<String>,
+        marks: &super::park_selection::Marks,
+    ) {
         if self
             .filter
             .as_ref()
@@ -180,10 +196,15 @@ impl Organizer {
                     }
                 });
             if chosen != self.filter {
+                ui.ctx().request_repaint();
                 self.filter = chosen;
                 self.message = None;
             }
-            if ui.button("Группы…").clicked() {
+            if ui.button("Управлять группами…").clicked() {
+                self.chosen_group = self
+                    .filter
+                    .clone()
+                    .or_else(|| self.state.groups.keys().next().cloned());
                 self.dialog = true;
             }
             if let Some(name) = self.filter.clone() {
@@ -210,7 +231,7 @@ impl Organizer {
                 Color32::LIGHT_GREEN
             }));
         }
-        self.manage(ui.ctx(), selected);
+        self.manage(ui.ctx(), selected, marks);
     }
 
     /// Поле имени выбранного устройства с сохранением и очисткой.
@@ -271,6 +292,7 @@ impl Organizer {
                 self.corrupt = None;
                 self.message = None;
                 self.edit_message = None;
+                self.replacement = None;
                 self.drafts.clear();
                 self.chosen_group = None;
                 self.rename_source = None;
@@ -475,21 +497,54 @@ impl Organizer {
         })
     }
 
-    fn manage(&mut self, ctx: &egui::Context, selected: &BTreeSet<String>) {
+    fn replace_members(&mut self, name: &str, selected: &BTreeSet<String>) -> Result<(), String> {
+        if selected.is_empty() || selected.len() > MAX_SERIALS_PER_GROUP {
+            return Err("Проверьте количество отмеченных телефонов".into());
+        }
+        for serial in selected {
+            validate_serial(serial)?;
+        }
+        self.mutate(|state| {
+            *state.groups.get_mut(name).ok_or("Группа не найдена")? = selected.clone();
+            Ok(())
+        })
+    }
+
+    fn manage(
+        &mut self,
+        ctx: &egui::Context,
+        selected: &BTreeSet<String>,
+        marks: &super::park_selection::Marks,
+    ) {
         if !self.dialog {
             return;
         }
         let mut open = true;
-        egui::Window::new("Группы устройств")
+        egui::Window::new("Сохранённые группы телефонов")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .default_width(430.0)
-            .show(ctx, |ui| self.manage_body(ui, selected));
-        self.dialog = open;
+            .default_width(670.)
+            .vscroll(true)
+            .max_height(435.)
+            .show(ctx, |ui| {
+                self.manage_body(ui, selected, marks);
+                if ui.button("Закрыть").clicked() {
+                    self.dialog = false;
+                }
+            });
+        self.dialog &= open && !ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        if !self.dialog {
+            self.confirm_delete = None;
+            self.replacement = None;
+        }
     }
-
-    fn manage_body(&mut self, ui: &mut egui::Ui, selected: &BTreeSet<String>) {
+    fn manage_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        selected: &BTreeSet<String>,
+        marks: &super::park_selection::Marks,
+    ) {
         if let Some(error) = self.corrupt.clone() {
             ui.colored_label(Color32::LIGHT_RED, format!("Файл повреждён: {error}"));
             if ui.button("Перечитать").clicked() {
@@ -505,24 +560,93 @@ impl Organizer {
         {
             self.chosen_group = None;
         }
-        let names: Vec<String> = self.state.groups.keys().cloned().collect();
-        ui.horizontal(|ui| {
-            ui.label("Группа:");
-            let mut chosen = self.chosen_group.clone();
-            egui::ComboBox::from_id_salt("organizer-manage-group")
-                .width(200.0)
-                .selected_text(self.chosen_group.as_deref().unwrap_or("Не выбрана"))
-                .show_ui(ui, |ui| {
-                    for name in &names {
-                        ui.selectable_value(&mut chosen, Some(name.clone()), name.as_str());
-                    }
+        let mut remove = None;
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(215., 158.),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.strong("Группы");
+                    egui::ScrollArea::vertical()
+                        .id_salt("group-list")
+                        .max_height(145.)
+                        .show(ui, |ui| {
+                            for name in self.state.groups.keys() {
+                                let chosen = self.chosen_group.as_ref() == Some(name);
+                                if ui
+                                    .add_sized(
+                                        [210., 25.],
+                                        egui::Button::selectable(chosen, name).truncate(),
+                                    )
+                                    .on_hover_text(name)
+                                    .clicked()
+                                {
+                                    self.chosen_group = Some(name.clone());
+                                }
+                            }
+                            if self.state.groups.is_empty() {
+                                ui.weak("Нет сохранённых групп");
+                            }
+                        });
+                },
+            );
+            ui.add_space(6.);
+            ui.vertical(|ui| {
+                ui.strong("Состав выбранной группы");
+                ui.horizontal(|ui| {
+                    ui.add_sized([184., 20.], egui::Label::new("Имя / Модель"));
+                    ui.add_sized([180., 20.], egui::Label::new("ID (Serial)"));
                 });
-            if chosen != self.chosen_group {
-                self.chosen_group = chosen;
-                self.confirm_delete = None;
-            }
+                egui::ScrollArea::vertical()
+                    .id_salt("organizer-members")
+                    .max_height(120.)
+                    .show(ui, |ui| {
+                        if let Some(group) = self
+                            .chosen_group
+                            .as_ref()
+                            .and_then(|name| self.state.groups.get(name))
+                        {
+                            for serial in group {
+                                let alias = self.alias(serial);
+                                let model = marks.model(serial);
+                                let title = if !alias.is_empty() {
+                                    alias.as_str()
+                                } else if !model.is_empty() {
+                                    model
+                                } else {
+                                    serial.as_str()
+                                };
+                                ui.horizontal(|ui| {
+                                    ui.add_sized([184., 24.], egui::Label::new(title).truncate())
+                                        .on_hover_text(title);
+                                    ui.add_sized(
+                                        [180., 24.],
+                                        egui::Label::new(RichText::new(serial).monospace())
+                                            .truncate(),
+                                    )
+                                    .on_hover_text(serial);
+                                    if ui
+                                        .small_button("×")
+                                        .on_hover_text("Убрать из группы")
+                                        .clicked()
+                                    {
+                                        remove = Some(serial.clone());
+                                    }
+                                });
+                            }
+                        }
+                    });
+            });
         });
+        if self
+            .replacement
+            .as_ref()
+            .is_some_and(|(name, ids)| Some(name) != self.chosen_group.as_ref() || ids != selected)
+        {
+            self.replacement = None;
+        }
         if self.rename_source != self.chosen_group {
+            self.replacement = None;
             self.rename_source = self.chosen_group.clone();
             self.rename_name = self.chosen_group.clone().unwrap_or_default();
             self.confirm_delete = None;
@@ -541,13 +665,14 @@ impl Organizer {
             );
             let ready = !self.create_name.trim().is_empty() && !selected.is_empty();
             if ui
-                .add_enabled(ready, egui::Button::new("Создать"))
+                .add_enabled(ready, egui::Button::new("Создать из отмеченных…"))
                 .clicked()
             {
                 let name = self.create_name.clone();
                 match self.create_group(&name, selected) {
                     Ok(()) => {
                         let name = name.trim().to_owned();
+                        self.filter = Some(name.clone());
                         self.chosen_group = Some(name.clone());
                         self.rename_source = Some(name.clone());
                         self.rename_name = name;
@@ -630,37 +755,34 @@ impl Organizer {
             }
         });
 
-        let serials: Vec<String> = self
-            .state
-            .groups
-            .get(&name)
-            .map(|group| group.iter().cloned().collect())
-            .unwrap_or_default();
-        let mut remove_member: Option<String> = None;
-        egui::ScrollArea::vertical()
-            .id_salt("organizer-members")
-            .max_height(150.0)
-            .show(ui, |ui| {
-                for serial in &serials {
-                    ui.horizontal(|ui| {
-                        let alias = self.alias(serial);
-                        if alias.is_empty() {
-                            ui.monospace(serial.as_str());
-                        } else {
-                            ui.label(alias.as_str());
-                            ui.weak(serial.as_str());
-                        }
-                        if ui
-                            .small_button("×")
-                            .on_hover_text("Убрать из группы")
-                            .clicked()
-                        {
-                            remove_member = Some(serial.clone());
-                        }
+        if self.chosen_group.as_ref() != Some(&name) {
+            return;
+        }
+        if self.replacement.is_some() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!(
+                    "Заменить состав группы «{name}» на отмеченные телефоны ({})?",
+                    selected.len()
+                ));
+                if ui.button("Заменить состав").clicked() {
+                    self.replacement = None;
+                    self.message = Some(match self.replace_members(&name, selected) {
+                        Ok(()) => (false, "Состав группы обновлён".into()),
+                        Err(e) => (true, e),
                     });
                 }
+                if ui.button("Отмена").clicked() {
+                    self.replacement = None;
+                }
             });
-        if let Some(serial) = remove_member {
+        } else if ui
+            .add_enabled(!selected.is_empty(), egui::Button::new("Изменить состав…"))
+            .clicked()
+        {
+            self.confirm_delete = None;
+            self.replacement = Some((name.clone(), selected.clone()));
+        }
+        if let Some(serial) = remove {
             let single: BTreeSet<String> = [serial].into_iter().collect();
             match self.remove_serials(&name, &single) {
                 Ok(()) => self.message = Some((false, "Устройство убрано".into())),
@@ -690,6 +812,7 @@ impl Organizer {
                 }
             });
         } else if ui.button("Удалить группу").clicked() {
+            self.replacement = None;
             self.confirm_delete = Some(name.clone());
         }
 
@@ -972,6 +1095,58 @@ mod tests {
         assert!(reloaded.state.groups["Офис"].contains("A001"));
         assert!(reloaded.state.groups["Офис"].contains("A002"));
         assert!(reloaded.matches("A001"));
+    }
+
+    #[test]
+    fn group_before_first_scan_is_visible_but_never_becomes_a_usb_binding() {
+        let (_dir, path) = temp_path("groups.json");
+        let mut writer = Organizer::new(Some(path.clone()));
+        writer.create_group("Офис", &set(&["A", "B"])).unwrap();
+        writer.set_alias("B", Some("Запасной")).unwrap();
+        let mut reader = Organizer::new(Some(path));
+        reader.filter = Some("Офис".into());
+        let mut marks = super::super::park_selection::Marks::default();
+        marks.include_group(reader.active_members());
+        let parked = marks.missing(&[]);
+        assert_eq!(parked.len(), 2);
+        assert!(parked
+            .iter()
+            .all(|r| r["status"] == "offline" && r.get("transport").is_none()));
+        assert_eq!(marks.seen_at("A"), "—");
+        assert_eq!(reader.alias("B"), "Запасной");
+        let mut selected = BTreeMap::new();
+        marks.mark(&mut selected, "A", None, true);
+        let mut workspace = super::super::picker::Workspace::default();
+        marks.launch(&mut workspace, &[], &selected);
+        assert!(workspace.targets.is_empty());
+        assert_eq!(workspace.excluded["A"], "Нет связи");
+        let rows = [
+            serde_json::json!({"serial":"A","model":"Alpha","status":"ready","usb":"1","transport":"7"}),
+        ];
+        marks.observe(&rows, &mut selected);
+        marks.include_group(reader.active_members());
+        assert!(selected.is_empty());
+        assert_eq!(marks.missing(&rows).len(), 1);
+        assert_eq!(marks.model("A"), "Alpha");
+        assert_ne!(marks.seen_at("A"), "—");
+    }
+
+    #[test]
+    fn replacement_is_atomic_and_rejects_stale_or_invalid_input() {
+        let (_dir, path) = temp_path("groups.json");
+        let mut writer = Organizer::new(Some(path.clone()));
+        writer.create_group("Офис", &set(&["A", "B"])).unwrap();
+        let mut stale = Organizer::new(Some(path.clone()));
+        for invalid in [set(&[]), set(&["a:1"])] {
+            assert!(writer.replace_members("Офис", &invalid).is_err());
+        }
+        assert_eq!(writer.state.groups["Офис"], set(&["A", "B"]));
+        writer.replace_members("Офис", &set(&["B", "C"])).unwrap();
+        assert!(stale.replace_members("Офис", &set(&["D"])).is_err());
+        assert_eq!(
+            Organizer::new(Some(path)).state.groups["Офис"],
+            set(&["B", "C"])
+        );
     }
 
     #[test]

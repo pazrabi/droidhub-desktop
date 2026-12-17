@@ -685,8 +685,10 @@ impl Park {
             return;
         }
         let ready = self.rows.iter().filter(|v| v["status"] == "ready").count();
+        let org = self.organizer.as_mut().unwrap();
+        self.marks.include_group(org.active_members());
         let missing = self.marks.missing(&self.rows);
-        let inventory = self.hub.inventory(&self.rows);
+        let inventory = self.hub.inventory(self.rows.iter().chain(&missing));
         let (extra, attention) = inventory.extra_counts();
         let mut refresh = false;
         ui.horizontal_wrapped(|ui| {
@@ -717,7 +719,6 @@ impl Park {
             }
         });
         let mut focus_list = false;
-        let org = self.organizer.as_mut().unwrap();
         ui.horizontal_wrapped(|ui| {
             ui.label("Поиск:");
             let find = ui.input_mut(|i| {
@@ -725,7 +726,11 @@ impl Park {
                     || i.consume_key(egui::Modifiers::CTRL, egui::Key::F)
             });
             let mut field = egui::TextEdit::singleline(&mut self.search)
-                .desired_width(154.)
+                .desired_width(if ui.available_width() < 740. {
+                    100.
+                } else {
+                    154.
+                })
                 .show(ui);
             if find {
                 field.response.request_focus();
@@ -741,7 +746,7 @@ impl Park {
                 field.response.surrender_focus();
                 focus_list = true;
             }
-            org.toolbar(ui, &self.marks.all(&self.selected));
+            org.toolbar(ui, &self.marks.all(&self.selected), &self.marks);
         });
         let query = self.search.trim().to_lowercase();
         let visible = |row: &Value| {
@@ -888,7 +893,7 @@ impl Park {
             );
             ui.weak(error);
         }
-        if self.updated.is_none() && !inventory.has_extra() {
+        if self.updated.is_none() && missing.is_empty() && !inventory.has_extra() {
             if refresh {
                 self.refresh(&ctx);
             }
@@ -963,7 +968,9 @@ impl Park {
                 let ready = allowed && ready_rows.get(serial).is_some_and(|t| t == tid);
                 let alias = org.alias(serial);
                 let model = field("model");
-                let name = if alias.is_empty() {
+                let name = if alias.is_empty() && model == "—" {
+                    serial.to_owned()
+                } else if alias.is_empty() {
                     model.into()
                 } else if alias == model || model == "—" {
                     alias
@@ -1006,6 +1013,9 @@ impl Park {
                             |ui| {
                                 ui.spacing_mut().item_spacing.y = 0.;
                                 cell(ui, device_width, RichText::new(&name).strong());
+                                if name == serial {
+                                    return;
+                                }
                                 ui.add_sized(
                                     [device_width, 16.],
                                     egui::Label::new(RichText::new(serial).small().weak())
