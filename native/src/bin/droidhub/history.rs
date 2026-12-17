@@ -62,6 +62,7 @@ struct LoadedDetail {
 
 #[derive(Default, Debug, Clone)]
 struct RunDetail {
+    simulated: bool,
     run_id: String,
     scenario: String,
     status: String,
@@ -79,6 +80,8 @@ struct RunDetail {
 
 #[derive(Default)]
 pub struct History {
+    demo_log: Vec<RunDetail>,
+    demo_sequence: u64,
     backup: BackupUi,
     queue: Queue,
     path: String,
@@ -288,13 +291,15 @@ impl Queue {
         }
         self.follow_selection(scheduled);
         let mut open = false;
+        ui.add_space(6.);
         egui::Frame::group(ui.style())
+            .corner_radius(10)
             .fill(ui.visuals().window_fill())
             .inner_margin(10)
             .show(ui, |ui| {
                 let width = ui.available_width();
                 ui.set_width(width);
-                let height = (ui.ctx().screen_rect().height() - 330.).clamp(155., 460.);
+                let height = (ui.ctx().screen_rect().height() - 288.).clamp(155., 460.);
                 let list = RunList {
                     id: "active-runs",
                     headings: ["Сценарий", "Телефоны", "Состояние", "Прогресс"],
@@ -548,9 +553,18 @@ impl History {
         schedule: &super::schedule_ui::Panel,
     ) {
         ui.horizontal(|ui| {
-            ui.heading("Активные сценарии");
+            ui.label(RichText::new("Активные сценарии").font(super::chrome::bold(ui, 23.)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Каталог сценариев").clicked() {
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new("Каталог сценариев").font(super::chrome::bold(ui, 15.)),
+                        )
+                        .min_size(egui::vec2(190., 32.))
+                        .fill(Color32::from_rgb(29, 92, 194)),
+                    )
+                    .clicked()
+                {
                     *tab = 1;
                 }
                 if ui
@@ -630,7 +644,7 @@ impl History {
         self.search.clear();
         self.status_filter = None;
     }
-    pub(super) fn demo_archive(&self, ui: &mut egui::Ui) -> bool {
+    pub(super) fn demo_archive(&mut self, ui: &mut egui::Ui) -> bool {
         let Some(id) = self.archive else { return false };
         let (step, code) = if self.google_archive() {
             ("plan_check", "WARMUP_PLAN_PAUSED")
@@ -654,6 +668,10 @@ impl History {
             }],
             ..Default::default()
         };
+        if ui.button("Вся история").clicked() {
+            self.archive = None;
+            return false;
+        }
         ui.strong("Демо · пример архивного отчёта. Журнал Desktop не читается.");
         draw_snapshot(ui, &detail, false, &mut None);
         true
@@ -694,8 +712,7 @@ impl History {
         allowed: bool,
     ) -> bool {
         if !allowed {
-            ui.heading("История запусков");
-            ui.weak("В режиме просмотра журнал не загружается.");
+            ui.weak("История доступна в режиме USB и в деморежиме.");
             return false;
         }
         if !self.initialized {
@@ -739,8 +756,6 @@ impl History {
                     load_clicked = true;
                 }
             });
-        } else {
-            ui.heading("История запусков");
         }
         ui.collapsing(
             "Файл журнала и резервное копирование",
@@ -783,63 +798,7 @@ impl History {
         if load_clicked {
             self.reload();
         }
-        let old_status = self.status_filter;
-        ui.horizontal_wrapped(|ui| {
-            let find = ui.input_mut(|input| {
-                input.consume_key(egui::Modifiers::COMMAND, egui::Key::F)
-                    || input.consume_key(egui::Modifiers::CTRL, egui::Key::F)
-            });
-            let mut field = egui::TextEdit::singleline(&mut self.search)
-                .hint_text("Сценарий, статус, ID или телефон")
-                .desired_width(220.)
-                .show(ui);
-            self.reveal |= field.response.changed();
-            if find {
-                field.response.request_focus();
-                let mut range = egui::text::CCursorRange::default();
-                range.primary.index = self.search.chars().count();
-                field.state.cursor.set_char_range(Some(range));
-                field.state.store(ui.ctx(), field.response.id);
-            }
-            if (field.response.has_focus() || field.response.lost_focus())
-                && ui.input(|i| i.key_pressed(egui::Key::Escape))
-            {
-                self.search.clear();
-                self.reveal = true;
-                field.response.surrender_focus();
-            }
-            egui::ComboBox::from_id_salt("history-status")
-                .selected_text(self.status_filter.map_or("Все статусы", status_title))
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.status_filter, None, "Все статусы");
-                    for status in [
-                        "succeeded",
-                        "failed",
-                        "partial",
-                        "cancelled",
-                        "running",
-                        "queued",
-                    ] {
-                        ui.selectable_value(
-                            &mut self.status_filter,
-                            Some(status),
-                            status_title(status),
-                        );
-                    }
-                });
-            if (!self.search.is_empty() || self.status_filter.is_some())
-                && ui.button("Сбросить").clicked()
-            {
-                self.search.clear();
-                self.reveal = true;
-                self.status_filter = None;
-            }
-            if ui.button("Обновить").clicked() {
-                self.reload();
-            }
-        });
-
-        ui.add_space(6.);
+        self.filters(ui, true);
         if let Some(error) = &self.error {
             ui.colored_label(
                 Color32::LIGHT_RED,
@@ -866,24 +825,20 @@ impl History {
                     ui.weak("В выбранном журнале нет запусков этого сценария.");
                     return false;
                 }
-                ui.weak("Всего: 0");
-                ui.label("История запусков пуста.\nЗапустите сценарий во вкладке «Скрипты» для сохранения отчётов.");
+                empty_history(ui, false);
             }
             return false;
         }
 
-        self.reveal |= old_status != self.status_filter;
         let visible = self.visible_runs();
         if self.stale {
             ui.weak("Показаны данные предыдущего чтения. Обновите журнал для работы с отчётами.");
         }
         let mut open_report = false;
         ui.horizontal_wrapped(|ui| {
-            ui.weak(if visible.len() == self.runs.len() {
-                format!("Всего: {}", visible.len())
-            } else {
-                format!("Показано {} из {}", visible.len(), self.runs.len())
-            });
+            if visible.len() != self.runs.len() {
+                ui.weak(format!("Показано {} из {}", visible.len(), self.runs.len()));
+            }
             if ui
                 .add_enabled(
                     self.has_selection(),
@@ -1112,12 +1067,88 @@ impl History {
         if let Some(pos) = choose {
             let id = self.runs[visible[pos]].run_id.clone();
             if self.selected_run_id.as_ref() != Some(&id) || self.detail.is_none() {
-                self.select_run(&id);
+                if !self.demo_log.is_empty() {
+                    self.selected_run_id = Some(id.clone());
+                    self.detail = self.demo_log.iter().find(|d| d.run_id == id).cloned();
+                } else {
+                    self.select_run(&id);
+                }
             }
         }
         open
     }
 
+    fn filters(&mut self, ui: &mut egui::Ui, allowed: bool) {
+        let old_status = self.status_filter;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().interact_size.y = 31.;
+            if self.archive.is_none() {
+                ui.label(RichText::new("История запусков").font(super::chrome::bold(ui, 23.)));
+            }
+            ui.weak(format!("Всего: {}", self.runs.len()));
+            let find = ui.input_mut(|input| {
+                input.consume_key(egui::Modifiers::COMMAND, egui::Key::F)
+                    || input.consume_key(egui::Modifiers::CTRL, egui::Key::F)
+            });
+            let mut field = egui::TextEdit::singleline(&mut self.search)
+                .hint_text("Поиск по истории")
+                .desired_width(150.)
+                .margin(egui::Margin::symmetric(5, 6))
+                .show(ui);
+            self.reveal |= field.response.changed();
+            if find {
+                field.response.request_focus();
+                let mut range = egui::text::CCursorRange::default();
+                range.primary.index = self.search.chars().count();
+                field.state.cursor.set_char_range(Some(range));
+                field.state.store(ui.ctx(), field.response.id);
+            }
+            if (field.response.has_focus() || field.response.lost_focus())
+                && ui.input(|i| i.key_pressed(egui::Key::Escape))
+            {
+                self.search.clear();
+                self.reveal = true;
+                field.response.surrender_focus();
+            }
+            egui::ComboBox::from_id_salt("history-status")
+                .width(150.)
+                .selected_text(self.status_filter.map_or("Все статусы", status_title))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.status_filter, None, "Все статусы");
+                    for status in [
+                        "succeeded",
+                        "failed",
+                        "partial",
+                        "cancelled",
+                        "running",
+                        "queued",
+                    ] {
+                        ui.selectable_value(
+                            &mut self.status_filter,
+                            Some(status),
+                            status_title(status),
+                        );
+                    }
+                });
+            if (!self.search.is_empty() || self.status_filter.is_some())
+                && ui.button("Сбросить").clicked()
+            {
+                self.search.clear();
+                self.reveal = true;
+                self.status_filter = None;
+            }
+            if ui
+                .add_enabled(allowed, egui::Button::new("Обновить").frame(false))
+                .clicked()
+            {
+                self.reload();
+            }
+        });
+
+        ui.add_space(6.);
+
+        self.reveal |= old_status != self.status_filter;
+    }
     fn visible_runs(&mut self) -> Vec<usize> {
         let visible: Vec<_> = self
             .runs
@@ -1529,6 +1560,7 @@ fn load_detail_page(path: &str, run_id: &str, page: EventPage) -> Result<RunDeta
             [run_id],
             |row| {
                 Ok(RunDetail {
+                    simulated: false,
                     run_id: row.get(0)?,
                     scenario: row.get(1)?,
                     status: row.get(2)?,
@@ -1722,13 +1754,14 @@ impl<const N: usize> RunList<N> {
             egui::Sense::focusable_noninteractive(),
         );
         let text = ui.visuals().text_color();
+        let muted = ui.visuals().weak_text_color();
         paint_cells(
             ui,
             header,
             self.headings.map(str::to_owned),
             self.widths,
-            text,
-            text,
+            muted,
+            muted,
         );
         if len == 0 {
             return (None, false);
@@ -2279,6 +2312,9 @@ fn draw_snapshot(
     retry: &mut Option<(String, String)>,
 ) {
     ui.heading(scenario_title(&detail.scenario));
+    if detail.simulated {
+        ui.strong("Демо · тестовые данные, без подключения к телефону");
+    }
     ui.label(format!(
         "Снимок отчёта · {}",
         format_time(detail.created_at)
@@ -4068,4 +4104,238 @@ fn active_table_keyboard_cannot_open_an_unstarted_schedule_as_a_run() {
         draw(&mut queue, key(Key::Enter)).as_deref(),
         Some("rust-1-2")
     );
+}
+pub(super) fn can_simulate(req: &serde_json::Value) -> bool {
+    let params = &req["params"];
+    match req["scenario"].as_str() {
+        Some("readiness" | "phone_diagnostics" | "usb_diagnostics") => true,
+        Some("full_diagnostics") => params["check_control"] == false,
+        Some("package_check") => params["package"]
+            .as_str()
+            .is_some_and(droidhub_core::usb::valid_package),
+        _ => false,
+    }
+}
+
+// Local fixtures feed the same parsers as live diagnostics. Never fall back to ADB.
+fn demo_probe(key: &str) -> Result<Vec<u8>, &'static str> {
+    let text = match key {
+        "transport" => "",
+        "android_version" => "14",
+        "boot" => "1",
+        "battery" => "level: 85\nhealth: 2\nstatus: 2\ntemperature: 295\n",
+        "storage" => "Filesystem 1K-blocks Used Available Use% Mounted on\n/dev/block/dm-5 115245056 42100120 73144936 37% /data\n",
+        "memory" => "MemTotal: 7812340 kB\nMemAvailable: 3456789 kB\n",
+        "network" => "Active default network: 100\nCurrent Networks:\n NetworkAgentInfo{network{100} nc{Transports: WIFI Capabilities: INTERNET&VALIDATED} lp{DnsAddresses: []}}\nStatus:\n",
+        "proxy" => "null",
+        "hardware" => "feature:android.hardware.camera\nfeature:android.hardware.wifi\nfeature:android.hardware.touchscreen\n",
+        "frame" => return Ok(include_bytes!("../../../brand_mark.png").to_vec()),
+        "installed_app" => "package:com.android.settings\n",
+        _ => return Err("PROBE_FAILED"),
+    };
+    Ok(text.as_bytes().to_vec())
+}
+
+impl History {
+    pub(super) fn simulate(&mut self, req: &serde_json::Value) {
+        if !can_simulate(req) {
+            return;
+        }
+        let Some(bindings) = req["bindings"]
+            .as_object()
+            .filter(|b| (1..=20).contains(&b.len()))
+        else {
+            return;
+        };
+        let scenario = req["scenario"].as_str().unwrap();
+        let mut targets = Vec::new();
+        for serial in bindings.keys() {
+            let result = match scenario {
+                "phone_diagnostics" | "full_diagnostics" => {
+                    droidhub_core::phone::run(scenario, serial, &req["params"], demo_probe, || {
+                        false
+                    })
+                }
+                _ => droidhub_core::diagnostics::run(
+                    scenario,
+                    serial,
+                    &req["params"],
+                    demo_probe,
+                    || false,
+                ),
+            };
+            let Some(status) = result["status"].as_str() else {
+                return;
+            };
+            let mut target = extract_target(Some(&result.to_string()), serial, status);
+            target.device_id = serial.clone();
+            target.status = status.into();
+            target.safe_retry = None;
+            target.retry_allowed = false;
+            targets.push(target);
+        }
+        self.demo_sequence += 1;
+        let detail = RunDetail {
+            simulated: true,
+            run_id: format!("demo-{}", self.demo_sequence),
+            scenario: scenario.into(),
+            status: if targets.iter().all(|t| t.status == "succeeded") {
+                "succeeded"
+            } else {
+                "failed"
+            }
+            .into(),
+            created_at: chrono::Utc::now().timestamp_millis(),
+            targets,
+            ..Default::default()
+        };
+        self.demo_log.insert(0, detail.clone());
+        self.demo_log.truncate(100);
+        self.archive = None;
+        self.search.clear();
+        self.status_filter = None;
+        self.selected_run_id = Some(detail.run_id.clone());
+        self.detail = Some(detail.clone());
+        self.detached = Some(detail);
+        self.detached_native = false;
+    }
+
+    pub(super) fn preview_history(&mut self, ui: &mut egui::Ui) {
+        self.runs = self
+            .demo_log
+            .iter()
+            .map(|d| RunSummary {
+                run_id: d.run_id.clone(),
+                scenario: d.scenario.clone(),
+                status: d.status.clone(),
+                created_at: d.created_at,
+                devices: d.targets.iter().map(|t| t.device_id.clone()).collect(),
+                target_count: d.targets.len() as u32,
+                parent_run_id: None,
+            })
+            .collect();
+        self.filters(ui, false);
+        let visible = self.visible_runs();
+        if self.runs.is_empty() {
+            empty_history(ui, true);
+            return;
+        }
+        let mut open = false;
+        super::chrome::surface().show(ui, |ui| {
+            if visible.is_empty() {
+                ui.weak("Нет совпадений.");
+            } else {
+                open = self.run_table(ui, &visible);
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.weak(
+                "Демо · последние 100 запусков в памяти · Enter или двойной клик открывает отчёт",
+            );
+            open |= ui
+                .add_enabled(self.detail.is_some(), egui::Button::new("Открыть отчёт"))
+                .clicked();
+        });
+        if open {
+            self.detached = self.detail.clone();
+            self.detached_native = false;
+            ui.ctx().request_repaint();
+        }
+    }
+}
+fn empty_history(ui: &mut egui::Ui, demo: bool) {
+    super::chrome::surface().show(ui, |ui| {
+        let height = (ui.ctx().screen_rect().height() - 224.).clamp(150., 610.);
+        let message = "История запусков пуста.\nЗапустите сценарий во вкладке «Скрипты» для сохранения отчётов.";
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), height),
+            egui::Layout::centered_and_justified(egui::Direction::TopDown),
+            |ui| { ui.label(RichText::new(message).weak().size(16.)); },
+        );
+    });
+    ui.weak(if demo {
+        "Демо · журнал Desktop не читается. Отчёты доступны до закрытия приложения."
+    } else {
+        "Enter или двойной клик открывает выбранный отчёт"
+    });
+}
+
+#[cfg(test)]
+mod demo_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn diagnostics_use_real_threshold_and_package_rules_without_usb() {
+        let mut h = History::default();
+        for (scenario, params, code) in [
+            (
+                "full_diagnostics",
+                json!({"min_battery":85,"check_control":false}),
+                None,
+            ),
+            (
+                "full_diagnostics",
+                json!({"min_battery":86,"check_control":false}),
+                Some("BATTERY_LOW"),
+            ),
+            ("readiness", json!({"min_battery":90}), Some("BATTERY_LOW")),
+            ("phone_diagnostics", json!({}), None),
+            ("usb_diagnostics", json!({"check_frame":true}), None),
+            (
+                "package_check",
+                json!({"package":"com.android.settings"}),
+                None,
+            ),
+            (
+                "package_check",
+                json!({"package":"org.example.missing"}),
+                Some("APP_NOT_INSTALLED"),
+            ),
+        ] {
+            let before = h.demo_sequence;
+            h.simulate(&json!({"scenario":scenario,"params":params,"bindings":{"A001":"1"}}));
+            assert_eq!(h.demo_sequence, before + 1);
+            let d = h.detached.as_ref().unwrap();
+            assert_eq!(d.targets[0].code.as_deref(), code, "{scenario} {d:?}");
+            assert_eq!(
+                d.status,
+                if code.is_some() {
+                    "failed"
+                } else {
+                    "succeeded"
+                }
+            );
+            assert!(!h.detached_native && !d.targets[0].retry_allowed && h.path.is_empty());
+        }
+    }
+    #[test]
+    fn demo_rejects_input_and_caps_history() {
+        let mut h = History::default();
+        for scenario in [
+            "full_diagnostics",
+            "settings_check",
+            "phone_geo_setup",
+            "package_check",
+            "unknown",
+        ] {
+            h.simulate(
+                &json!({"scenario":scenario,"params":{"check_control":true},"bindings":{"a":"1"}}),
+            );
+        }
+        assert!(h.demo_log.is_empty());
+        for _ in 0..103 {
+            h.simulate(&json!({"scenario":"readiness","params":{},"bindings":{"A001":"1"}}));
+        }
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| h.preview_history(ui));
+        });
+        assert_eq!(h.runs.len(), 100);
+        assert_eq!(h.runs[0].run_id, "demo-103");
+        assert_eq!(h.runs[99].run_id, "demo-4");
+        h.search = "A001".into();
+        assert_eq!(h.visible_runs().len(), 100);
+        h.status_filter = Some("failed");
+        assert!(h.visible_runs().is_empty() && h.detail.is_none());
+    }
 }

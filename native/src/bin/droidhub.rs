@@ -586,7 +586,7 @@ impl Park {
                             .map(|r| r.report_title())
                             .or_else(|| self.actions.workspace_title())
                         {
-                            ui.selectable_value(&mut self.scripts_tab, 3, title);
+                            ui.selectable_value(&mut self.scripts_tab, 3, RichText::new(title).font(chrome::bold(ui,15.)));
                         }
                     });
                     ui.add_space(11.);
@@ -651,42 +651,50 @@ impl Park {
                                 }
                             }
                             3 => {
-                                ui.heading(self.actions.description());
-                                let alias = |serial: &str| {
-                                    self.organizer
-                                        .as_ref()
-                                        .map(|org| org.alias(serial))
-                                        .unwrap_or_default()
-                                };
-                                ui.horizontal(|ui| {
-                                    ui.strong("Выбранные телефоны");
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if ui.add_enabled(!self.actions.busy(), egui::Button::new("Выбрать телефоны…")).clicked()
-                                            {
-                                                self.picker = Some(picker::Picker::new(
-                                                    &self.rows,
-                                                    &self.workspace.targets,
-                                                    alias,
-                                                ));
-                                            }
-                                        },
+                                chrome::surface().show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.spacing_mut().interact_size.y = 31.;
+                                    ui.spacing_mut().item_spacing.y = 10.;
+                                    ui.label(RichText::new(self.actions.description()).font(chrome::bold(ui,19.)));
+                                    let alias = |serial: &str| {
+                                        self.organizer
+                                            .as_ref()
+                                            .map(|org| org.alias(serial))
+                                            .unwrap_or_default()
+                                    };
+                                    ui.horizontal(|ui| {
+                                        ui.weak("Выбранные телефоны");
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ui.add_enabled(!self.actions.busy(), egui::Button::new(RichText::new("Выбрать телефоны…").size(16.))).clicked()
+                                                {
+                                                    self.picker = Some(picker::Picker::new(
+                                                        &self.rows,
+                                                        &self.workspace.targets,
+                                                        alias,
+                                                    ));
+                                                }
+                                            },
+                                        );
+                                    });
+                                    let inventory = self.hub.inventory(&self.rows);
+                                    self.workspace.table(ui, &self.rows, alias, |serial, tid| {
+                                        self.marks.charge(serial, tid, inventory.charge(serial))
+                                    });
+                                    self.actions.scripts(
+                                        ui,
+                                        &json!(self.workspace.targets),
+                                        &self.workspace.excluded,
+                                        allowed && picker::current(&self.rows, &self.workspace.targets),
+                                        self.demo.then_some(&mut self.history),
+                                        picker::current(&self.rows, &self.workspace.targets),
                                     );
                                 });
-                                let inventory = self.hub.inventory(&self.rows);
-                                self.workspace.table(ui, &self.rows, alias, |serial, tid| {
-                                    self.marks.charge(serial, tid, inventory.charge(serial))
-                                });
-                                self.actions.scripts(
-                                    ui,
-                                    &json!(self.workspace.targets),
-                                    &self.workspace.excluded,
-                                    allowed && picker::current(&self.rows, &self.workspace.targets),
-                                );
                             }
                             _ => {
-                                if self.demo && self.history.demo_archive(ui) {
+                                if self.demo {
+                                    if !self.history.demo_archive(ui) { self.history.preview_history(ui); }
                                     return;
                                 }
                                 if allowed && self.history.google_archive() {

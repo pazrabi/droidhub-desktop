@@ -402,13 +402,7 @@ impl Workspace {
         charge: impl Fn(&str, &str) -> String,
     ) {
         let width = (ui.available_width() - 30.).max(1.);
-        if self.targets.is_empty() {
-            ui.weak(if self.excluded.is_empty() {
-                "В «Парке» не выбрано ни одного телефона. Выберите устройства для запуска."
-            } else {
-                "Выберите телефоны заново."
-            });
-        } else {
+        if !self.targets.is_empty() {
             const COLUMNS: [f32; 4] = [0.35, 0.22, 0.13, 0.30];
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 line(

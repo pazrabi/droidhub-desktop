@@ -9,6 +9,7 @@ pub struct Actions {
     checked_at: Option<std::time::Instant>,
     pub message: String,
     plan: Option<Value>,
+    demo_confirmation: Option<Value>,
     retry: Option<Value>,
 
     pub(super) run: String,
@@ -29,6 +30,7 @@ impl Actions {
         self.report = Some(Box::new(report));
     }
     pub(super) fn invalidate_plan(&mut self) {
+        self.demo_confirmation = None;
         self.checked_at = None;
         if self.preparing.is_some() {
             self.pending = None;
@@ -211,13 +213,11 @@ impl Actions {
         bindings: &Value,
         excluded: &std::collections::BTreeMap<String, &'static str>,
         allowed: bool,
+        demo: Option<&mut super::history::History>,
+        current: bool,
     ) {
         let s = &self.catalog[self.index];
-        ui.weak(format!(
-            "{}   v{}",
-            s["id"].as_str().unwrap(),
-            s["version"].as_str().unwrap()
-        ));
+        ui.add_space(6.);
         if s["id"] == "phone_geo_setup" {
             ui.weak("Изменяет региональные настройки Android. При включённой проверке телефон отправит HTTPS-запрос на api.country.is. Сервис увидит внешний IP.");
         }
@@ -243,15 +243,21 @@ impl Actions {
                         _ => name,
                     });
                     if let Some(mut checked) = val.as_bool() {
-                        if ui.checkbox(&mut checked, label).changed() {
+                        if ui
+                            .checkbox(&mut checked, egui::RichText::new(label).size(16.))
+                            .changed()
+                        {
                             *val = json!(checked);
                         }
                         continue;
                     }
                     ui.horizontal(|ui| {
-                        ui.add_sized(
-                            [165., 24.],
-                            egui::Label::new(label).halign(egui::Align::Min),
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(210., 26.),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.weak(label);
+                            },
                         );
                         if let Some(options) = field["choices"].as_array() {
                             egui::ComboBox::from_id_salt(name)
@@ -321,20 +327,33 @@ impl Actions {
         if self.retry.is_none() && !excluded.is_empty() {
             request["excluded"] = json!(excluded);
         }
-        self.check_scope(&request, allowed);
-        ui.separator();
+        if demo.is_none() {
+            self.check_scope(&request, allowed);
+        }
+        ui.add_space(15.);
+        let simulated = demo.is_some() && super::history::can_simulate(&request);
+        let allowed = allowed && demo.is_none();
         let count = bindings.as_object().unwrap().len();
         let noun = match count {
             1 => "устройство",
             2..=4 => "устройства",
             _ => "устройств",
         };
-        let mut confirmed = self.plan.is_some();
+        if !simulated || !current || self.demo_confirmation.as_ref() != Some(&request) {
+            self.demo_confirmation = None;
+        }
+        let mut confirmed = if demo.is_some() {
+            self.demo_confirmation.is_some()
+        } else {
+            self.plan.is_some()
+        };
         let mut start = false;
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(
-                    allowed && !self.busy() && (1..=20).contains(&count),
+                    (allowed || (simulated && current))
+                        && !self.busy()
+                        && (1..=20).contains(&count),
                     egui::Checkbox::new(
                         &mut confirmed,
                         format!("Подтверждаю область запуска ({count} {noun})"),
@@ -342,20 +361,66 @@ impl Actions {
                 )
                 .changed()
             {
-                if confirmed {
+                if demo.is_some() {
+                    self.demo_confirmation = confirmed.then(|| request.clone());
+                } else if confirmed {
                     self.submit(ui, request.clone());
                 } else {
                     self.invalidate_plan();
                     self.message.clear();
                 }
             }
-            start = ui
-                .add_enabled(
-                    allowed && self.plan.is_some() && !self.busy(),
-                    egui::Button::new("Запустить проверку"),
-                )
-                .clicked();
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                start = ui
+                    .add_enabled(
+                        confirmed && !self.busy() && (allowed || (simulated && current)),
+                        egui::Button::new(
+                            egui::RichText::new(if demo.is_some() {
+                                "Демо-проверка"
+                            } else {
+                                "Запустить проверку"
+                            })
+                            .font(super::chrome::bold(ui, 15.)),
+                        )
+                        .fill(egui::Color32::from_rgb(29, 92, 194)),
+                    )
+                    .clicked();
+                if ui
+                    .add_enabled(
+                        confirmed || self.preparing.is_some(),
+                        egui::Button::new("Отмена"),
+                    )
+                    .on_hover_text("Сбросить подтверждение запуска")
+                    .clicked()
+                {
+                    self.invalidate_plan();
+                    self.message.clear();
+                }
+            });
         });
+        if count == 0 {
+            ui.add_space(8.);
+            ui.colored_label(
+                egui::Color32::from_rgb(240, 165, 82),
+                if excluded.is_empty() {
+                    "В «Парке» не выбрано ни одного телефона. Выберите устройства для запуска."
+                } else {
+                    "Выберите телефоны заново."
+                },
+            );
+        }
+        if let Some(history) = demo {
+            if !simulated {
+                ui.weak("Демо поддерживает только диагностику без управления. Для проверки приложения укажите корректный пакет Android.");
+            } else {
+                ui.weak("Демо · Android 14, заряд 85%, установлены Настройки Android. Отчёты хранятся до закрытия приложения.");
+            }
+            if start && self.demo_confirmation.take() == Some(request.clone()) && current {
+                history.simulate(&request);
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
         if self.preparing.is_some() {
             ui.weak("Проверяем USB-подключения…");
         }
@@ -479,7 +544,7 @@ fn parameter_form_restores_each_scenario_without_dispatch() {
             .collect::<serde_json::Map<String, Value>>();
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                actions.scripts(ui, &json!({}), &Default::default(), false);
+                actions.scripts(ui, &json!({}), &Default::default(), false, None, false);
             });
         });
         assert_eq!(actions.params, Value::Object(expected));
