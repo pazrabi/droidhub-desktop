@@ -457,7 +457,7 @@ impl Park {
             let (closed, selection) = picker.show(&ctx, &self.rows);
             if let Some(selection) = selection {
                 self.actions.invalidate_plan();
-                self.workspace.reset(&self.rows, &selection);
+                self.workspace = selection;
             }
             if closed {
                 self.picker = None;
@@ -647,7 +647,7 @@ impl Park {
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
-                                            if ui.button("Выбрать телефоны…").clicked()
+                                            if ui.add_enabled(!self.actions.busy(), egui::Button::new("Выбрать телефоны…")).clicked()
                                             {
                                                 self.picker = Some(picker::Picker::new(
                                                     &self.rows,

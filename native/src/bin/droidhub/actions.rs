@@ -220,44 +220,69 @@ impl Actions {
         if self.params.is_null() {
             self.params = json!({});
         }
-        for (name, field) in s["parameters"].as_object().unwrap() {
-            let val = &mut self.params[name];
-            if val.is_null() {
-                *val = field["default"].clone();
-            }
-            ui.horizontal(|ui| {
-                if name == "min_battery" {
-                    ui.label("Порог заряда (0–100%):");
-                    let mut threshold = val.as_i64().unwrap_or(20);
-                    ui.add(egui::Slider::new(&mut threshold, 0..=100).suffix("%"));
-                    *val = json!(threshold);
-                    return;
-                }
-                ui.label(field["label"].as_str().unwrap_or(match name.as_str() {
-                    "check_frame" => "Проверить кадр",
-                    _ => name,
-                }));
-                if let Some(options) = field["choices"].as_array() {
-                    egui::ComboBox::from_id_salt(name)
-                        .selected_text(val.as_str().unwrap_or(""))
-                        .show_ui(ui, |ui| {
-                            for option in options {
-                                ui.selectable_value(val, option.clone(), option.as_str().unwrap());
+        let fields = s["parameters"].as_object().unwrap();
+        // JSON object keys are sorted by serde_json. Desktop places checkboxes
+        // below the numeric field or region selector.
+        ui.add_enabled_ui(!self.busy(), |ui| {
+            for boolean in [false, true] {
+                for (name, field) in fields
+                    .iter()
+                    .filter(|(_, field)| field["default"].is_boolean() == boolean)
+                {
+                    let val = &mut self.params[name];
+                    if val.is_null() {
+                        *val = field["default"].clone();
+                    }
+                    let label = field["label"].as_str().unwrap_or(match name.as_str() {
+                        "check_frame" => "Проверить кадр",
+                        "min_battery" => "Порог заряда (%)",
+                        _ => name,
+                    });
+                    if let Some(mut checked) = val.as_bool() {
+                        if ui.checkbox(&mut checked, label).changed() {
+                            *val = json!(checked);
+                        }
+                        continue;
+                    }
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [165., 24.],
+                            egui::Label::new(label).halign(egui::Align::Min),
+                        );
+                        if let Some(options) = field["choices"].as_array() {
+                            egui::ComboBox::from_id_salt(name)
+                                .width(180.)
+                                .selected_text(val.as_str().unwrap_or(""))
+                                .show_ui(ui, |ui| {
+                                    for option in options {
+                                        ui.selectable_value(
+                                            val,
+                                            option.clone(),
+                                            option.as_str().unwrap(),
+                                        );
+                                    }
+                                });
+                        } else if let Some(mut n) = val.as_i64() {
+                            let low = field["minimum"].as_i64().unwrap();
+                            let high = field["maximum"].as_i64().unwrap();
+                            if ui.add_enabled(n > low, egui::Button::new("−")).clicked() {
+                                n -= 1;
                             }
-                        });
-                } else if let Some(mut b) = val.as_bool() {
-                    ui.checkbox(&mut b, "");
-                    *val = json!(b);
-                } else if let Some(mut n) = val.as_i64() {
-                    ui.add(egui::DragValue::new(&mut n).range(
-                        field["minimum"].as_i64().unwrap()..=field["maximum"].as_i64().unwrap(),
-                    ));
-                    *val = json!(n);
-                } else if let Value::String(v) = val {
-                    ui.text_edit_singleline(v);
+                            ui.add_sized(
+                                [66., 24.],
+                                egui::DragValue::new(&mut n).range(low..=high),
+                            );
+                            if ui.add_enabled(n < high, egui::Button::new("+")).clicked() {
+                                n += 1;
+                            }
+                            *val = json!(n);
+                        } else if let Value::String(v) = val {
+                            ui.add(egui::TextEdit::singleline(v).desired_width(230.));
+                        }
+                    });
                 }
-            });
-        }
+            }
+        });
         if s["id"] == "settings_check" || self.params["check_control"] == true {
             ui.label("Проверка откроет настройки Android на выбранных телефонах. Если предыдущий запуск настроек не подтверждён, программа только проверит открытое окно.");
         }
@@ -433,4 +458,27 @@ fn registration_opens_report_once_and_catalog_replaces_it() {
     actions.choose_phone_diagnostics();
     actions.poll();
     assert!(actions.report.is_none() && actions.workspace_title().is_some());
+}
+
+#[test]
+fn parameter_form_restores_each_scenario_without_dispatch() {
+    let ctx = egui::Context::default();
+    let mut actions = Actions::default();
+    actions.load_catalog();
+    for i in 0..actions.catalog.len() {
+        actions.choose(i);
+        let expected = actions.catalog[i]["parameters"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(key, field)| (key.clone(), field["default"].clone()))
+            .collect::<serde_json::Map<String, Value>>();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                actions.scripts(ui, &json!({}), &Default::default(), false);
+            });
+        });
+        assert_eq!(actions.params, Value::Object(expected));
+        assert!(!actions.busy() && actions.plan.is_none());
+    }
 }
