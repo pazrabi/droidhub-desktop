@@ -17,7 +17,7 @@ pub struct Actions {
     index: usize,
     params: Value,
     catalog: Vec<Value>,
-    last_card: Option<usize>,
+    last_card: Option<super::catalog::Card>,
 }
 
 impl Actions {
@@ -174,23 +174,27 @@ impl Actions {
             self.message.clear();
         }
     }
-    pub(super) fn catalog(&mut self, ui: &mut egui::Ui, entering: bool) -> bool {
+    pub(super) fn catalog(
+        &mut self,
+        ui: &mut egui::Ui,
+        entering: bool,
+    ) -> Option<super::catalog::Card> {
         self.load_catalog();
-        let restore = entering.then_some(self.last_card.unwrap_or_else(|| {
-            self.catalog
-                .iter()
-                .position(|s| s["id"] == super::catalog::MAIN[0].0)
-                .unwrap()
-        }));
-        if let Some(index) = super::catalog::show(ui, &self.catalog, restore) {
-            self.last_card = Some(index);
+        let restore = entering.then(|| {
+            self.last_card
+                .unwrap_or_else(|| super::catalog::card(&self.catalog, super::catalog::MAIN[0].0))
+        });
+        let card = super::catalog::show(ui, &self.catalog, restore)?;
+        if let super::catalog::Card::Run(index) = card {
             if self.busy() && self.preparing.is_none() {
-                return self.workspace || self.report.is_some();
+                return (self.workspace || self.report.is_some()).then_some(card);
             }
             self.choose(index);
-            return true;
+        } else {
+            self.invalidate_plan();
         }
-        false
+        self.last_card = Some(card);
+        Some(card)
     }
     pub fn choose_phone_diagnostics(&mut self) {
         self.load_catalog();

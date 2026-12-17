@@ -1,17 +1,37 @@
 use eframe::egui;
 use serde_json::Value;
 
-pub(super) const MAIN: [(&str,&str);3] = [
+pub(super) const MAIN: [(&str,&str);5] = [
 ("full_diagnostics","USB, Android, экран, батарея, память, хранилище, сеть и проба управления."),
 ("package_check","Проверяет по имени пакета, установлено ли нужное приложение в основном профиле Android."),
+("account_warmup","Архив Desktop. Отчёты по телефонам, этапы и причины остановки. Только чтение."),
+("google_warmup","Архив Desktop. История сеансов, прогресс по дням и сохранённый график. Только чтение."),
 ("phone_geo_setup","Автоматически настраивает часовой пояс, локаль и формат времени телефона под выбранное гео."),
 ];
 
-pub(super) fn show(
-    ui: &mut egui::Ui,
-    scenarios: &[Value],
-    restore: Option<usize>,
-) -> Option<usize> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Card {
+    Run(usize),
+    Archive(&'static str),
+}
+
+pub(super) fn archived(id: &str) -> bool {
+    matches!(id, "account_warmup" | "google_warmup")
+}
+pub(super) fn card(scenarios: &[Value], key: &'static str) -> Card {
+    if archived(key) {
+        Card::Archive(key)
+    } else {
+        Card::Run(
+            scenarios
+                .iter()
+                .position(|s| s["id"] == key)
+                .expect("catalog entry"),
+        )
+    }
+}
+
+pub(super) fn show(ui: &mut egui::Ui, scenarios: &[Value], restore: Option<Card>) -> Option<Card> {
     ui.heading("Каталог сценариев");
     ui.add_space(6.);
     let columns = if ui.available_width() >= 640. { 2 } else { 1 };
@@ -21,11 +41,11 @@ pub(super) fn show(
     for row in MAIN.chunks(columns) {
         ui.columns(columns, |cols| {
             for (col, (key, description)) in cols.iter_mut().zip(row) {
-                let index = scenarios
-                    .iter()
-                    .position(|s| s["id"] == *key)
-                    .expect("catalog entry");
-                let title = scenarios[index]["title"].as_str().unwrap();
+                let index = card(scenarios, key);
+                let (title, label) = match index {
+                    Card::Run(i) => (scenarios[i]["title"].as_str().unwrap(), "Открыть"),
+                    Card::Archive(id) => (super::history::scenario_title(id), "Открыть архив"),
+                };
                 let card = egui::Frame::group(col.style())
                     .inner_margin(egui::Margin::symmetric(18, 16))
                     .fill(col.visuals().window_fill())
@@ -38,7 +58,7 @@ pub(super) fn show(
                         ui.allocate_ui_with_layout(
                             egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
                             egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| ui.button("Открыть"),
+                            |ui| ui.button(label),
                         )
                         .inner
                     });
@@ -94,7 +114,7 @@ pub(super) fn show(
             .filter(|(_, s)| !MAIN.iter().any(|(key, _)| s["id"] == *key))
         {
             if ui.button(s["title"].as_str().unwrap()).clicked() {
-                opened = Some(i);
+                opened = Some(Card::Run(i));
             }
         }
     });
@@ -106,8 +126,8 @@ fn catalog_return_restores_card_and_arrow_keys_wrap() {
     let ctx = egui::Context::default();
     let scenarios = serde_json::from_str::<Value>(include_str!("../../../scenarios.json")).unwrap();
     let scenarios = scenarios["scenarios"].as_array().unwrap();
-    let index = |id: &str| scenarios.iter().position(|s| s["id"] == id).unwrap();
-    let draw = |restore: Option<usize>, key: Option<egui::Key>| {
+    let index = |id| card(scenarios, id);
+    let draw = |restore: Option<Card>, key: Option<egui::Key>| {
         let mut input = egui::RawInput::default();
         if let Some(key) = key {
             input.events.push(egui::Event::Key {
@@ -138,4 +158,12 @@ fn catalog_return_restores_card_and_arrow_keys_wrap() {
         draw(None, Some(egui::Key::Enter)),
         Some(index("full_diagnostics"))
     );
+
+    for id in ["account_warmup", "google_warmup"] {
+        assert!(!scenarios.iter().any(|s| s["id"] == id));
+        assert!(MAIN.iter().any(|(key, _)| *key == id));
+        draw(Some(index(id)), None);
+        draw(None, None);
+        assert_eq!(draw(None, Some(egui::Key::Enter)), Some(Card::Archive(id)));
+    }
 }

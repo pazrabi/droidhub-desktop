@@ -13,12 +13,17 @@ struct Plan {
     days: u64,
     paused: bool,
     last: Option<NaiveDate>,
+    last_at: Option<chrono::DateTime<Local>>,
+    manual: bool,
+    sessions: Vec<(u64, NaiveDate)>,
     next: Option<chrono::DateTime<Local>>,
 }
 impl Plan {
     fn state(&self, today: NaiveDate) -> &'static str {
         if self.paused {
             "План на паузе"
+        } else if self.manual {
+            "Вручную"
         } else if self.last == Some(today) {
             "Пауза до следующего дня"
         } else {
@@ -72,10 +77,28 @@ fn parse(raw: &[u8]) -> Result<Vec<Plan>, &'static str> {
         let last = plan["last_session_date"]
             .as_str()
             .and_then(|s| s.parse().ok());
-        let next = plan["next_session_at"]
-            .as_str()
-            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-            .map(|t| t.with_timezone(&Local));
+        let timestamp = |key: &str| {
+            plan[key]
+                .as_str()
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .map(|t| t.with_timezone(&Local))
+        };
+        let manual = match plan.get("auto_continue") {
+            None => false,
+            Some(Value::Bool(b)) => !*b,
+            _ => return Err(INVALID),
+        };
+        let sessions = plan["history"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .rev()
+            .take(60)
+            .filter_map(|row| {
+                let day = row["day"].as_u64().filter(|d| *d > 0 && *d <= completed)?;
+                Some((day, row["date"].as_str()?.parse::<NaiveDate>().ok()?))
+            })
+            .collect();
         let paused = match &plan["paused"] {
             Value::Null => false,
             Value::Bool(b) => *b,
@@ -87,7 +110,14 @@ fn parse(raw: &[u8]) -> Result<Vec<Plan>, &'static str> {
             days,
             paused,
             last,
-            next,
+            last_at: timestamp("last_session_at"),
+            sessions,
+            manual,
+            next: if paused || manual {
+                None
+            } else {
+                timestamp("next_session_at")
+            },
         });
     }
     items.sort_by(|a, b| (a.paused, &a.device).cmp(&(b.paused, &b.device)));
@@ -152,7 +182,9 @@ impl SavedPlans {
                                     "Телефон",
                                     "Состояние",
                                     "Прогресс",
+                                    "Последний сеанс",
                                     "Следующий сеанс по плану",
+                                    "Календарь",
                                 ] {
                                     ui.strong(title);
                                 }
@@ -162,10 +194,38 @@ impl SavedPlans {
                                     ui.label(if name.is_empty() { &row.device } else { &name });
                                     ui.label(row.state(today));
                                     ui.label(format!("{} из {} дней", row.completed, row.days));
-                                    ui.label(row.next.filter(|_| !row.paused).map_or_else(
+                                    ui.label(
+                                        row.last_at
+                                            .map(|t| t.format("%d.%m.%Y %H:%M").to_string())
+                                            .or_else(|| {
+                                                row.last.map(|d| d.format("%d.%m.%Y").to_string())
+                                            })
+                                            .unwrap_or_else(|| "—".into()),
+                                    );
+                                    ui.label(row.next.map_or_else(
                                         || "—".into(),
                                         |t| t.format("%d.%m.%Y %H:%M").to_string(),
                                     ));
+                                    if row.sessions.is_empty() {
+                                        ui.weak("—");
+                                    } else {
+                                        ui.menu_button(
+                                            format!("Сеансы ({})", row.sessions.len()),
+                                            |ui| {
+                                                egui::ScrollArea::vertical().max_height(240.).show(
+                                                    ui,
+                                                    |ui| {
+                                                        for (day, date) in &row.sessions {
+                                                            ui.label(format!(
+                                                                "День {day} · {}",
+                                                                date.format("%d.%m.%Y")
+                                                            ));
+                                                        }
+                                                    },
+                                                );
+                                            },
+                                        );
+                                    }
                                     ui.end_row();
                                 }
                             });
@@ -194,6 +254,31 @@ mod tests {
         rows[0].paused = true;
         assert_eq!(rows[0].state(date), "План на паузе");
         assert_eq!(std::fs::read(file).unwrap(), raw);
+    }
+    #[test]
+    fn calendar_uses_dates_only_and_suppresses_paused_or_manual_next_session() {
+        for flag in [
+            serde_json::json!({"paused":true}),
+            serde_json::json!({"auto_continue":false}),
+        ] {
+            let mut plan = serde_json::json!({"device_id":"USB","completed_days":2,"target_days":4,
+            "last_session_at":"2026-12-15T12:30:00Z","next_session_at":"2026-12-16T12:30:00Z",
+            "history":[{"day":1,"date":"2026-12-14","phase":"private"},{"day":2,"date":"2026-12-15"},{"day":3,"date":"2026-12-16"},{"day":1,"date":"private"}]});
+            plan.as_object_mut()
+                .unwrap()
+                .extend(flag.as_object().unwrap().clone());
+            let rows = parse(serde_json::json!({"private":plan}).to_string().as_bytes()).unwrap();
+            let row = &rows[0];
+            assert!(row.next.is_none() && row.last_at.is_some());
+            assert_eq!(
+                row.sessions,
+                vec![
+                    (2, "2026-12-15".parse().unwrap()),
+                    (1, "2026-12-14".parse().unwrap())
+                ]
+            );
+            assert!(!format!("{row:?}").contains("private"));
+        }
     }
     #[test]
     fn invalid_plan_never_displays_partial_or_raw_data() {

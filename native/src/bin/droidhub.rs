@@ -606,7 +606,12 @@ impl Park {
                             }
                             1 => {
                                 let existing = self.actions.workspace_title().is_some();
-                                if self.actions.catalog(ui, entering) {
+                                if let Some(card) = self.actions.catalog(ui, entering) {
+                                    if let catalog::Card::Archive(id) = card {
+                                        self.history.choose_archive(id, &self.actions.run);
+                                        self.scripts_tab = 2;
+                                        return;
+                                    }
                                     if !existing {
                                         self.marks.launch(
                                             &mut self.workspace,
@@ -670,6 +675,15 @@ impl Park {
                                 );
                             }
                             _ => {
+                                if self.demo && self.history.demo_archive(ui) {
+                                    return;
+                                }
+                                if allowed && self.history.google_archive() {
+                                    let org = self.organizer.as_ref();
+                                    self.saved_plans.show(ui, |serial| {
+                                        org.map(|o| o.alias(serial)).unwrap_or_default()
+                                    });
+                                }
                                 if self.history.show(ui, &mut self.actions, &bindings, allowed) {
                                     if self.actions.report.is_none() {
                                         self.workspace.reset(&self.rows, &self.actions.retry_target());

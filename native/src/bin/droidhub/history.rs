@@ -98,6 +98,7 @@ pub struct History {
     error: Option<String>,
     loaded: bool,
     more: bool,
+    archive: Option<&'static str>,
     followed: String,
     next_refresh: Option<std::time::Instant>,
     pending: Option<std::sync::mpsc::Receiver<LoadedDetail>>,
@@ -448,7 +449,13 @@ impl History {
         let Some(id) = self.selected_run_id.clone() else {
             return true;
         };
-        let native = allowed && std::path::Path::new(&self.path) == super::runner::path();
+        let native = allowed
+            && self.archive.is_none()
+            && !self
+                .detail
+                .as_ref()
+                .is_some_and(|d| super::catalog::archived(&d.scenario))
+            && std::path::Path::new(&self.path) == super::runner::path();
         if native {
             if let Some(detail) = &mut self.detail {
                 for target in &mut detail.targets {
@@ -614,6 +621,46 @@ impl History {
         }
     }
 
+    pub(super) fn choose_archive(&mut self, id: &'static str, run: &str) {
+        self.clear_journal();
+        self.initialized = true;
+        self.path = default_journal_path().to_string_lossy().into_owned();
+        self.archive = Some(id);
+        self.followed = run.to_owned();
+        self.search.clear();
+        self.status_filter = None;
+    }
+    pub(super) fn demo_archive(&self, ui: &mut egui::Ui) -> bool {
+        let Some(id) = self.archive else { return false };
+        let (step, code) = if self.google_archive() {
+            ("plan_check", "WARMUP_PLAN_PAUSED")
+        } else {
+            ("account_lookup", "ACCOUNT_NOT_ASSIGNED")
+        };
+        let detail = RunDetail {
+            scenario: id.into(),
+            run_id: "demo".into(),
+            status: "failed".into(),
+            created_at: 1767225600000,
+            targets: vec![TargetInfo {
+                device_id: "DEMO-01".into(),
+                status: "failed".into(),
+                step: Some(step.into()),
+                code: Some(code.into()),
+                steps: Some(vec![
+                    serde_json::json!({"id":step,"status":"failed","code":code}),
+                ]),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        ui.strong("Демо · пример архивного отчёта. Журнал Desktop не читается.");
+        draw_snapshot(ui, &detail, false, &mut None);
+        true
+    }
+    pub(super) fn google_archive(&self) -> bool {
+        self.archive == Some("google_warmup")
+    }
     fn reload(&mut self) {
         let path = std::path::Path::new(&self.path);
         if path == super::runner::path() && matches!(path.try_exists(), Ok(false)) {
@@ -659,6 +706,7 @@ impl History {
 
         if allowed && !actions.run.is_empty() && actions.run != self.followed {
             self.queue.next = None;
+            self.archive = None;
             self.followed = actions.run.clone();
             self.path = super::runner::path().to_string_lossy().into_owned();
             self.selected_run_id = Some(actions.run.clone());
@@ -667,8 +715,33 @@ impl History {
             self.load();
         }
         self.poll_active(ui.ctx());
-        ui.heading("История запусков");
         let mut load_clicked = false;
+        if let Some(id) = self.archive {
+            ui.heading(scenario_title(id));
+            ui.weak("Архив Desktop · только чтение. Открытие отчёта не запускает сценарий.");
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .button(if self.loaded {
+                        "Обновить архив"
+                    } else {
+                        "Прочитать журнал"
+                    })
+                    .clicked()
+                {
+                    load_clicked = true;
+                }
+                if ui.button("Вся история Rust").clicked() {
+                    self.clear_journal();
+                    self.archive = None;
+                    self.search.clear();
+                    self.status_filter = None;
+                    self.path = super::runner::path().to_string_lossy().into_owned();
+                    load_clicked = true;
+                }
+            });
+        } else {
+            ui.heading("История запусков");
+        }
         ui.collapsing(
             "Файл журнала и резервное копирование",
             |ui| {
@@ -778,11 +851,21 @@ impl History {
             ui.add_space(6.);
         }
         if !self.loaded {
+            if self.archive.is_some() {
+                ui.weak(
+                    "По умолчанию выбран журнал Desktop 1.0.60. Другой файл можно выбрать выше.",
+                );
+                return false;
+            }
             ui.weak("Укажите путь и нажмите «Загрузить», чтобы показать последние 100 запусков.");
             return false;
         }
         if self.runs.is_empty() {
             if self.error.is_none() {
+                if self.archive.is_some() {
+                    ui.weak("В выбранном журнале нет запусков этого сценария.");
+                    return false;
+                }
                 ui.weak("Всего: 0");
                 ui.label("История запусков пуста.\nЗапустите сценарий во вкладке «Скрипты» для сохранения отчётов.");
             }
@@ -829,6 +912,12 @@ impl History {
         }
         if open_report {
             if let Some(detail) = &self.detail {
+                if super::catalog::archived(&detail.scenario) {
+                    self.detached = Some(detail.clone());
+                    self.detached_native = false;
+                    ui.ctx().request_repaint();
+                    return false;
+                }
                 let mut view = Self::following(&detail.run_id);
                 view.path = self.path.clone();
                 actions.open_report(view);
@@ -838,7 +927,13 @@ impl History {
         ui.separator();
         let mut retry = None;
         let mut event_page = None;
-        let native = allowed && std::path::Path::new(&self.path) == super::runner::path();
+        let native = allowed
+            && self.archive.is_none()
+            && !self
+                .detail
+                .as_ref()
+                .is_some_and(|d| super::catalog::archived(&d.scenario))
+            && std::path::Path::new(&self.path) == super::runner::path();
         if let Some(detail) = &self.detail {
             if matches!(detail.status.as_str(), "queued" | "running") {
                 let done = detail
@@ -1147,7 +1242,11 @@ impl History {
         let Some(last) = self.runs.last().filter(|_| self.more) else {
             return;
         };
-        match load_page(&self.path, Some((last.created_at, &last.run_id))) {
+        match load_page(
+            &self.path,
+            Some((last.created_at, &last.run_id)),
+            self.archive,
+        ) {
             Ok((rows, more)) => {
                 self.runs.extend(rows);
                 self.more = more;
@@ -1159,7 +1258,7 @@ impl History {
 
     fn load(&mut self) {
         let previous = self.selected_run_id.clone();
-        let result = load_page(&self.path, None);
+        let result = load_page(&self.path, None, self.archive);
         if result.is_err() && self.loaded_path == self.path && !self.runs.is_empty() {
             self.pending = None;
             self.next_refresh = None;
@@ -1272,7 +1371,11 @@ pub(super) fn open_db(path: &str) -> Result<Connection, String> {
     }
 }
 
-fn load_page(path: &str, before: Option<(i64, &str)>) -> Result<(Vec<RunSummary>, bool), String> {
+fn load_page(
+    path: &str,
+    before: Option<(i64, &str)>,
+    scenario: Option<&str>,
+) -> Result<(Vec<RunSummary>, bool), String> {
     let mut db = open_db(path)?;
     let conn = db
         .transaction()
@@ -1285,23 +1388,26 @@ fn load_page(path: &str, before: Option<(i64, &str)>) -> Result<(Vec<RunSummary>
                 "SELECT r.run_id, r.scenario, r.status, r.created_at, r.parent_run_id,
                         (SELECT COUNT(*) FROM run_targets WHERE run_id = r.run_id)
                  FROM runs r
-                 WHERE ?2 IS NULL OR (r.created_at,r.run_id)<(?2,?3)
+                 WHERE (?4 IS NULL OR scenario=?4) AND (?2 IS NULL OR (r.created_at,r.run_id)<(?2,?3))
                  ORDER BY r.created_at DESC, r.run_id DESC
                  LIMIT ?1",
             )
             .map_err(|err| db_error(&err, "Не удалось подготовить чтение журнала запусков."))?;
         let rows = statement
-            .query_map(rusqlite::params![RECENT_LIMIT + 1, time, id], |row| {
-                Ok(RunSummary {
-                    run_id: row.get(0)?,
-                    scenario: row.get(1)?,
-                    status: row.get(2)?,
-                    created_at: row.get(3)?,
-                    parent_run_id: row.get(4)?,
-                    target_count: row.get::<_, i64>(5)?.max(0) as u32,
-                    devices: Vec::new(),
-                })
-            })
+            .query_map(
+                rusqlite::params![RECENT_LIMIT + 1, time, id, scenario],
+                |row| {
+                    Ok(RunSummary {
+                        run_id: row.get(0)?,
+                        scenario: row.get(1)?,
+                        status: row.get(2)?,
+                        created_at: row.get(3)?,
+                        parent_run_id: row.get(4)?,
+                        target_count: row.get::<_, i64>(5)?.max(0) as u32,
+                        devices: Vec::new(),
+                    })
+                },
+            )
             .map_err(|err| db_error(&err, "Не удалось прочитать список запусков."))?;
         let mut collected = Vec::new();
         for row in rows {
@@ -1322,7 +1428,7 @@ fn load_page(path: &str, before: Option<(i64, &str)>) -> Result<(Vec<RunSummary>
                  FROM run_targets t
                  JOIN (
                      SELECT run_id FROM runs
-                     WHERE ?2 IS NULL OR (created_at,run_id)<(?2,?3)
+                     WHERE (?4 IS NULL OR scenario=?4) AND (?2 IS NULL OR (created_at,run_id)<(?2,?3))
                      ORDER BY created_at DESC, run_id DESC
                      LIMIT ?1
                  ) recent ON recent.run_id = t.run_id
@@ -1330,9 +1436,10 @@ fn load_page(path: &str, before: Option<(i64, &str)>) -> Result<(Vec<RunSummary>
             )
             .map_err(|err| db_error(&err, "Не удалось прочитать устройства запусков."))?;
         let rows = statement
-            .query_map(rusqlite::params![RECENT_LIMIT + 1, time, id], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })
+            .query_map(
+                rusqlite::params![RECENT_LIMIT + 1, time, id, scenario],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
             .map_err(|err| db_error(&err, "Не удалось прочитать устройства запусков."))?;
         for row in rows {
             let (run_id, device_id) =
@@ -1556,6 +1663,26 @@ fn load_detail_page(path: &str, run_id: &str, page: EventPage) -> Result<RunDeta
         }
     }
 
+    if super::catalog::archived(&detail.scenario) {
+        use droidhub_core::reports::{CODES, STEPS};
+        let keep = |v: &mut Option<String>, list: &[&str]| {
+            if v.as_deref().is_some_and(|s| !list.contains(&s)) {
+                *v = None;
+            }
+        };
+        for t in &mut detail.targets {
+            keep(&mut t.code, CODES);
+            keep(&mut t.step, STEPS);
+            keep(&mut t.last_ok_step, STEPS);
+            t.safe_retry = None;
+            t.retry_allowed = false;
+            t.progress = None;
+        }
+        for e in &mut detail.events {
+            keep(&mut e.step_id, STEPS);
+            keep(&mut e.code, CODES);
+        }
+    }
     Ok(detail)
 }
 
@@ -1765,7 +1892,7 @@ fn matches_search(run: &RunSummary, query: &str) -> bool {
     haystack.contains(&query)
 }
 
-fn scenario_title(id: &str) -> &str {
+pub(super) fn scenario_title(id: &str) -> &str {
     match id {
         "readiness" => "Проверка готовности",
         "usb_diagnostics" => "Диагностика USB",
@@ -1784,6 +1911,12 @@ fn scenario_title(id: &str) -> &str {
 
 fn step_title(id: &str) -> &str {
     match id {
+        "account_lookup" => "Подбор аккаунта",
+        "plan_check" => "Проверка плана",
+        "env_check" => "Проверка окружения телефона",
+        "app_launch" => "Запуск приложения",
+        "auth" => "Авторизация",
+        "warmup" => "Прогрев аккаунта",
         "network_preflight" => "Страна внешнего IP",
         "env_setup" => "Настройка региона Android",
         "transport" => "Подключение USB",
@@ -1955,6 +2088,21 @@ fn summary(detail: &RunDetail) -> String {
 
 fn explanation(code: &str) -> &'static str {
     match code {
+"ACCOUNT_NOT_ASSIGNED"=>"Аккаунт не назначен.",
+"USB_INPUT_BUSY"=>"Управление телефоном было занято.",
+"SINGLE_MODE_MULTIPLE_TARGETS"=>"В одиночном режиме выбрано несколько телефонов.",
+"AUTH_FAILED"=>"Авторизация не удалась.",
+"APP_NOT_FOUND"=>"Приложение не найдено.",
+"POOL_FILE_NOT_FOUND"=>"Файл списка аккаунтов не найден.",
+"POOL_EMPTY"=>"Список аккаунтов пуст.",
+"WARMUP_DAY_COOLDOWN"=>"Сеанс за этот день уже завершён.",
+"WARMUP_REGION_LOCKED"=>"Регион плана зафиксирован.",
+"WARMUP_DEVICE_MISMATCH"=>"Телефон не совпал с указанным в плане.",
+"AUTH_NOT_CONFIRMED"=>"Вход не подтверждён.",
+"AUTH_2FA_REQUIRED"=>"Потребовалось двухфакторное подтверждение.",
+"AUTH_CHALLENGE_REQUIRED"=>"Потребовалась дополнительная проверка.",
+"WARMUP_PLAN_PAUSED"=>"План на паузе.",
+"ACCOUNT_MISMATCH"=>"Аккаунт не совпал с указанным в плане.",
         "USB_DISCONNECTED" => "Телефон отключён. Проверьте кабель и питание хаба.",
         "USB_SESSION_CHANGED" => {
             "USB-подключение изменилось. Обновите парк и подтвердите телефон заново."
@@ -1989,7 +2137,8 @@ fn explanation(code: &str) -> &'static str {
 }
 
 fn retryable(run: &RunDetail, t: &TargetInfo) -> bool {
-    matches!(run.status.as_str(), "failed" | "partial" | "cancelled")
+    !super::catalog::archived(&run.scenario)
+        && matches!(run.status.as_str(), "failed" | "partial" | "cancelled")
         && matches!(t.status.as_str(), "failed" | "cancelled")
         && t.retry_allowed
 }
@@ -2425,6 +2574,44 @@ mod tests {
         h.reload();
         assert!(h.error.is_some() && h.runs.is_empty() && h.detail.is_none());
     }
+    #[test]
+    fn archive_filters_before_pagination_and_switches_without_reading() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.sqlite3");
+        let db = create_fixture(&path);
+        for n in 0..105 {
+            insert_run(
+                &db,
+                &format!("a-{n:03}"),
+                "account_warmup",
+                "failed",
+                n,
+                "{}",
+            );
+            insert_run(
+                &db,
+                &format!("g-{n:03}"),
+                "google_warmup",
+                "failed",
+                n + 1000,
+                "{}",
+            );
+        }
+        let mut h = History::default();
+        for (id, prefix) in [("account_warmup", "a-"), ("google_warmup", "g-")] {
+            h.choose_archive(id, "active");
+            assert!(!h.loaded && h.runs.is_empty() && h.detail.is_none());
+            assert_eq!(h.google_archive(), prefix == "g-");
+            h.path = path.to_string_lossy().into_owned();
+            h.load();
+            assert_eq!(h.runs.len(), 100);
+            assert!(h.more);
+            h.load_more();
+            assert_eq!(h.runs.len(), 105);
+            assert!(!h.more);
+            assert!(h.runs.iter().all(|r| r.run_id.starts_with(prefix)));
+        }
+    }
     fn insert_run(
         conn: &Connection,
         run_id: &str,
@@ -2465,6 +2652,39 @@ mod tests {
         .unwrap();
     }
 
+    #[test]
+    fn archive_redacts_unknown_fields_and_never_retries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("archive.db");
+        let db = create_fixture(&path);
+        for id in ["account_warmup", "google_warmup"] {
+            insert_run(&db, id, id, "failed", 123, r#"{"login":"private"}"#);
+            db.execute("INSERT INTO run_targets VALUES(?1,'USB1',0,'failed',?2)",rusqlite::params![id,r#"{"step":"auth","code":"AUTH_FAILED","last_ok_step":"private","safe_retry":true,"steps":[{"id":"auth","status":"failed","code":"AUTH_FAILED","raw":"private"}]}"#]).unwrap();
+            insert_event(
+                &db,
+                if id == "account_warmup" { 1 } else { 2 },
+                id,
+                "USB1",
+                Some("private"),
+                "failed",
+                Some("private"),
+            );
+            let d = load_detail(path.to_str().unwrap(), id).unwrap();
+            let t = &d.targets[0];
+            assert!(!retryable(&d, t));
+            assert!(t.safe_retry.is_none());
+            assert_eq!(t.code.as_deref(), Some("AUTH_FAILED"));
+            assert_eq!(t.steps.as_ref().unwrap().len(), 1);
+            assert!(!format!("{d:?}").contains("private"));
+            let mut h = History::default();
+            h.choose_archive(id, "");
+            let ctx = egui::Context::default();
+            let _ = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| assert!(h.demo_archive(ui)));
+            });
+            assert!(!h.loaded && h.detail.is_none());
+        }
+    }
     #[test]
     fn current_progress_survives_event_pagination() {
         let dir = tempfile::tempdir().unwrap();

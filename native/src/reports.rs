@@ -217,6 +217,12 @@ pub const STEPS: &[&str] = &[
     "settings_reconciled",
     "env_setup",
     "network_preflight",
+    "account_lookup",
+    "plan_check",
+    "env_check",
+    "app_launch",
+    "auth",
+    "warmup",
 ];
 pub const CODES: &[&str] = &[
     "USB_DISCONNECTED",
@@ -242,6 +248,21 @@ pub const CODES: &[&str] = &[
     "NETWORK_UNVERIFIED",
     "INVALID_REGION",
     "CANCELLED",
+    "ACCOUNT_NOT_ASSIGNED",
+    "USB_INPUT_BUSY",
+    "SINGLE_MODE_MULTIPLE_TARGETS",
+    "AUTH_FAILED",
+    "APP_NOT_FOUND",
+    "POOL_FILE_NOT_FOUND",
+    "POOL_EMPTY",
+    "WARMUP_DAY_COOLDOWN",
+    "WARMUP_REGION_LOCKED",
+    "WARMUP_DEVICE_MISMATCH",
+    "AUTH_NOT_CONFIRMED",
+    "AUTH_2FA_REQUIRED",
+    "AUTH_CHALLENGE_REQUIRED",
+    "WARMUP_PLAN_PAUSED",
+    "ACCOUNT_MISMATCH",
 ];
 
 pub fn clean_steps(value: &serde_json::Value) -> Option<Vec<serde_json::Value>> {
