@@ -31,6 +31,8 @@ mod login;
 mod network;
 #[path = "droidhub/organizer.rs"]
 mod organizer;
+#[path = "droidhub/park_selection.rs"]
+mod park_selection;
 #[path = "droidhub/picker.rs"]
 mod picker;
 #[path = "droidhub/pilot_ui.rs"]
@@ -118,6 +120,7 @@ struct Park {
     viewer: Option<viewer::Viewer>,
     wall: viewer::Wall,
     selected: BTreeMap<String, String>,
+    marks: park_selection::Marks,
     organizer: Option<organizer::Organizer>,
     history: history::History,
     hub: hub::Hub,
@@ -166,7 +169,7 @@ impl Park {
         self.pending = None;
         self.updated = None;
         self.rows.clear();
-        self.selected.clear();
+        self.marks.observe(&[], &mut self.selected);
         self.card = None;
         self.viewer = None;
         self.wall = Default::default();
@@ -210,13 +213,7 @@ impl Park {
             self.updated = Some(Instant::now());
             self.error = result.as_ref().err().map(ToString::to_string);
             self.rows = result.unwrap_or_default();
-            self.selected.retain(|serial, tid| {
-                self.rows.iter().any(|r| {
-                    r["serial"] == serial.as_str()
-                        && r["transport"] == tid.as_str()
-                        && r["status"] == "ready"
-                })
-            });
+            self.marks.observe(&self.rows, &mut self.selected);
         }
         if self.workspace.recheck(&self.rows) {
             self.actions.invalidate_plan();
@@ -519,7 +516,11 @@ impl Park {
                                 let existing = self.actions.workspace_title().is_some();
                                 if self.actions.catalog(ui) {
                                     if !existing {
-                                        self.workspace.reset(&self.rows, &self.selected);
+                                        self.marks.launch(
+                                            &mut self.workspace,
+                                            &self.rows,
+                                            &self.selected,
+                                        );
                                     }
                                     self.scripts_tab = 3;
                                 }
@@ -684,18 +685,23 @@ impl Park {
             return;
         }
         let ready = self.rows.iter().filter(|v| v["status"] == "ready").count();
+        let missing = self.marks.missing(&self.rows);
         let inventory = self.hub.inventory(&self.rows);
         let (extra, attention) = inventory.extra_counts();
         let mut refresh = false;
         ui.horizontal_wrapped(|ui| {
             ui.heading("Парк");
             for (filter, label, count) in [
-                (ParkFilter::All, "Все", self.rows.len() + extra),
+                (
+                    ParkFilter::All,
+                    "Все",
+                    self.rows.len() + missing.len() + extra,
+                ),
                 (ParkFilter::Ready, "Готовы", ready),
                 (
                     ParkFilter::Attention,
-                    "Внимание",
-                    self.rows.len() - ready + attention,
+                    "Требуют внимания",
+                    self.rows.len() + missing.len() - ready + attention,
                 ),
             ] {
                 ui.selectable_value(&mut self.filter, filter, format!("{label} · {count}"));
@@ -709,12 +715,31 @@ impl Park {
         });
         let org = self.organizer.as_mut().unwrap();
         ui.horizontal_wrapped(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.search)
-                    .hint_text("Поиск устройств")
-                    .desired_width(154.),
-            );
-            org.toolbar(ui, &selected);
+            if ui.button("Подключить телефон…").clicked() {
+                self.page = 6;
+            }
+            ui.label("Поиск:");
+            let find = ui.input_mut(|i| {
+                i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)
+                    || i.consume_key(egui::Modifiers::CTRL, egui::Key::F)
+            });
+            let mut field = egui::TextEdit::singleline(&mut self.search)
+                .desired_width(154.)
+                .show(ui);
+            if find {
+                field.response.request_focus();
+                let mut range = egui::text::CCursorRange::default();
+                range.primary.index = self.search.chars().count();
+                field.state.cursor.set_char_range(Some(range));
+                field.state.store(ui.ctx(), field.response.id);
+            }
+            if (field.response.has_focus() || field.response.lost_focus())
+                && ui.input(|i| i.key_pressed(egui::Key::Escape))
+            {
+                self.search.clear();
+                field.response.surrender_focus();
+            }
+            org.toolbar(ui, &self.marks.all(&self.selected));
         });
         let query = self.search.trim().to_lowercase();
         let visible = |row: &Value| {
@@ -728,11 +753,24 @@ impl Park {
                         serial,
                         row["model"].as_str().unwrap_or_default(),
                         &org.alias(serial),
+                        label(row).0,
                     ]
                     .iter()
                     .any(|text| text.to_lowercase().contains(&query)))
         };
-        let visible_rows: Vec<_> = self.rows.iter().filter(|row| visible(row)).collect();
+        let visible_rows: Vec<_> = self
+            .rows
+            .iter()
+            .chain(&missing)
+            .filter(|row| visible(row))
+            .collect();
+        let visible_ids: BTreeSet<_> = visible_rows
+            .iter()
+            .filter_map(|row| row["serial"].as_str())
+            .filter(|s| droidhub_core::pilot_usb::local(s))
+            .map(String::from)
+            .collect();
+        self.marks.filter(&mut self.selected, &visible_ids);
         let ready_rows: BTreeMap<_, _> = visible_rows
             .iter()
             .filter(|row| row["status"] == "ready")
@@ -743,6 +781,10 @@ impl Park {
                 ))
             })
             .collect();
+        let ready_rows: BTreeMap<_, _> = ready_rows
+            .into_iter()
+            .filter(|(s, t)| park_selection::valid(&self.rows, s, t))
+            .collect();
         egui::TopBottomPanel::bottom("selection")
             .frame(
                 egui::Frame::new()
@@ -752,21 +794,32 @@ impl Park {
             )
             .show_inside(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.small(format!("Выбрано: {}", self.selected.len()));
+                    ui.small(self.marks.summary(&self.selected));
                     if ui
-                        .add_enabled(!ready_rows.is_empty(), egui::Button::new("Выбрать видимые"))
+                        .add_enabled(
+                            !visible_ids.is_empty(),
+                            egui::Button::new("Выбрать видимые"),
+                        )
                         .clicked()
                     {
-                        self.selected = ready_rows.clone();
+                        for s in &visible_ids {
+                            self.marks
+                                .mark(&mut self.selected, s, ready_rows.get(s), true);
+                        }
                     }
                     if ui
-                        .add_enabled(!self.selected.is_empty(), egui::Button::new("Снять выбор"))
+                        .add_enabled(
+                            !self.marks.all(&self.selected).is_empty(),
+                            egui::Button::new("Снять выбор"),
+                        )
                         .clicked()
                     {
                         self.selected.clear();
+                        self.marks.clear();
                     }
                     if allowed {
                         let targets = ready_rows
+                            .clone()
                             .into_iter()
                             .filter(|(s, t)| self.selected.get(s) == Some(t))
                             .collect();
@@ -788,7 +841,7 @@ impl Park {
                         if ui
                             .add_enabled(
                                 enabled,
-                                egui::Button::new("Открыть экраны")
+                                egui::Button::new("Экран телефона")
                                     .fill(Color32::from_rgb(29, 92, 194)),
                             )
                             .clicked()
@@ -796,11 +849,15 @@ impl Park {
                             self.page = 4;
                         }
                         if ui
-                            .add_enabled(enabled, egui::Button::new("Запустить сценарий…"))
+                            .add_enabled(
+                                self.marks.visible_count(&self.selected) > 0,
+                                egui::Button::new("Запустить сценарий…"),
+                            )
                             .clicked()
                         {
                             self.actions.choose_phone_diagnostics();
-                            self.workspace.reset(&self.rows, &self.selected);
+                            self.marks
+                                .launch(&mut self.workspace, &self.rows, &self.selected);
                             self.scripts_tab = 3;
                             self.page = 1;
                         }
@@ -846,20 +903,21 @@ impl Park {
                 ui.separator();
                 ui.horizontal(|ui| {
                     self.thumbnails.tile(ui, serial, field("transport"));
-                    let mut checked = self.selected.contains_key(serial);
+                    let mut checked =
+                        self.selected.contains_key(serial) || self.marks.checked(serial);
                     if ui
                         .add_enabled(
-                            row["status"] == "ready",
+                            droidhub_core::pilot_usb::local(serial),
                             egui::Checkbox::without_text(&mut checked),
                         )
                         .changed()
                     {
-                        if checked {
-                            self.selected
-                                .insert(serial.into(), field("transport").into());
-                        } else {
-                            self.selected.remove(serial);
-                        }
+                        self.marks.mark(
+                            &mut self.selected,
+                            serial,
+                            ready_rows.get(serial),
+                            checked,
+                        );
                     }
                     ui.vertical(|ui| {
                         if !alias.is_empty() {
@@ -870,6 +928,7 @@ impl Park {
                                 .sense(egui::Sense::click()),
                         );
                         if model.double_clicked() && allowed && row["status"] == "ready" {
+                            self.marks.clear();
                             self.selected = BTreeMap::from([(
                                 serial.to_owned(),
                                 field("transport").to_owned(),
@@ -882,12 +941,19 @@ impl Park {
                         {
                             self.card = Some(card::Card::new(row));
                         }
-                        ui.monospace(format!(
-                            "{}    USB {}    ID {}",
-                            field("serial"),
-                            field("usb"),
-                            field("transport")
-                        ));
+                        if row["missing"] == true {
+                            ui.weak(format!(
+                                "{serial} · Последняя связь {} с назад",
+                                self.marks.age(serial)
+                            ));
+                        } else {
+                            ui.monospace(format!(
+                                "{}    USB {}    ID {}",
+                                field("serial"),
+                                field("usb"),
+                                field("transport")
+                            ));
+                        }
                         inventory.linked(ui, serial);
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -910,6 +976,7 @@ impl Park {
                                 )
                                 .clicked();
                             if screen || diagnostics {
+                                self.marks.clear();
                                 self.selected = BTreeMap::from([(
                                     serial.to_owned(),
                                     field("transport").to_owned(),
@@ -933,7 +1000,7 @@ impl Park {
                     inventory.show_extra(ui, org, &query, self.filter == ParkFilter::Attention);
             }
             if count == 0 {
-                let empty = self.rows.is_empty() && !inventory.has_extra();
+                let empty = self.rows.is_empty() && missing.is_empty() && !inventory.has_extra();
                 ui.add_space((ui.available_height() * 0.43 - 36.).max(0.));
                 ui.vertical_centered(|ui| {
                     ui.strong(if empty {

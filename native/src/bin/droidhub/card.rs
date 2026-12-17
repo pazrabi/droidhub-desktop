@@ -307,6 +307,7 @@ impl Card {
                     .clicked();
                 let network = ui.button("Сеть").clicked();
                 if scripts || screen || scrcpy || network {
+                    park.marks.clear();
                     park.selected =
                         std::collections::BTreeMap::from([(self.serial.clone(), tid.to_owned())]);
                     park.page = if scripts {
