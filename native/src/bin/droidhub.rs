@@ -619,7 +619,13 @@ impl Park {
                             }
                             3 if self.actions.report.is_some() => {
                                 let mut report = self.actions.report.take().unwrap();
-                                let close = report.render_report(ui, &mut self.actions, allowed);
+                                let close = report.render_report(
+                                    ui,
+                                    &mut self.actions,
+                                    &self.rows,
+                                    |serial| self.organizer.as_ref().map(|org| org.alias(serial)).unwrap_or_default(),
+                                    allowed,
+                                );
                                 self.history.transfer_report_requests(&mut report);
                                 if close {
                                     self.actions.message.clear();

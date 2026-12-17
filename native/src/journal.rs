@@ -728,6 +728,21 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+pub fn known_exclusion(reason: &str) -> bool {
+    matches!(
+        reason,
+        "Пауза в опросе USB"
+            | "USB отключён"
+            | "Телефон не готов или серийный номер неоднозначен"
+            | "USB-подключение изменилось"
+            | "Конфликт USB-транспорта"
+            | "Нет связи"
+            | "Подключение изменилось. Выберите телефон заново"
+            | "Телефон не готов к запуску по USB"
+            | "Скрыто фильтром или поиском"
+    )
+}
+
 pub(crate) fn validate_exclusions(req: &Value) -> rusqlite::Result<()> {
     let Some(value) = req.get("excluded") else {
         return Ok(());
@@ -741,20 +756,7 @@ pub(crate) fn validate_exclusions(req: &Value) -> rusqlite::Result<()> {
     for (serial, reason) in rows {
         if !crate::pilot_usb::local(serial)
             || req["bindings"].get(serial).is_some()
-            || !matches!(
-                reason.as_str(),
-                Some(
-                    "Пауза в опросе USB"
-                        | "USB отключён"
-                        | "Телефон не готов или серийный номер неоднозначен"
-                        | "USB-подключение изменилось"
-                        | "Конфликт USB-транспорта"
-                        | "Нет связи"
-                        | "Подключение изменилось. Выберите телефон заново"
-                        | "Телефон не готов к запуску по USB"
-                        | "Скрыто фильтром или поиском"
-                )
-            )
+            || !reason.as_str().is_some_and(known_exclusion)
         {
             return Err(invalid("invalid excluded device or reason"));
         }

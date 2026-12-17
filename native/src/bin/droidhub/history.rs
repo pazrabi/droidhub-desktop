@@ -22,6 +22,7 @@ struct RunSummary {
 
 #[derive(Default, Debug, Clone)]
 struct TargetInfo {
+    title: String,
     device_id: String,
     status: String,
     code: Option<String>,
@@ -73,6 +74,7 @@ struct RunDetail {
     has_older_events: bool,
     has_newer_events: bool,
     excluded: Option<usize>,
+    exclusion_rows: Vec<(String, String)>,
 }
 
 #[derive(Default)]
@@ -452,6 +454,8 @@ impl History {
         &mut self,
         ui: &mut egui::Ui,
         actions: &mut super::actions::Actions,
+        rows: &[serde_json::Value],
+        alias: impl Fn(&str) -> String,
         allowed: bool,
     ) -> bool {
         self.poll_active(ui.ctx());
@@ -459,6 +463,16 @@ impl History {
             return true;
         };
         let native = allowed && std::path::Path::new(&self.path) == super::runner::path();
+        if native {
+            if let Some(detail) = &mut self.detail {
+                for target in &mut detail.targets {
+                    if target.title.is_empty() {
+                        target.title =
+                            phone_title(&target.device_id, &alias(&target.device_id), rows);
+                    }
+                }
+            }
+        }
         let mut new_run = false;
         ui.horizontal_wrapped(|ui| {
             ui.heading("Отчёт запуска");
@@ -509,10 +523,7 @@ impl History {
                 actions.submit(ui, serde_json::json!({"op":"cancel","run_id":id}));
             }
         });
-        if let Some(n) = detail.excluded.filter(|n| *n > 0) {
-            ui.label(format!("Исключено устройств: {n}"));
-        }
-        ui.strong(summary(detail));
+        report_summary(ui, detail);
         if active && !detail.targets.is_empty() {
             let done = detail
                 .targets
@@ -527,13 +538,9 @@ impl History {
         }
         manual_note(ui, detail);
         for target in &detail.targets {
-            ui.separator();
-            ui.push_id((&id, &target.device_id), |ui| {
-                if target_header(ui, detail, target, native) {
-                    self.detached_retry = Some((id.clone(), target.device_id.clone()));
-                }
-                show_measurements(ui, target);
-            });
+            if target_card(ui, detail, target, native) {
+                self.detached_retry = Some((id.clone(), target.device_id.clone()));
+            }
         }
         false
     }
@@ -904,6 +911,7 @@ impl History {
                             status_title(&detail.status),
                         );
                     });
+                    show_exclusions(ui, detail);
                     ui.monospace(format!("ID: {}", detail.run_id));
                     ui.monospace(format!("Время: {}", format_time(detail.created_at)));
                     ui.monospace(format!("Сценарий: {}", detail.scenario));
@@ -1410,6 +1418,7 @@ fn load_detail_page(path: &str, run_id: &str, page: EventPage) -> Result<RunDeta
                     has_older_events: false,
                     has_newer_events: false,
                     excluded: None,
+                    exclusion_rows: Vec::new(),
                 })
             },
         )
@@ -1417,21 +1426,6 @@ fn load_detail_page(path: &str, run_id: &str, page: EventPage) -> Result<RunDeta
         .map_err(|err| db_error(&err, "Не удалось прочитать данные запуска."))?
         .ok_or_else(|| "Выбранный запуск не найден в журнале.".to_string())?;
 
-    if conn
-        .table_exists(None, "run_execution_plans")
-        .unwrap_or(false)
-    {
-        detail.excluded = conn
-            .query_row(
-                "SELECT json_array_length(execution_plan,'$.excluded') FROM run_execution_plans
-             WHERE run_id=?1 AND json_extract(execution_plan,'$.route')='usb'
-             AND json_type(execution_plan,'$.excluded')='array'",
-                [run_id],
-                |row| row.get::<_, usize>(0),
-            )
-            .ok()
-            .filter(|n| *n <= 10000);
-    }
     {
         let mut statement = conn
             .prepare(
@@ -1460,6 +1454,32 @@ fn load_detail_page(path: &str, run_id: &str, page: EventPage) -> Result<RunDeta
         }
     }
 
+    // Older journals can omit the plan table. Never read arbitrary plan fields.
+    if conn
+        .table_exists(None, "run_execution_plans")
+        .unwrap_or(false)
+    {
+        let scope = conn.query_row(
+            "SELECT json_array_length(execution_plan,'$.excluded'),
+                    CASE WHEN length(CAST(execution_plan AS BLOB)) <= 4194304
+                         THEN json_extract(execution_plan,'$.excluded') END
+             FROM run_execution_plans
+             WHERE run_id=?1 AND json_extract(execution_plan,'$.route')='usb'
+               AND json_type(execution_plan,'$.excluded')='array'",
+            [run_id],
+            |r| Ok((r.get::<_, usize>(0)?, r.get::<_, Option<String>>(1)?)),
+        );
+        if let Ok((count, raw)) = scope {
+            if count <= 10_000 {
+                detail.excluded = Some(count);
+                detail.exclusion_rows = raw
+                    .as_deref()
+                    .and_then(|raw| exclusion_rows(raw, &detail.targets))
+                    .filter(|rows| rows.len() == count)
+                    .unwrap_or_default();
+            }
+        }
+    }
     let read_error = |err| db_error(&err, "Не удалось прочитать события запуска.");
     if conn.table_exists(None, "run_events").map_err(read_error)? {
         // Paging the event log must not hide a slower phone's latest step.
@@ -1590,16 +1610,149 @@ fn step_title(id: &str) -> &str {
     }
 }
 
+fn exclusion_reason(text: &str) -> &str {
+    let source = text
+        .strip_prefix("Потеряна готовность (")
+        .and_then(|v| v.strip_suffix(')'))
+        .unwrap_or(text);
+    if droidhub_core::journal::known_exclusion(source)
+        || matches!(
+            source,
+            "ADB недоступен."
+                | "Подтвердите USB-отладку на телефоне."
+                | "Телефон не отвечает через ADB."
+                | "ADB не подтвердил USB-подключение."
+                | "ADB видит несколько записей для этого телефона."
+                | "Подключите телефон по USB."
+                | "Телефон отсутствует в списке устройств."
+                | "Дождитесь обновления списка USB-устройств."
+                | "Не удалось получить список устройств ADB. Обновите список."
+                | "ADB не выдал идентификатор USB-сессии. Переподключите телефон."
+                | "ADB выдал один идентификатор сессии нескольким устройствам. Обновите список."
+                | "Не готов (offline)"
+                | "Не готов (unauthorized)"
+                | "Не готов (Неизвестно)"
+                | "Не готов (Нет связи)"
+                | "Не готов (Требуется подтверждение)"
+                | "Не готов (Не готов)"
+        )
+    {
+        text
+    } else {
+        "Причина недоступна"
+    }
+}
+
+fn exclusion_rows(raw: &str, targets: &[TargetInfo]) -> Option<Vec<(String, String)>> {
+    let rows: Vec<serde_json::Value> = serde_json::from_str(raw).ok()?;
+    if rows.len() > 10_000 {
+        return None;
+    }
+    let mut seen: std::collections::HashSet<&str> =
+        targets.iter().map(|t| t.device_id.as_str()).collect();
+    rows.iter()
+        .map(|row| {
+            if row.as_object()?.len() != 2 {
+                return None;
+            }
+            let id = row.get("device_id")?.as_str()?;
+            if !droidhub_core::pilot_usb::local(id) || !seen.insert(id) {
+                return None;
+            }
+            let reason = exclusion_reason(row.get("reason")?.as_str()?);
+            Some((id.to_owned(), reason.to_owned()))
+        })
+        .collect()
+}
+
+fn show_exclusions(ui: &mut egui::Ui, detail: &RunDetail) {
+    let Some(count) = detail.excluded.filter(|n| *n > 0) else {
+        return;
+    };
+    ui.strong(format!("Исключено до запуска · {count}"));
+    if detail.exclusion_rows.len() != count {
+        ui.weak("Список исключений недоступен.");
+        return;
+    }
+    let height = ui.text_style_height(&egui::TextStyle::Body) + 6.;
+    egui::ScrollArea::vertical()
+        .id_salt(("excluded", &detail.run_id))
+        .max_height(6. * height)
+        .show_rows(ui, height, count, |ui, range| {
+            for (id, reason) in &detail.exclusion_rows[range] {
+                let text = format!("{id} — {reason}");
+                ui.add_sized(
+                    [ui.available_width(), height],
+                    egui::Label::new(&text).truncate(),
+                )
+                .on_hover_text(text);
+            }
+        });
+}
+
+fn report_summary(ui: &mut egui::Ui, detail: &RunDetail) {
+    show_exclusions(ui, detail);
+    let status = outcome(detail);
+    let color = status_color(status);
+    let heading = match status {
+        "partial" => "Частичный итог запуска",
+        "succeeded" => "Все цели успешно проверены",
+        "failed" => "Сбой проверки на всех целях",
+        "cancelled" => "Проверка отменена",
+        "queued" => "В очереди на выполнение",
+        "running" => "Выполняется сценарий…",
+        _ => "Итог проверки",
+    };
+    egui::Frame::group(ui.style())
+        .fill(color.gamma_multiply(0.10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.colored_label(color, RichText::new(heading).strong());
+            ui.label(summary(detail));
+        });
+}
+
+fn outcome(detail: &RunDetail) -> &'static str {
+    if detail.status == "queued" {
+        return "queued";
+    }
+    if detail.status == "running"
+        || detail
+            .targets
+            .iter()
+            .any(|t| matches!(t.status.as_str(), "queued" | "running"))
+    {
+        return "running";
+    }
+    if detail.targets.is_empty() {
+        return "unknown";
+    }
+    if detail.status == "partial" {
+        return "partial";
+    }
+    for state in ["succeeded", "failed", "cancelled"] {
+        if detail.targets.iter().all(|t| t.status == state) {
+            return state;
+        }
+    }
+    if detail.targets.iter().any(|t| t.status == "succeeded")
+        && detail
+            .targets
+            .iter()
+            .any(|t| matches!(t.status.as_str(), "failed" | "cancelled"))
+    {
+        return "partial";
+    }
+    "unknown"
+}
 fn summary(detail: &RunDetail) -> String {
     let count = |state: &str| detail.targets.iter().filter(|t| t.status == state).count();
     let (ok, failed, cancelled) = (count("succeeded"), count("failed"), count("cancelled"));
     let total = detail.targets.len();
-    let title = if matches!(detail.status.as_str(), "queued" | "running") {
-        "Ход проверки"
-    } else if detail.status == "partial" || ok > 0 && failed + cancelled > 0 {
-        "Частичный итог"
-    } else {
-        "Итог проверки"
+    let title = match outcome(detail) {
+        "queued" | "running" => "Ход проверки",
+        "partial" => "Частичный итог",
+        _ => "Итог проверки",
     };
     format!("{title} · успешно {ok} · сбоев {failed} · отменено {cancelled} · всего {total}")
 }
@@ -1645,11 +1798,46 @@ fn retryable(run: &RunDetail, t: &TargetInfo) -> bool {
         && t.retry_allowed
 }
 
+fn phone_title(serial: &str, alias: &str, rows: &[serde_json::Value]) -> String {
+    let mut matching = rows.iter().filter(|row| row["serial"] == serial);
+    let row = matching.next();
+    if matching.next().is_some() || row.is_some_and(|r| r["status"] == "conflict") {
+        return serial.to_owned();
+    }
+    let name = if alias.is_empty() { serial } else { alias };
+    match row.and_then(|r| r["model"].as_str()) {
+        Some(model) if !model.is_empty() && alias.is_empty() => model.to_owned(),
+        Some(model) if !model.is_empty() && model != name => format!("{name} ({model})"),
+        _ => name.to_owned(),
+    }
+}
+
+fn target_card(ui: &mut egui::Ui, detail: &RunDetail, target: &TargetInfo, native: bool) -> bool {
+    ui.push_id((&detail.run_id, &target.device_id), |ui| {
+        egui::Frame::group(ui.style())
+            .fill(ui.visuals().faint_bg_color)
+            .inner_margin(10)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let clicked = target_header(ui, detail, target, native);
+                show_measurements(ui, target);
+                clicked
+            })
+            .inner
+    })
+    .inner
+}
+
 fn target_header(ui: &mut egui::Ui, detail: &RunDetail, t: &TargetInfo, native: bool) -> bool {
     let mut clicked = false;
     ui.horizontal_wrapped(|ui|{
         ui.colored_label(status_color(&t.status),status_title(&t.status));
-        ui.monospace(&t.device_id);
+        if t.title.is_empty() || t.title == t.device_id {
+            ui.strong(&t.device_id);
+        } else {
+            ui.strong(&t.title);
+            ui.monospace(&t.device_id);
+        }
         if let Some(level)=t.battery{ui.label(format!("Заряд {level}%"));}
         if retryable(detail,t){
             if native {
@@ -1708,7 +1896,7 @@ fn prepare_retry(
 fn show_measurements(ui: &mut egui::Ui, target: &TargetInfo) {
     if let Some((step, status)) = &target.progress {
         ui.label(format!(
-            "Последний этап · {} · {}",
+            "Текущий шаг · {} · {}",
             step_title(step),
             status_title(status)
         ));
@@ -1750,14 +1938,12 @@ fn draw_snapshot(
         "Снимок отчёта · {}",
         format_time(detail.created_at)
     ));
-    ui.strong(summary(detail));
+    report_summary(ui, detail);
     manual_note(ui, detail);
     for target in &detail.targets {
-        ui.separator();
-        if target_header(ui, detail, target, native) {
+        if target_card(ui, detail, target, native) {
             *retry = Some((detail.run_id.clone(), target.device_id.clone()));
         }
-        show_measurements(ui, target);
     }
 }
 impl History {
@@ -1806,6 +1992,13 @@ impl History {
                     }) {
                         open = false;
                     }
+                    egui::TopBottomPanel::bottom("report-footer").show(child, |ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Закрыть").clicked() {
+                                open = false;
+                            }
+                        });
+                    });
                     egui::CentralPanel::default().show(child, |ui| {
                         egui::ScrollArea::vertical()
                             .show(ui, |ui| draw_snapshot(ui, detail, native, &mut retry));
@@ -2127,7 +2320,13 @@ mod tests {
             loop {
                 let _ = ctx.run(Default::default(), |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        assert!(!report.render_report(ui, &mut actions, false));
+                        assert!(!report.render_report(
+                            ui,
+                            &mut actions,
+                            &[],
+                            |_| String::new(),
+                            false
+                        ));
                     });
                 });
                 assert!(report.error.is_none(), "{:?}", report.error);
@@ -2788,6 +2987,10 @@ fn usb_exclusions_are_saved_only_in_the_local_plan() {
     );
     let detail = load_detail(path.to_str().unwrap(), "id").unwrap();
     assert_eq!(detail.targets.len(), 1);
+    assert_eq!(
+        detail.exclusion_rows,
+        vec![("private-phone".into(), "USB отключён".into())]
+    );
     assert_eq!(detail.targets[0].device_id, "A");
     let history = History {
         detail: Some(detail),
@@ -2940,6 +3143,8 @@ fn detached_report_is_a_fixed_snapshot_and_renders_without_a_display() {
     let detail = RunDetail {
         scenario: "full_diagnostics".into(),
         status: "partial".into(),
+        excluded: Some(1),
+        exclusion_rows: vec![("PRIVATE".into(), "Нет связи".into())],
         targets: vec![
             TargetInfo {
                 device_id: "A".into(),
@@ -3134,4 +3339,119 @@ fn scheduled_selection_resolves_only_the_matching_attempt() {
         .iter()
         .all(|r| r.job.is_none()));
     assert_eq!(active_runs(&path).unwrap().len(), 2);
+}
+
+#[test]
+fn report_names_never_guess_a_model_for_ambiguous_serials() {
+    use serde_json::json;
+    let row = json!({"serial":"P","model":"Pixel","status":"ready"});
+    assert_eq!(
+        phone_title("P", "Стол", std::slice::from_ref(&row)),
+        "Стол (Pixel)"
+    );
+    assert_eq!(
+        phone_title("P", "Pixel", std::slice::from_ref(&row)),
+        "Pixel"
+    );
+    assert_eq!(phone_title("P", "", std::slice::from_ref(&row)), "Pixel");
+    assert_eq!(phone_title("P", "Стол", &[row.clone(), row]), "P");
+    assert_eq!(
+        phone_title("P", "Стол", &[json!({"serial":"P","status":"conflict"})]),
+        "P"
+    );
+    assert_eq!(phone_title("P", "", &[]), "P");
+}
+
+#[test]
+fn exclusions_accept_legacy_reasons_without_echoing_unknown_text() {
+    let targets = [TargetInfo {
+        device_id: "A".into(),
+        ..Default::default()
+    }];
+    let rows = exclusion_rows(r#"[{"device_id":"B","reason":"Не готов (Нет связи)"},{"device_id":"C","reason":"Потеряна готовность (USB отключён)"},{"device_id":"D","reason":"Потеряна готовность (PRIVATE)"}]"#,&targets).unwrap();
+    assert_eq!(rows[0].1, "Не готов (Нет связи)");
+    assert_eq!(rows[1].1, "Потеряна готовность (USB отключён)");
+    assert_eq!(rows[2].1, "Причина недоступна");
+    for invalid in [
+        r#"[{"device_id":"A","reason":"Нет связи"}]"#,
+        r#"[{"device_id":"B","reason":"Нет связи"},{"device_id":"B","reason":"Нет связи"}]"#,
+        r#"[{"device_id":"B\nX","reason":"Нет связи"}]"#,
+        r#"[{"device_id":"B","reason":42}]"#,
+        "{}",
+        "broken",
+    ] {
+        assert!(exclusion_rows(invalid, &targets).is_none());
+    }
+}
+
+#[test]
+fn terminal_banner_waits_for_every_device() {
+    let mut detail = RunDetail::default();
+    for (state, devices, expected) in [
+        ("queued", vec!["queued"], "queued"),
+        ("running", vec!["succeeded", "failed"], "running"),
+        ("partial", vec!["succeeded", "running"], "running"),
+        ("partial", vec!["succeeded", "failed"], "partial"),
+        ("failed", vec!["failed", "cancelled"], "unknown"),
+        ("failed", vec!["failed"], "failed"),
+        ("cancelled", vec!["cancelled"], "cancelled"),
+        ("succeeded", vec!["succeeded", "succeeded"], "succeeded"),
+        ("succeeded", vec![], "unknown"),
+    ] {
+        detail.status = state.into();
+        detail.targets = devices
+            .iter()
+            .map(|s| TargetInfo {
+                status: s.to_string(),
+                ..Default::default()
+            })
+            .collect();
+        assert_eq!(outcome(&detail), expected);
+        if expected == "running" {
+            assert!(summary(&detail).starts_with("Ход проверки"));
+        }
+    }
+}
+
+#[test]
+fn legacy_plans_open_read_only_and_invalid_rows_never_hide_the_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script-runs.sqlite3");
+    let file = path.to_str().unwrap();
+    let journal = droidhub_core::journal::Journal::open(&path).unwrap();
+    journal
+        .begin(
+            "legacy",
+            &serde_json::json!({"scenario":"readiness","params":{},"bindings":{"A":"1"}}),
+        )
+        .unwrap();
+    drop(journal);
+    let db = Connection::open(&path).unwrap();
+    let set_plan = |raw: &str| {
+        db.execute(
+            "UPDATE run_execution_plans SET execution_plan=? WHERE run_id='legacy'",
+            [raw],
+        )
+        .unwrap();
+        let detail = load_detail(file, "legacy").unwrap();
+        assert_eq!(detail.targets[0].device_id, "A");
+        detail
+    };
+    let plan = serde_json::json!({"route":"usb","adb_server_instance":"f".repeat(64),"excluded":[
+        {"device_id":"B","reason":"Не готов (Требуется подтверждение)"},
+        {"device_id":"C","reason":"PRIVATE"}]});
+    let valid = set_plan(&plan.to_string());
+    assert_eq!(valid.excluded, Some(2));
+    assert_eq!(
+        valid.exclusion_rows[0].1,
+        "Не готов (Требуется подтверждение)"
+    );
+    assert!(!format!("{valid:?}").contains("PRIVATE"));
+    let invalid =
+        set_plan(r#"{"route":"usb","excluded":[{"device_id":"A","reason":"Нет связи"}]}"#);
+    assert_eq!(invalid.excluded, Some(1));
+    assert!(invalid.exclusion_rows.is_empty());
+    assert_eq!(set_plan("broken").excluded, None);
+    db.execute_batch("DROP TABLE run_execution_plans").unwrap();
+    assert!(load_detail(file, "legacy").unwrap().excluded.is_none());
 }
