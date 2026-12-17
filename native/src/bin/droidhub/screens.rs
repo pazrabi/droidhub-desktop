@@ -93,11 +93,7 @@ pub struct Screens {
 }
 
 fn valid(rows: &[Value], serial: &str, tid: &str) -> bool {
-    let mut matches = rows.iter().filter(|row| row["serial"] == serial);
-    matches
-        .next()
-        .is_some_and(|row| row["status"] == "ready" && row["transport"] == tid)
-        && matches.next().is_none()
+    super::park_selection::valid(rows, serial, tid)
 }
 impl Screens {
     pub(super) fn enqueue(&mut self, serial: &str, tid: &str, paths: &super::tools::Paths) {
@@ -346,7 +342,7 @@ impl Drop for Screens {
 }
 #[test]
 fn stops_on_replacement_or_conflict() {
-    let a = serde_json::json!({"serial":"A","transport":"1","status":"ready"});
+    let a = serde_json::json!({"serial":"A","transport":"1","usb":"1","status":"ready"});
     assert!(valid(std::slice::from_ref(&a), "A", "1"));
     assert!(!valid(std::slice::from_ref(&a), "A", "2"));
     assert!(!valid(&[a.clone(), a], "A", "1"));
@@ -390,4 +386,333 @@ fn retry_queue_only_includes_selected_failures_on_same_transport() {
     assert_eq!(windows.queue.len(), 1);
     assert_eq!(windows.queue[0].0, "a");
     assert_eq!(windows.failed.len(), 2);
+}
+
+type Targets = BTreeMap<String, String>;
+#[derive(Default)]
+pub(super) struct UsbTable {
+    checked: Targets,
+    focused: Option<(String, String)>,
+    frozen: Option<Vec<Value>>,
+    waiting: bool,
+}
+impl UsbTable {
+    fn reconcile(&mut self, rows: &[Value]) {
+        self.checked
+            .retain(|s, t| super::park_selection::valid(rows, s, t));
+        if self
+            .focused
+            .as_ref()
+            .is_some_and(|(s, t)| !super::park_selection::valid(rows, s, t))
+        {
+            self.focused = None;
+        }
+    }
+    pub(super) fn show(&mut self, ui: &mut egui::Ui, park: &mut super::Park, allowed: bool) {
+        if self.waiting && park.pending.is_none() {
+            if self.frozen.is_some() {
+                self.frozen = Some(park.rows.clone());
+            }
+            self.waiting = false;
+        }
+        self.reconcile(&park.rows);
+        let mut auto = self.frozen.is_none();
+        let mut refresh = false;
+        ui.horizontal_wrapped(|ui| {
+            refresh = ui
+                .add_enabled(park.pending.is_none(), egui::Button::new("Обновить"))
+                .clicked();
+            if ui.checkbox(&mut auto, "Автообновление").changed() {
+                self.frozen = (!auto).then(|| park.rows.clone());
+            }
+        });
+        if refresh {
+            park.refresh(ui.ctx());
+            self.waiting = true;
+        }
+        if self.waiting {
+            ui.spinner();
+        }
+        let rows = self.frozen.as_deref().unwrap_or(&park.rows);
+        let paths = &park.tools.paths;
+        let windows = &mut park.screens;
+        let live = auto
+            && park.error.is_none()
+            && park
+                .updated
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(5));
+        let can_open = live && allowed && paths.scrcpy.is_some();
+        let ready = rows
+            .iter()
+            .filter(|r| {
+                super::park_selection::valid(rows, field(r, "serial"), field(r, "transport"))
+            })
+            .count();
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(
+                    can_open && !self.checked.is_empty(),
+                    egui::Button::new("Открыть выбранные USB"),
+                )
+                .clicked()
+            {
+                windows.message.clear();
+                for (s, t) in &self.checked {
+                    windows.enqueue(s, t, paths);
+                }
+            }
+            if ui
+                .add_enabled(
+                    allowed && windows.has_windows(),
+                    egui::Button::new("Закрыть все окна"),
+                )
+                .clicked()
+            {
+                windows.stop();
+            }
+            if ui
+                .add_enabled(
+                    can_open && !windows.failed.is_empty(),
+                    egui::Button::new("Повторить сбои"),
+                )
+                .clicked()
+            {
+                let failed = windows
+                    .failed
+                    .iter()
+                    .filter(|(s, (t, _))| super::park_selection::valid(rows, s, t))
+                    .map(|(s, (t, _))| (s.clone(), t.clone()))
+                    .collect();
+                windows.retry_failed(&failed, paths);
+            }
+        });
+        ui.label(format!(
+            "USB · записей {} · готовы {} · выбрано {} · открыто окон {}",
+            rows.len(),
+            ready,
+            self.checked.len(),
+            windows.running_count()
+        ));
+        if !auto {
+            ui.weak("Список на паузе. Для открытия окон включите автообновление. Контроль отключений продолжается.");
+        } else if park.error.is_some() {
+            ui.colored_label(egui::Color32::GOLD, "Нет актуального списка ADB.");
+        } else if rows.is_empty() {
+            ui.weak("Нет подключённых устройств. Проверьте кабель и отладку по USB.");
+        } else if allowed && paths.scrcpy.is_none() {
+            ui.weak("Укажите путь к scrcpy в настройках.");
+        }
+        if !windows.message.is_empty() {
+            ui.label(&windows.message);
+        }
+        let mut action = None;
+        egui::ScrollArea::both()
+            .max_height((ui.available_height() - 58.).max(95.))
+            .show(ui, |ui| {
+                egui::Grid::new("usb_device_table")
+                    .striped(true)
+                    .spacing([12., 8.])
+                    .show(ui, |ui| {
+                        for label in [
+                            "Выбор",
+                            "Серийный номер / ID",
+                            "Модель",
+                            "Тип подключения",
+                            "Состояние",
+                            "scrcpy",
+                        ] {
+                            ui.strong(label);
+                        }
+                        ui.end_row();
+                        for (i, row) in rows.iter().enumerate() {
+                            let s = field(row, "serial");
+                            let t = field(row, "transport");
+                            let valid = super::park_selection::valid(rows, s, t);
+                            let target = (s.to_owned(), t.to_owned());
+                            let mut checked = self.checked.get(s).is_some_and(|id| id == t);
+                            let active = windows.active(s, t);
+                            let failed = windows.failed.get(s).is_some_and(|(id, _)| id == t);
+                            ui.push_id(("usb_check", s, t, i), |ui| {
+                                if ui
+                                    .add_enabled(
+                                        live && valid,
+                                        egui::Checkbox::without_text(&mut checked),
+                                    )
+                                    .changed()
+                                {
+                                    if checked {
+                                        self.checked.insert(s.into(), t.into());
+                                    } else {
+                                        self.checked.remove(s);
+                                    }
+                                }
+                            });
+                            let resp = ui
+                                .push_id((s, t, i), |ui| {
+                                    ui.selectable_label(self.focused.as_ref() == Some(&target), s)
+                                })
+                                .inner;
+                            if resp.clicked() {
+                                self.focused = (live && valid).then(|| target.clone());
+                            }
+                            if resp.double_clicked()
+                                && live
+                                && valid
+                                && allowed
+                                && (active || can_open)
+                            {
+                                action = Some((target.clone(), active));
+                            }
+                            resp.context_menu(|ui| {
+                                for (title, stop, enabled) in [
+                                    ("Запустить окно scrcpy", false, can_open && valid && !active),
+                                    ("Закрыть окно scrcpy", true, allowed && active),
+                                    ("Повторить запуск", false, can_open && valid && failed),
+                                ] {
+                                    if ui.add_enabled(enabled, egui::Button::new(title)).clicked() {
+                                        action = Some((target.clone(), stop));
+                                        ui.close();
+                                    }
+                                }
+                                if ui.button("Скопировать серийный номер").clicked()
+                                {
+                                    ui.ctx().copy_text(s.to_owned());
+                                    ui.close();
+                                }
+                            });
+                            ui.label(field(row, "model"));
+                            ui.label(if s.starts_with("emulator-") {
+                                "Эмулятор"
+                            } else if s.contains(':') {
+                                "Сеть"
+                            } else if row["usb"].as_str().is_some() {
+                                "USB"
+                            } else {
+                                "Не подтверждён"
+                            })
+                            .on_hover_text(format!(
+                                "{} · ID {}",
+                                field(row, "usb"),
+                                t
+                            ));
+                            ui.label(match field(row, "status") {
+                                "ready" if valid => "Готов",
+                                "offline" => "Офлайн",
+                                "unauthorized" => "Нужен доступ",
+                                "conflict" | "ready" => "Конфликт",
+                                _ => "Недоступен",
+                            })
+                            .on_hover_text(field(row, "state"));
+                            ui.label(if active {
+                                if windows.jobs.get(s).is_some_and(|j| j.running) {
+                                    "Открыто"
+                                } else {
+                                    "Запуск…"
+                                }
+                            } else if failed {
+                                "Сбой"
+                            } else {
+                                "—"
+                            });
+                            ui.end_row();
+                        }
+                    });
+            });
+        ui.horizontal_wrapped(|ui| {
+            let active = self
+                .focused
+                .as_ref()
+                .is_some_and(|(s, t)| windows.active(s, t));
+            for (label, stop, enabled) in [
+                ("Открыть окно", false, can_open && !active),
+                ("Закрыть окно", true, allowed && active),
+            ] {
+                if ui
+                    .add_enabled(enabled && self.focused.is_some(), egui::Button::new(label))
+                    .clicked()
+                {
+                    action = self.focused.clone().map(|target| (target, stop));
+                }
+            }
+            ui.weak("Двойной щелчок по номеру открывает или закрывает окно scrcpy");
+        });
+        if let Some(((s, t), stop)) = action {
+            if stop {
+                windows.stop_one(&s, &t);
+            } else if can_open && super::park_selection::valid(rows, &s, &t) {
+                windows.enqueue(&s, &t, paths);
+            }
+        }
+    }
+}
+fn field<'a>(row: &'a Value, key: &str) -> &'a str {
+    row[key].as_str().unwrap_or("—")
+}
+impl Screens {
+    fn active(&self, s: &str, t: &str) -> bool {
+        self.jobs.get(s).is_some_and(|j| j.tid == t)
+            || self
+                .queue
+                .iter()
+                .any(|(serial, tid, _)| serial == s && tid == t)
+    }
+    fn stop_one(&mut self, s: &str, t: &str) {
+        self.queue
+            .retain(|(serial, tid, _)| serial != s || tid != t);
+        if let Some(job) = self.jobs.get(s).filter(|j| j.tid == t) {
+            let _ = job.stop.send(());
+        }
+    }
+}
+
+#[test]
+fn usb_table_forgets_selection_on_disconnect_conflict_or_reconnect() {
+    let a = serde_json::json!({"serial":"A","transport":"1","usb":"1","status":"ready"});
+    let b = serde_json::json!({"serial":"B","transport":"2","usb":"2","status":"ready"});
+    for other in [
+        vec![],
+        vec![a.clone(), a.clone()],
+        vec![serde_json::json!({"serial":"A","transport":"3","usb":"1","status":"ready"})],
+        vec![
+            a.clone(),
+            serde_json::json!({"serial":"C","transport":"1","usb":"3","status":"ready"}),
+        ],
+    ] {
+        let mut table = UsbTable {
+            checked: Targets::from([("A".into(), "1".into()), ("B".into(), "2".into())]),
+            focused: Some(("A".into(), "1".into())),
+            frozen: Some(vec![a.clone(), b.clone()]),
+            waiting: false,
+        };
+        let mut rows = other;
+        rows.push(b.clone());
+        table.reconcile(&rows);
+        table.reconcile(&[a.clone(), b.clone()]);
+        assert_eq!(table.checked, Targets::from([("B".into(), "2".into())]));
+        assert!(table.focused.is_none());
+    }
+}
+#[test]
+fn stop_single_window_only_affects_current_transport() {
+    let mut windows = Screens::default();
+    for (s, t) in [("A", "1"), ("B", "2")] {
+        windows.enqueue(s, t, &Default::default());
+    }
+    windows.stop_one("A", "2");
+    assert!(windows.active("A", "1"));
+    windows.stop_one("A", "1");
+    assert!(!windows.active("A", "1"));
+    assert!(windows.active("B", "2"));
+}
+#[test]
+fn window_queue_drops_unverified_usb_and_reused_transport() {
+    let mut windows = Screens::default();
+    windows.enqueue("A", "1", &Default::default());
+    windows.enqueue("B", "2", &Default::default());
+    windows.prune(&[
+        serde_json::json!({"serial":"A","transport":"1","status":"ready"}),
+        serde_json::json!({"serial":"B","transport":"2","usb":"2","status":"ready"}),
+        serde_json::json!({"serial":"C","transport":"2","usb":"3","status":"ready"}),
+    ]);
+    assert!(!windows.has_windows());
 }

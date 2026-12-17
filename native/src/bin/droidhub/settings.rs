@@ -13,17 +13,69 @@ pub(super) struct Dialogs {
     topic: usize,
     backup: Backup,
 }
-const HELP:[(&str,&str);6]=[
-("Парк","Нажмите на модель телефона, чтобы узнать состояние USB, заряд и занятость. Двойной щелчок по модели готового телефона откроет вкладку экрана и заменит текущий выбор. Для групповых действий отметьте нужные телефоны флажками.\n\nПосле переподключения проверьте выбор заново. При конфликте серийных номеров подключайте телефоны по одному. Заряд в карточке обновляется по кнопке."),
-("USB","Подключите телефон кабелем с передачей данных. Включите отладку по USB и подтвердите запрос на телефоне. В настройках проверьте путь к ADB и запустите локальный сервер.\n\nЕсли пропал весь парк, проверьте питание хаба и соединение с компьютером. В диагностике USB доступны мастер подключения, замер переподключения и отчёт для поддержки."),
-("Экраны","Выберите устройство и откройте «Экран телефона». Для просмотра кадров достаточно ADB. Для H.264 нужен FFmpeg, для отдельного окна — scrcpy.\n\nВыберите от двух до двадцати телефонов для сетки. Групповые нажатия включайте только после сверки экранов. При обрыве связи проверьте результат на телефоне перед повтором."),
-("Скрипты","Выберите готовые устройства, сценарий и параметры. Проверьте план и подтвердите запуск. В очереди можно посмотреть состояние задания и запросить отмену. Закрытие окна не останавливает запущенный фоновый процесс.\n\nВ истории выберите запуск, чтобы посмотреть этапы и подготовить отчёт. Для повтора одной цели выберите исходный телефон в Парке."),
-("Hub и сеть","Подключитесь к Hub на одноимённой вкладке. Для привязки выберите один USB-телефон в Парке и сверьте устройство на сервере. Записи Hub без однозначной USB-привязки отображаются отдельно.\n\nВ разделе «Сеть» проверьте профиль и текущие настройки Android. При проверке внешнего IP сервис api.country.is видит адрес телефона."),
-("Данные","Хранилище использует системную защиту macOS или Windows. Зашифрованный файл сохраняется в резервной копии. Для расшифровки нужен исходный системный ключ.\n\nКопия папки данных может содержать серийные номера, сетевые параметры и историю. Храните её в защищённом месте. Для отправки в поддержку используйте предварительный просмотр отчёта USB.")
+const HELP: [(&str, &str); 3] = [
+    (
+        "USB и утилиты",
+        r#"1. Установите ADB и scrcpy
+
+macOS · Homebrew
+brew install android-platform-tools
+brew install scrcpy
+
+Windows · winget
+winget install Google.PlatformTools
+winget install Genymobile.scrcpy
+
+Linux · Ubuntu
+sudo apt install adb scrcpy
+
+2. Подготовьте телефон
+
+В разделе «О телефоне» нажмите семь раз на номер сборки. Откройте настройки разработчика и включите отладку по USB. Подключите кабель с передачей данных. Разрешите отладку только для своего компьютера.
+
+3. Проверьте подключение
+
+В «Настройках» проверьте пути к утилитам и запустите локальный ADB. Откройте мастер подключения USB. Если пропали все устройства, проверьте питание хаба и кабель.
+
+В списке USB дважды щёлкните по серийному номеру для управления окном scrcpy. Для просмотра кадров в приложении достаточно ADB. Для H.264 нужен FFmpeg."#,
+    ),
+    (
+        "Сеть и каскады",
+        r#"1. Подключение Hub
+
+Откройте «Настройки» и перейдите к подключению Hub. Для привязки выберите один USB-телефон в Парке и сверьте устройство на сервере. Непривязанные устройства отображаются отдельно.
+
+2. Сеть и каскады
+
+Во вкладке «Сеть» проверьте выбранный профиль и доступность его узлов. Сравните ожидаемую страну и фактическую сеть Android. Проверка внешнего IP передаёт адрес телефона сервису api.country.is.
+
+3. После обрыва USB
+
+Обновите список устройств. Перед повтором изменения проверьте фактические настройки телефона."#,
+    ),
+    (
+        "Сценарии и Хранилище",
+        r#"1. Парк устройств
+
+Отметьте телефоны флажками. Двойной щелчок по строке готового устройства заменяет текущий выбор и открывает экран. Кнопка «Карточка» показывает подробности. R открывает поле имени, D — подготовку отчёта, C — параметры проверки, S — экран.
+
+2. Сценарии
+
+Выберите сценарий и параметры в «Скриптах». Проверьте состав телефонов и подтвердите запуск. В «Активных» можно запросить отмену. Закрытие окна не останавливает запущенный фоновый процесс.
+
+В истории выберите запуск, чтобы посмотреть этапы и подготовить отчёт. Для повтора одной цели выберите исходный телефон в Парке.
+
+3. Хранилище
+
+Для доступа к зашифрованному файлу нужен исходный системный ключ macOS или Windows. Резервная копия может содержать серийные номера, сетевые параметры и историю. Храните её в защищённом месте. Для поддержки используйте предварительный просмотр отчёта USB."#,
+    ),
 ];
 impl Dialogs {
     pub(super) fn show(&mut self, ctx: &egui::Context, park: &mut Park, allowed: bool) {
-        if ctx.input(|i| i.key_pressed(egui::Key::F1)) {
+        if ctx.input(|i| i.key_pressed(egui::Key::F1))
+            && park.card.is_none()
+            && park.wizard.is_none()
+        {
             self.help = true;
         }
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -34,63 +86,102 @@ impl Dialogs {
             }
         }
         let mut page = None;
-        egui::Window::new("Настройки DroidHub")
-            .open(&mut self.open)
-            .default_width(550.)
-            .vscroll(true)
-            .show(ctx, |ui| {
-                if allowed {
-                    ui.heading("Программы и запуск");
-                    park.tools.show(ui);
-                    park.login.show(ui);
-                    park.background.show(ui);
-                    ui.separator();
-                } else {
-                    ui.weak("В режиме просмотра доступны справка и диагностика.");
-                }
-                ui.horizontal_wrapped(|ui| {
-                    for (id, title) in [
-                        (0, "Парк"),
-                        (6, "Диагностика USB"),
-                        (5, "Hub и привязки"),
-                        (2, "Сеть"),
-                    ] {
-                        if ui
-                            .add_enabled(allowed || matches!(id, 0 | 6), egui::Button::new(title))
-                            .clicked()
-                        {
-                            page = Some(id);
+        let mut close = false;
+        egui::Window::new("Настройки DroidHub").open(&mut self.open).default_size([620.,470.]).min_width(490.).collapsible(false).show(ctx,|ui|{
+            ui.heading("Настройки");
+            egui::ScrollArea::vertical().max_height((ui.available_height()-44.).max(260.)).show(ui,|ui|{
+                if allowed{
+                    ui.group(|ui|{ui.set_width(ui.available_width());park.tools.panel(ui,true);});
+                }else{ui.weak("В режиме просмотра доступны справка и диагностика.");}
+                ui.group(|ui|{
+                    ui.set_width(ui.available_width());
+                    ui.strong("USB и локальные устройства");
+                    ui.weak("Пошаговая диагностика USB-подключения и расширенный список устройств ADB.");
+                    ui.horizontal_wrapped(|ui|{
+                        if ui.button("Мастер подключения USB…").clicked(){
+                            page=Some(0);park.wizard=Some(Default::default());
                         }
-                    }
-                    if ui.button("Справка").clicked() {
-                        self.help = true;
-                    }
+                        if ui.button("Список устройств USB…").clicked(){page=Some(7);}
+                        if ui.button("Диагностика USB").clicked(){page=Some(6);}
+                    });
                 });
-                if allowed {
-                    ui.separator();
-                    ui.collapsing(
-                        "Резервная копия и восстановление",
-                        |ui| self.backup.show(ui),
-                    );
+                ui.group(|ui|{
+                    ui.set_width(ui.available_width());
+                    ui.strong("Удалённый сервер (Hub)");
+                    ui.weak("Подключение к серверу DroidHub и привязка USB-телефонов к устройствам Hub.");
+                    ui.add_enabled_ui(allowed,|ui|{
+                        ui.horizontal_wrapped(|ui|{
+                            if ui.button("Подключение и привязки Hub…").clicked(){page=Some(5);}
+                            if ui.button("Сеть").clicked(){page=Some(2);}
+                        });
+                    });
+                });
+                if allowed{
+                    ui.group(|ui|{
+                        ui.set_width(ui.available_width());
+                        ui.strong("Запуск и данные");
+                        park.login.show(ui);
+                        park.background.show(ui);
+                        ui.collapsing("Резервная копия и восстановление",|ui|self.backup.show(ui));
+                    });
                 }
             });
+            ui.separator();
+            ui.horizontal(|ui|{
+                if ui.button("Справка").clicked(){self.help=true;}
+                if ui.button("Парк").clicked(){page=Some(0);}
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|close=ui.button("Закрыть").clicked());
+            });
+        });
         if let Some(id) = page {
             self.open = false;
             park.page = id;
         }
+        self.open &= !close;
+        let mut dismiss = false;
         egui::Window::new("Справка DroidHub")
             .open(&mut self.help)
-            .default_width(540.)
-            .vscroll(true)
+            .default_size([730., 490.])
+            .min_width(550.)
+            .collapsible(false)
             .show(ctx, |ui| {
+                let mut changed = false;
                 ui.horizontal_wrapped(|ui| {
+                    ui.heading("Справка");
                     for (idx, (title, _)) in HELP.iter().enumerate() {
-                        ui.selectable_value(&mut self.topic, idx, *title);
+                        changed |= ui.selectable_value(&mut self.topic, idx, *title).changed();
                     }
                 });
                 ui.separator();
-                ui.label(HELP[self.topic].1);
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let mut scroll = egui::ScrollArea::vertical()
+                        .max_height((ui.available_height() - 52.).max(240.))
+                        .auto_shrink([false, false]);
+                    if changed {
+                        scroll = scroll.vertical_scroll_offset(0.);
+                    }
+                    scroll.show(ui, |ui| {
+                        let text = egui::RichText::new(HELP[self.topic].1);
+                        ui.add(
+                            egui::Label::new(if self.topic == 0 {
+                                text.monospace()
+                            } else {
+                                text
+                            })
+                            .selectable(true)
+                            .wrap(),
+                        );
+                    });
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    dismiss = ui.button("Закрыть").clicked()
+                });
             });
+        self.help &= !dismiss;
+        if !self.help {
+            self.topic = 0;
+        }
     }
 }
 #[derive(Default)]

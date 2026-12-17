@@ -141,7 +141,7 @@ fn row(ui: &mut egui::Ui, id: usize, title: &str, active: bool, count: usize) ->
 }
 impl Park {
     pub(super) fn navigation(&mut self, ctx: &egui::Context, pages: &[&str], allowed: bool) {
-        if matches!(self.page, 4..=6)
+        if matches!(self.page, 4..=7)
             && !self.settings.open
             && !self.settings.help
             && !self.passport
@@ -185,6 +185,7 @@ impl Park {
                             for (label, page) in [
                                 ("Пути к утилитам…", 7),
                                 ("Настройка USB…", 6),
+                                ("Список устройств USB…", 9),
                                 ("Справка", 8),
                                 ("Удалённый сервер и привязки Hub…", 5),
                             ] {
@@ -195,6 +196,7 @@ impl Park {
                                     match page {
                                         7 => self.settings.open = true,
                                         8 => self.settings.help = true,
+                                        9 => self.page = 7,
                                         _ => self.page = page,
                                     }
                                     ui.close();
@@ -234,7 +236,7 @@ impl Park {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const PAGES: [&str; 7] = [
+    const PAGES: [&str; 8] = [
         "Парк",
         "Скрипты",
         "Сеть",
@@ -242,6 +244,7 @@ mod tests {
         "Экран телефона",
         "Hub",
         "Диагностика USB",
+        "Список устройств (USB)",
     ];
     fn draw(park: &mut Park, ctx: &egui::Context, escape: bool) {
         let mut input = egui::RawInput {
@@ -284,6 +287,7 @@ mod tests {
             (2, 1),
             (3, 0),
             (4, 0),
+            (7, 0),
         ] {
             park.page = page;
             park.scripts_tab = tab;
@@ -301,6 +305,8 @@ mod tests {
             (4, false, 0),
             (5, false, 0),
             (6, false, 0),
+            (7, false, 0),
+            (7, true, 7),
             (4, true, 4),
             (1, false, 1),
         ] {

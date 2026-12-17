@@ -141,7 +141,7 @@ impl Tools {
                 "Не удалось запустить ADB"
             };
         }
-        egui::CollapsingHeader::new("Пути к ADB и scrcpy")
+        egui::CollapsingHeader::new("Пути к утилитам (ADB и scrcpy)")
             .default_open(expanded)
             .show(ui, |ui| {
                 ui.weak(
@@ -151,8 +151,8 @@ impl Tools {
                     ("ADB", &mut self.adb, &self.paths.adb),
                     ("scrcpy", &mut self.scrcpy, &self.paths.scrcpy),
                 ] {
-                    ui.label(name);
-                    ui.add(egui::TextEdit::singleline(input).desired_width(500.));
+                    ui.label(format!("Исполняемый файл {name}"));
+                    ui.add(egui::TextEdit::singleline(input).desired_width(f32::INFINITY));
                     ui.weak(
                         current
                             .as_ref()
@@ -162,7 +162,7 @@ impl Tools {
                 if ui
                     .add_enabled(
                         self.checking.is_none() && self.pending.is_none(),
-                        egui::Button::new("Проверить и применить"),
+                        egui::Button::new("Сохранить и проверить"),
                     )
                     .clicked()
                 {
@@ -170,7 +170,13 @@ impl Tools {
                         (Ok(adb), Ok(scrcpy)) => {
                             self.paths = Paths { adb, scrcpy };
                             self.versions.clear();
-                            self.status = "Пути обновлены"
+                            self.status =
+                                match (self.paths.adb.is_some(), self.paths.scrcpy.is_some()) {
+                                    (true, true) => "Сохранено · ADB найден, scrcpy найден",
+                                    (true, false) => "Сохранено · ADB найден, scrcpy не найден",
+                                    (false, true) => "Сохранено · ADB не найден, scrcpy найден",
+                                    _ => "Сохранено · ADB не найден, scrcpy не найден",
+                                }
                         }
                         (Err(e), _) | (_, Err(e)) => self.status = e,
                     }

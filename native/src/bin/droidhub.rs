@@ -115,6 +115,7 @@ struct Park {
     passport: bool,
     settings: settings::Dialogs,
     screens: screens::Screens,
+    usb_table: screens::UsbTable,
     profiles: profiles::Profiles,
     vault: Option<vault_ui::Editor>,
     viewer: Option<viewer::Viewer>,
@@ -172,6 +173,7 @@ impl Park {
         self.rows.clear();
         self.marks.observe(&[], &mut self.selected);
         self.card = None;
+        self.usb_table = Default::default();
         self.viewer = None;
         self.wall = Default::default();
         self.thumbnails = Default::default();
@@ -290,6 +292,7 @@ impl eframe::App for Park {
             "Экран телефона",
             "Hub",
             "Диагностика USB",
+            "Список устройств (USB)",
         ];
         let allowed = !self.demo && self.snapshot.is_none() && self.pilot_end.is_none();
         self.history.report_window(ctx);
@@ -427,11 +430,14 @@ impl Park {
             self.wall = Default::default();
             self.viewer = None;
         }
+        if self.page != 7 {
+            self.usb_table = Default::default();
+        }
         if self.page != 0 || !allowed {
             self.thumbnails = Default::default();
         }
         if self.page != 0 {
-            if matches!(self.page, 5 | 6) && ui.button("В Парк").clicked() {
+            if matches!(self.page, 5..=7) && ui.button("В Парк").clicked() {
                 self.page = 0;
                 return;
             }
@@ -443,6 +449,11 @@ impl Park {
             }
             ui.add_space(8.);
             match self.page {
+                7 => {
+                    let mut table = std::mem::take(&mut self.usb_table);
+                    table.show(ui, self, allowed);
+                    self.usb_table = table;
+                }
                 6 => {
                     if ui
                         .add_enabled(self.pending.is_none(), egui::Button::new("Обновить список"))
