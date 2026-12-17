@@ -23,6 +23,24 @@ impl Verified {
     }
 }
 
+pub(super) struct Activity {
+    pub cells: [String; 4],
+    pub note: String,
+    pub local: Option<(String, String, String)>,
+}
+impl Activity {
+    pub fn selection_key(&self) -> &str {
+        self.fingerprint().unwrap_or(&self.cells[0])
+    }
+    pub fn fingerprint(&self) -> Option<&str> {
+        self.local.as_ref().map(|(key, _, _)| key.as_str())
+    }
+    pub fn matches(&self, key: &str, scenario: &str, devices: &[String]) -> bool {
+        self.local.as_ref().is_some_and(|(id, kind, serial)| {
+            id == key && kind == scenario && devices == std::slice::from_ref(serial)
+        })
+    }
+}
 #[derive(Default)]
 pub(super) struct Panel {
     path: String,
@@ -516,7 +534,7 @@ impl Panel {
         }
     }
 
-    pub(super) fn activity(&self, alias: impl Fn(&str) -> String) -> Vec<[String; 4]> {
+    pub(super) fn activity(&self, alias: impl Fn(&str) -> String) -> Vec<Activity> {
         let now = now_seconds();
         if self.bg.active() {
             let state = self.bg.state.as_ref().unwrap();
@@ -536,12 +554,16 @@ impl Panel {
                     } else {
                         "По расписанию"
                     };
-                    Some([
-                        format!("Задание {}", i + 1),
-                        phone,
-                        status.into(),
-                        job_label(row, now).0,
-                    ])
+                    Some(Activity {
+                        local: None,
+                        note: format!("Фоновое задание {} · {}", i + 1, job_label(row, now).0),
+                        cells: [
+                            format!("Задание {}", i + 1),
+                            phone,
+                            status.into(),
+                            job_label(row, now).0,
+                        ],
+                    })
                 })
                 .collect();
         }
@@ -549,10 +571,12 @@ impl Panel {
             return Vec::new();
         };
         let running = self.handle.as_ref().is_some_and(|h| !h.finished());
+        let latest = self.handle.as_ref().and_then(|h| h.latest());
         config
             .jobs
             .iter()
-            .filter_map(|job| {
+            .enumerate()
+            .filter_map(|(index, job)| {
                 let status = match job.period(now, config.zone) {
                     "ended" => return None,
                     "future" => "Ожидает даты начала",
@@ -565,16 +589,29 @@ impl Panel {
                     |t| format!("До {}", t.format("%d.%m.%Y")),
                 );
                 let phone = alias(&job.serial);
-                Some([
-                    scenario_title(&job.scenario).into(),
-                    if phone.is_empty() {
-                        job.serial.clone()
-                    } else {
-                        phone
-                    },
-                    status.into(),
-                    end,
-                ])
+                let mut note = format!("{} · {} · {}", job.id, date_text(job), config.zone);
+                if let Some(row) = job_row(latest.as_ref(), index) {
+                    note.push_str(" · ");
+                    note.push_str(&job_label(Some(row), now).0);
+                }
+                Some(Activity {
+                    local: Some((
+                        scheduler::fingerprint(job),
+                        job.scenario.clone(),
+                        job.serial.clone(),
+                    )),
+                    note,
+                    cells: [
+                        scenario_title(&job.scenario).into(),
+                        if phone.is_empty() {
+                            job.serial.clone()
+                        } else {
+                            phone
+                        },
+                        status.into(),
+                        end,
+                    ],
+                })
             })
             .collect()
     }
@@ -846,16 +883,25 @@ mod tests {
         let mut panel = Panel::default();
         panel.running = Some(schedule::parse_autonomy(VALID).unwrap());
         let local = panel.activity(|_| "Личный".into());
-        assert_eq!(local[0][1], "Личный");
-        assert_eq!(local[0][2], "Планировщик остановлен");
+        assert_eq!(local[0].cells[1], "Личный");
+        let key = local[0].fingerprint().unwrap();
+        assert!(local[0].matches(key, "usb_diagnostics", &["PHONE".into()]));
+        assert!(!local[0].matches(key, "readiness", &["PHONE".into()]));
+        assert!(!local[0].matches("wrong", "usb_diagnostics", &["PHONE".into()]));
+        assert!(!local[0].matches(key, "usb_diagnostics", &["OTHER".into()]));
+        assert!(!local[0].matches(key, "usb_diagnostics", &["PHONE".into(), "OTHER".into()]));
+        assert!(local[0].note.contains("Europe/Samara"));
+        assert_eq!(local[0].cells[2], "Планировщик остановлен");
         panel.bg.state = Some(json!({"running":true,"jobs":2,"latest":{"jobs":[
             {"index":2,"period":"ended","device_index":2},
             {"index":1,"period":"future","device_index":3,"status":"waiting"}
         ]}}));
         let background = panel.activity(|_| panic!("unverified device"));
         assert_eq!(background.len(), 1);
-        assert_eq!(background[0][1], "Устройство 3");
-        assert_eq!(background[0][2], "Ожидает даты начала");
+        assert!(background[0].fingerprint().is_none());
+        assert!(!background[0].note.contains("PHONE"));
+        assert_eq!(background[0].cells[1], "Устройство 3");
+        assert_eq!(background[0].cells[2], "Ожидает даты начала");
     }
 
     #[test]

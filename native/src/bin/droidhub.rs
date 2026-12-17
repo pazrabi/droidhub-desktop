@@ -339,7 +339,7 @@ impl eframe::App for Park {
             .history
             .process_snapshot_retry(&mut self.actions, &json!(self.selected), allowed)
         {
-            self.workspace.reset(&self.rows, &self.selected);
+            self.workspace.reset(&self.rows, &self.actions.retry_target());
             self.scripts_tab = 3;
             self.page = 1;
         }
@@ -666,7 +666,7 @@ impl Park {
                             _ => {
                                 if self.history.show(ui, &mut self.actions, &bindings, allowed) {
                                     if self.actions.report.is_none() {
-                                        self.workspace.reset(&self.rows, &self.selected);
+                                        self.workspace.reset(&self.rows, &self.actions.retry_target());
                                     }
                                     self.scripts_tab = 3;
                                 }

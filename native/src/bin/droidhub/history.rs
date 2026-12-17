@@ -98,8 +98,10 @@ pub struct History {
     pending: Option<std::sync::mpsc::Receiver<LoadedDetail>>,
 }
 
+use super::schedule_ui::Activity;
 use droidhub_core::reports::Active;
 struct ActiveRow {
+    job: Option<String>,
     run: Active,
     phones: Vec<String>,
     created: i64,
@@ -111,6 +113,13 @@ impl std::ops::Deref for ActiveRow {
     }
 }
 impl ActiveRow {
+    fn belongs_to(&self, job: &Activity) -> bool {
+        self.total == 1
+            && self
+                .job
+                .as_ref()
+                .is_some_and(|key| job.matches(key, &self.scenario, &self.phones))
+    }
     fn phone_names(&self, alias: &impl Fn(&str) -> String) -> String {
         let mut names = self
             .phones
@@ -131,7 +140,11 @@ impl ActiveRow {
         names
     }
 }
+#[cfg(test)]
 fn active_runs(path: &std::path::Path) -> Result<Vec<ActiveRow>, String> {
+    active_attempts(path, &[])
+}
+fn active_attempts(path: &std::path::Path, jobs: &[String]) -> Result<Vec<ActiveRow>, String> {
     if !path.try_exists().map_err(|_| "Журнал недоступен")? {
         return Ok(Vec::new());
     }
@@ -139,6 +152,14 @@ fn active_runs(path: &std::path::Path) -> Result<Vec<ActiveRow>, String> {
     let mut read = || -> rusqlite::Result<Vec<ActiveRow>> {
         let tx = db.transaction()?;
         let runs = droidhub_core::reports::active(&tx)?;
+        let mut attempts = std::collections::BTreeMap::new();
+        if !runs.is_empty() {
+            for job in jobs {
+                if let Some(run) = droidhub_core::scheduler::active_attempt(&tx, job) {
+                    attempts.insert(run, job.clone());
+                }
+            }
+        }
         let mut details = tx.prepare("SELECT t.device_id, r.created_at FROM run_targets t JOIN runs r USING(run_id) WHERE t.run_id=?1 ORDER BY t.device_id LIMIT 2")?;
         let mut rows = Vec::with_capacity(runs.len());
         for run in runs {
@@ -150,6 +171,7 @@ fn active_runs(path: &std::path::Path) -> Result<Vec<ActiveRow>, String> {
                 created = record.get(1)?;
             }
             rows.push(ActiveRow {
+                job: attempts.remove(&run.id),
                 run,
                 phones,
                 created,
@@ -161,6 +183,7 @@ fn active_runs(path: &std::path::Path) -> Result<Vec<ActiveRow>, String> {
 }
 #[derive(Default)]
 struct Queue {
+    schedule_selection: Option<String>,
     rows: Vec<ActiveRow>,
     selected: Option<String>,
     error: Option<String>,
@@ -168,6 +191,19 @@ struct Queue {
     next: Option<std::time::Instant>,
 }
 impl Queue {
+    fn follow_selection(&mut self, scheduled: &[Activity]) {
+        let matches_selection =
+            |job: &&Activity| self.schedule_selection.as_deref() == Some(job.selection_key());
+        if let Some(job) = scheduled.iter().find(matches_selection) {
+            if let Some(row) = self.rows.iter().find(|row| row.belongs_to(job)) {
+                self.selected = Some(row.id.clone());
+                self.schedule_selection = None;
+            }
+        } else {
+            self.schedule_selection = None;
+        }
+    }
+
     fn replace(&mut self, rows: Vec<ActiveRow>) {
         self.rows = rows;
         if !self
@@ -178,7 +214,7 @@ impl Queue {
             self.selected = None;
         }
     }
-    fn poll(&mut self, ui: &mut egui::Ui) {
+    fn poll(&mut self, ui: &mut egui::Ui, scheduled: &[Activity]) {
         use std::{sync::mpsc, time::Instant};
         if let Some(rx) = &self.pending {
             match rx.try_recv() {
@@ -203,15 +239,19 @@ impl Queue {
             let (tx, rx) = mpsc::channel();
             self.pending = Some(rx);
             self.next = Some(Instant::now() + Duration::from_secs(2));
+            let jobs: Vec<String> = scheduled
+                .iter()
+                .filter_map(|s| s.fingerprint().map(str::to_owned))
+                .collect();
             std::thread::spawn(move || {
                 let path = super::runner::path();
-                let result = active_runs(&path).and_then(|rows| {
+                let result = active_attempts(&path, &[]).and_then(|rows| {
                     if rows.is_empty() {
                         return Ok(rows);
                     }
                     super::runner::resume(&path)
                         .map_err(|_| "Ошибка восстановления очереди".to_owned())?;
-                    active_runs(&path)
+                    active_attempts(&path, &jobs)
                 });
                 let _ = tx.send(result);
                 ctx.request_repaint();
@@ -231,15 +271,16 @@ impl Queue {
         actions: &mut super::actions::Actions,
         allowed: bool,
         alias: impl Fn(&str) -> String,
-        scheduled: &[[String; 4]],
+        scheduled: &[Activity],
     ) -> Option<String> {
         if allowed {
-            self.poll(ui);
+            self.poll(ui, scheduled);
         }
         if let Some(e) = &self.error {
             ui.colored_label(Color32::LIGHT_RED, e);
             return None;
         }
+        self.follow_selection(scheduled);
         let mut open = false;
         egui::Frame::group(ui.style())
             .fill(ui.visuals().window_fill())
@@ -311,6 +352,7 @@ impl Queue {
                                             let enter = response.has_focus()
                                                 && ui.input(|i| i.key_pressed(egui::Key::Enter));
                                             if response.clicked() || enter {
+                                                self.schedule_selection = None;
                                                 self.selected = Some(row.id.clone());
                                                 open |= response.double_clicked() || enter;
                                             }
@@ -318,12 +360,29 @@ impl Queue {
                                     })
                                 });
                             }
-                            for fields in scheduled {
-                                ui.horizontal(|ui| {
-                                    for (text, w) in fields.iter().zip(widths) {
-                                        ui.add_sized([w, 28.], egui::Label::new(text).truncate())
-                                            .on_hover_text(text);
-                                    }
+                            for job in scheduled {
+                                if self.rows.iter().any(|r| r.belongs_to(job)) {
+                                    continue;
+                                }
+                                let chosen =
+                                    self.schedule_selection.as_deref() == Some(job.selection_key());
+                                ui.push_id(("schedule", job.selection_key()), |ui| {
+                                    ui.horizontal(|ui| {
+                                        for (text, w) in job.cells.iter().zip(widths) {
+                                            let r = ui
+                                                .add_sized(
+                                                    [w, 28.],
+                                                    egui::Button::selectable(chosen, text)
+                                                        .truncate(),
+                                                )
+                                                .on_hover_text(&job.note);
+                                            if r.clicked() {
+                                                self.selected = None;
+                                                self.schedule_selection =
+                                                    Some(job.selection_key().to_owned());
+                                            }
+                                        }
+                                    })
                                 });
                             }
                         });
@@ -334,7 +393,12 @@ impl Queue {
             .iter()
             .find(|r| allowed && Some(&r.id) == self.selected.as_ref());
         ui.horizontal_wrapped(|ui| {
-            if let Some(row) = current {
+            if let Some(job) = scheduled.iter().find(|job| {
+                current.is_some_and(|row| row.belongs_to(job))
+                    || self.schedule_selection.as_deref() == Some(job.selection_key())
+            }) {
+                ui.weak(&job.note);
+            } else if let Some(row) = current {
                 ui.weak(format!("Создан · {}", format_time(row.created)))
                     .on_hover_text(&row.id);
             }
@@ -1589,7 +1653,7 @@ fn target_header(ui: &mut egui::Ui, detail: &RunDetail, t: &TargetInfo, native: 
         if let Some(level)=t.battery{ui.label(format!("Заряд {level}%"));}
         if retryable(detail,t){
             if native {
-                clicked=ui.small_button("Подготовить повтор").on_hover_text("Выберите в Парке только этот телефон. Перед запуском потребуется подтверждение USB.").clicked();
+                clicked=ui.small_button("Подготовить повтор").on_hover_text("Отметьте этот телефон в Парке. Остальные отметки в повтор не попадут. Перед запуском потребуется подтверждение USB.").clicked();
             }else{
                 ui.weak("Повтор доступен из основного журнала Rust");
             }
@@ -1634,7 +1698,11 @@ fn prepare_retry(
         droidhub_core::journal::retry_request(&db, run, serial)
             .map_err(|_| "Повтор этой цели недоступен. Обновите журнал.".to_owned())
     });
-    actions.prepare_retry(request, bindings)
+    let mut target = serde_json::json!({});
+    if let Some(tid) = bindings.get(serial).and_then(|v| v.as_str()) {
+        target[serial] = serde_json::json!(tid);
+    }
+    actions.prepare_retry(request, &target)
 }
 
 fn show_measurements(ui: &mut egui::Ui, target: &TargetInfo) {
@@ -2964,15 +3032,22 @@ fn snapshot_retry_rechecks_current_journal_and_never_dispatches() {
     );
     let mut actions = super::actions::Actions::default();
     let bindings = json!({"a":"3"});
-    for wrong in [
-        json!({"a":"5"}),
-        json!({"b":"4"}),
-        request["bindings"].clone(),
-    ] {
+    for wrong in [json!({"a":"5"}), json!({"b":"4"}), json!({"a":"5","b":"4"})] {
         assert!(prepare_retry(file, "base", "a", &mut actions, &wrong).is_err());
     }
     assert!(prepare_retry(file, "base", "b", &mut actions, &bindings).is_err());
     assert!(prepare_retry(file, "base", "a", &mut actions, &bindings).is_ok());
+    assert!(prepare_retry(file, "base", "a", &mut actions, &request["bindings"]).is_ok());
+    let mut workspace = super::picker::Workspace::default();
+    let mut rows = vec![
+        json!({"serial":"a","transport":"3","usb":"1","status":"ready"}),
+        json!({"serial":"b","transport":"4","usb":"2","status":"ready"}),
+    ];
+    workspace.reset(&rows, &actions.retry_target());
+    assert_eq!(json!(workspace.targets), bindings);
+    rows[0]["transport"] = json!("9");
+    workspace.recheck(&rows);
+    assert!(workspace.targets.is_empty());
     assert!(!actions.busy() && actions.run.is_empty());
     let db = Connection::open(&path).unwrap();
     assert_eq!(
@@ -2999,4 +3074,64 @@ fn detached_request_is_consumed_without_io_in_view_only_mode() {
     assert!(!history.process_snapshot_retry(&mut actions, &serde_json::Value::Null, false));
     assert!(history.detached_retry.is_none());
     assert!(!actions.busy() && actions.message.is_empty());
+}
+
+#[test]
+fn scheduled_selection_resolves_only_the_matching_attempt() {
+    use sha2::{Digest, Sha256};
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("runs.sqlite3");
+    let journal = droidhub_core::journal::Journal::open(&path).unwrap();
+    let config = droidhub_core::schedule::parse(
+        br#"{"schedules":[{"id":"daily","serial":"PHONE","every_seconds":3600}]}"#,
+    )
+    .unwrap();
+    let job = &config.jobs[0];
+    let id = droidhub_core::scheduler::fingerprint(job);
+    let req = serde_json::json!({"scenario":job.scenario,"version":job.version,"params":job.params,"bindings":{"PHONE":"7"}});
+    journal.enqueue("rust-1-1", &req).unwrap();
+    let mut automatic = req.clone();
+    automatic["scheduled"] = true.into();
+    automatic["cli_key"] = format!("schedule-{:x}", Sha256::digest(format!("{id}:i1:0"))).into();
+    journal.enqueue("rust-1-2", &automatic).unwrap();
+    let keys = std::slice::from_ref(&id);
+    assert!(active_attempts(&path, keys)
+        .unwrap()
+        .iter()
+        .all(|r| r.job.is_none()));
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE native_schedule_state(job TEXT PRIMARY KEY,slot TEXT,attempt INTEGER,expires INTEGER,next INTEGER,status TEXT)").unwrap();
+    db.execute(
+        "INSERT INTO native_schedule_state VALUES (?,'i1',0,8000,0,'queued')",
+        [&id],
+    )
+    .unwrap();
+    let activity = Activity {
+        local: Some((id.clone(), job.scenario.clone(), job.serial.clone())),
+        cells: Default::default(),
+        note: "daily".into(),
+    };
+    let mut queue = Queue {
+        schedule_selection: Some(id.clone()),
+        ..Default::default()
+    };
+    queue.replace(active_attempts(&path, keys).unwrap());
+    assert_eq!(
+        queue
+            .rows
+            .iter()
+            .filter(|row| row.belongs_to(&activity))
+            .count(),
+        1
+    );
+    queue.follow_selection(&[activity]);
+    assert_eq!(queue.selected.as_deref(), Some("rust-1-2"));
+    assert!(queue.schedule_selection.is_none());
+    db.execute("UPDATE native_schedule_state SET attempt=1", [])
+        .unwrap();
+    assert!(active_attempts(&path, keys)
+        .unwrap()
+        .iter()
+        .all(|r| r.job.is_none()));
+    assert_eq!(active_runs(&path).unwrap().len(), 2);
 }

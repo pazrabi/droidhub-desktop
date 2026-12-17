@@ -27,7 +27,7 @@ fn now() -> i64 {
         .unwrap_or_default()
         .as_secs() as i64
 }
-fn fingerprint(job: &Job) -> String {
+pub fn fingerprint(job: &Job) -> String {
     let identity = json!([job.id, job.serial, job.scenario, job.version, job.params]);
     format!("{:x}", Sha256::digest(identity.to_string().as_bytes()))
 }
@@ -89,6 +89,20 @@ impl State {
         .optional()
         .map_err(|_| DB)
     }
+}
+/// Read the exact current attempt without initializing a schedule or changing the journal.
+pub fn active_attempt(db: &Connection, fingerprint: &str) -> Option<String> {
+    let state = State::load(db, fingerprint).ok()??;
+    if state.done() {
+        return None;
+    }
+    let request = format!("schedule:{}", key(fingerprint, &state.slot, state.attempt));
+    db.query_row(
+        "SELECT run_id FROM runs WHERE request_id=? AND status IN ('queued','running')",
+        [request],
+        |r| r.get(0),
+    )
+    .ok()
 }
 pub(crate) fn initialize(path: &Path) -> Result<Connection> {
     crate::journal::Journal::open(path).map_err(|_| DB)?;
@@ -498,7 +512,15 @@ mod tests {
             at: 4050,
         };
         assert_eq!(pass.advance(job, &[], |_, _| panic!()).unwrap(), "queued");
+        assert_eq!(
+            active_attempt(&db, &fingerprint(job)).as_deref(),
+            Some("rust-1-2")
+        );
+        let mut other = job.clone();
+        other.params = json!({"min_battery":99});
+        assert!(active_attempt(&db, &fingerprint(&other)).is_none());
         Journal::open(&path).unwrap().cancel("rust-1-2").unwrap();
+        assert!(active_attempt(&db, &fingerprint(job)).is_none());
         assert_eq!(
             pass.advance(job, &[], |_, _| panic!()).unwrap(),
             "cancelled"

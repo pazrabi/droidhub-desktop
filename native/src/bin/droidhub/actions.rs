@@ -109,6 +109,18 @@ impl Actions {
                 .clone();
         }
     }
+    pub(super) fn retry_target(&self) -> std::collections::BTreeMap<String, String> {
+        self.retry
+            .as_ref()
+            .and_then(|req| {
+                serde_json::from_value::<std::collections::BTreeMap<String, String>>(
+                    req["bindings"].clone(),
+                )
+                .ok()
+            })
+            .filter(|targets| targets.len() == 1)
+            .unwrap_or_default()
+    }
     pub(super) fn prepare_retry(
         &mut self,
         req: Result<Value, String>,
@@ -122,7 +134,7 @@ impl Actions {
         self.retry = None;
         let req = req?;
         if req["bindings"] != *bindings {
-            return Err("Выберите в Парке только исходный телефон. После смены USB-транспорта создайте новый запуск.".into());
+            return Err("Отметьте исходный телефон в Парке. После смены USB-транспорта создайте новый запуск.".into());
         }
         super::runner::validate(&req)
             .map_err(|_| "Параметры или версия сохранённого сценария недоступны".to_string())?;
