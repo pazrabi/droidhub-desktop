@@ -71,6 +71,7 @@ fn detached_hub_only_worker_survives_launcher_and_stops_cooperatively() {
         let s = p.json(&["--schedule-status"]);
         assert_eq!(s["running"], true);
         assert!(s.get("generation").is_none());
+        assert!(s.get("plan_stamp").is_none());
         if !s["latest"].is_null() {
             assert_eq!(s["latest"]["hub"], "HUB_UNAVAILABLE");
             assert_eq!(s["latest"]["jobs"], serde_json::json!([]));

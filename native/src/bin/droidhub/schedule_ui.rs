@@ -362,8 +362,11 @@ fn show_verified(ui: &mut egui::Ui, verified: &Verified) {
         });
     }
 }
+type StatusRead = (std::io::Result<(Value, Option<schedule::Config>)>, bool);
 #[derive(Default)]
 struct Background {
+    config: Option<schedule::Config>,
+    reader: Option<std::thread::JoinHandle<StatusRead>>,
     state: Option<Value>,
     refreshed: Option<std::time::Instant>,
     pending: Option<std::thread::JoinHandle<Result<&'static str, &'static str>>>,
@@ -383,7 +386,7 @@ impl Background {
         }
     }
 
-    fn poll(&mut self, ui: &egui::Ui) {
+    fn poll(&mut self, ui: &egui::Ui, verified: Option<&Verified>) {
         if self.pending.as_ref().is_some_and(|job| job.is_finished()) {
             self.message = Some(
                 self.pending
@@ -394,17 +397,45 @@ impl Background {
             );
             self.refreshed = None;
         }
+        if self.reader.is_some()
+            && self
+                .refreshed
+                .is_some_and(|start| start.elapsed() > Duration::from_secs(5))
+        {
+            self.refreshed = None;
+            self.state = None;
+            self.config = None;
+        }
+        if self.reader.as_ref().is_some_and(|job| job.is_finished()) {
+            self.state = None;
+            self.config = None;
+            let result = self.reader.take().unwrap().join().ok();
+            if let Some((snapshot, login)) = result.filter(|_| self.refreshed.is_some()) {
+                self.login = login;
+                if let Ok((state, config)) = snapshot {
+                    self.state = Some(state);
+                    self.config = config;
+                }
+            }
+        }
         let interval = Duration::from_secs(2);
-        if self.refreshed.is_none_or(|t| t.elapsed() >= interval) {
-            self.state = service::status().ok();
-            self.login = service::login_enabled();
+        if self.reader.is_none() && self.refreshed.is_none_or(|t| t.elapsed() >= interval) {
+            let raw = verified.map(|v| v.raw.clone());
+            let ctx = ui.ctx().clone();
+            self.reader = Some(std::thread::spawn(move || {
+                let snapshot = service::desktop_status(raw.as_deref());
+                let login = service::login_enabled();
+                ctx.request_repaint();
+                (snapshot, login)
+            }));
             self.refreshed = Some(std::time::Instant::now());
         }
-        ui.ctx().request_repaint_after(if self.pending.is_some() {
-            Duration::from_millis(150)
-        } else {
-            interval
-        });
+        ui.ctx()
+            .request_repaint_after(if self.pending.is_some() || self.reader.is_some() {
+                Duration::from_millis(150)
+            } else {
+                interval
+            });
     }
 
     fn active(&self) -> bool {
@@ -429,7 +460,10 @@ impl Background {
             ));
             let report = &state["latest"];
             ui.label(progress_summary((!report.is_null()).then_some(report)));
-            show_health(ui, report, None);
+            show_health(ui, report, self.config.as_ref());
+            if self.config.is_none() && state["jobs"].as_u64().unwrap_or(0) > 0 {
+                ui.weak("Чтобы увидеть названия заданий и телефонов, проверьте исходный файл работающего расписания.");
+            }
             for i in 0..state["jobs"].as_u64().unwrap_or(0).min(80) as usize {
                 let row = job_row(Some(report), i);
                 let (label, color) = job_label(row, now_seconds());
@@ -437,7 +471,13 @@ impl Background {
                     .and_then(|v| v["device_index"].as_u64())
                     .map(|n| format!(" · Устройство {n}"))
                     .unwrap_or_default();
-                ui.colored_label(color, format!("Задание {}{device} · {label}", i + 1));
+                let title = self
+                    .config
+                    .as_ref()
+                    .and_then(|cfg| cfg.jobs.get(i))
+                    .map(|job| format!("{} · {}", job.id, scenario_title(&job.scenario)))
+                    .unwrap_or_else(|| format!("Задание {}", i + 1));
+                ui.colored_label(color, format!("{title}{device} · {label}"));
             }
         } else if self.state.is_none() {
             ui.colored_label(
@@ -536,7 +576,7 @@ impl Panel {
 
     pub(super) fn activity(&self, alias: impl Fn(&str) -> String) -> Vec<Activity> {
         let now = now_seconds();
-        if self.bg.active() {
+        if self.bg.active() && self.bg.config.is_none() {
             let state = self.bg.state.as_ref().unwrap();
             let latest = &state["latest"];
             return (0..state["jobs"].as_u64().unwrap_or(0).min(80) as usize)
@@ -567,20 +607,39 @@ impl Panel {
                 })
                 .collect();
         }
-        let Some(config) = &self.running else {
+        let background = self.bg.active();
+        let local_report = self.handle.as_ref().and_then(|h| h.latest());
+        let (config, running, latest) = if background {
+            let report = &self.bg.state.as_ref().unwrap()["latest"];
+            (
+                self.bg.config.as_ref(),
+                true,
+                (!report.is_null()).then_some(report),
+            )
+        } else {
+            (
+                self.running.as_ref().or(self.bg.config.as_ref()),
+                self.handle.as_ref().is_some_and(|h| !h.finished()),
+                local_report.as_ref(),
+            )
+        };
+        let Some(config) = config else {
             return Vec::new();
         };
-        let running = self.handle.as_ref().is_some_and(|h| !h.finished());
-        let latest = self.handle.as_ref().and_then(|h| h.latest());
-        config
-            .jobs
-            .iter()
-            .enumerate()
+        let mut jobs: Vec<_> = config.jobs.iter().enumerate().collect();
+        // Keep the original index for the health report even after sorting the table.
+        let rank = |job: &schedule::Job| match job.period(now, config.zone) {
+            "future" => 1,
+            _ if running => 0,
+            _ => 2,
+        };
+        jobs.sort_by(|(_, a), (_, b)| (rank(a), &a.id).cmp(&(rank(b), &b.id)));
+        jobs.into_iter()
             .filter_map(|(index, job)| {
                 let status = match job.period(now, config.zone) {
                     "ended" => return None,
                     "future" => "Ожидает даты начала",
-                    _ if self.stop_requested && running => "Остановка…",
+                    _ if !background && self.stop_requested && running => "Остановка…",
                     _ if running => "По расписанию",
                     _ => "Планировщик остановлен",
                 };
@@ -590,7 +649,7 @@ impl Panel {
                 );
                 let phone = alias(&job.serial);
                 let mut note = format!("{} · {} · {}", job.id, date_text(job), config.zone);
-                if let Some(row) = job_row(latest.as_ref(), index) {
+                if let Some(row) = job_row(latest, index) {
                     note.push_str(" · ");
                     note.push_str(&job_label(Some(row), now).0);
                 }
@@ -621,9 +680,12 @@ impl Panel {
     }
 
     pub(super) fn badge(&mut self, ui: &mut egui::Ui) -> bool {
-        self.bg.poll(ui);
+        self.bg.poll(ui, self.verified.as_ref());
         let text = match &self.handle {
             _ if self.bg.pending.is_some() => "Расписание: ожидание…".to_owned(),
+            _ if self.bg.state.is_none() && self.bg.reader.is_some() => {
+                "Расписание: проверка…".to_owned()
+            }
             _ if self.bg.state.is_none() => "Расписание: нет связи".to_owned(),
             _ if self.bg.active() => "Расписание: в фоне".to_owned(),
             _ if self.bg.message.is_some_and(|m| m.is_err()) => "Расписание: ошибка".to_owned(),
@@ -743,6 +805,7 @@ impl Panel {
     }
 
     fn reset_check(&mut self) {
+        self.bg.refreshed = None;
         self.bg.approve_login = false;
         self.bg.message = None;
         self.consent = false;
@@ -877,6 +940,67 @@ mod tests {
     use std::fs;
 
     const VALID: &[u8] = br#"{"timezone":"Europe/Samara","schedules":[{"id":"diag","serial":"PHONE","scenario":"usb_diagnostics","params":{"check_frame":true},"every_seconds":3600,"window":["08:00","20:00"],"requires_network":true}]}"#;
+    #[test]
+    fn schedule_order_preserves_the_original_report_index() {
+        let cfg = schedule::parse_autonomy(
+            br#"{"schedules":[
+            {"id":"a","serial":"FUTURE","start_date":"2099-01-01","every_seconds":3600},
+            {"id":"c","serial":"SECOND","every_seconds":3600},
+            {"id":"b","serial":"FIRST","every_seconds":3600},
+            {"id":"d","serial":"ENDED","end_date":"2020-01-01","every_seconds":3600}
+        ]}"#,
+        )
+        .unwrap();
+        let mut panel = Panel::default();
+        panel.bg.config = Some(cfg);
+        panel.bg.state = Some(json!({"running":true,"jobs":4,"latest":{"jobs":[
+            {"index":2,"status":"blocked"},{"index":3,"status":"running"}
+        ]}}));
+        let active = panel.activity(|_| String::new());
+        assert_eq!(
+            active
+                .iter()
+                .map(|r| r.cells[1].as_str())
+                .collect::<Vec<_>>(),
+            ["FIRST", "SECOND", "FUTURE"]
+        );
+        assert!(active[0].note.contains("Выполняется"));
+        panel.bg.state = Some(json!({"running":false}));
+        let stopped = panel.activity(|_| String::new());
+        assert_eq!(
+            stopped
+                .iter()
+                .map(|r| r.cells[1].as_str())
+                .collect::<Vec<_>>(),
+            ["FUTURE", "FIRST", "SECOND"]
+        );
+    }
+    #[test]
+    fn matched_background_job_links_to_local_attempt_and_drops_stale_identity() {
+        let mut panel = Panel::default();
+        let config = schedule::parse_autonomy(VALID).unwrap();
+        let key = scheduler::fingerprint(&config.jobs[0]);
+        panel.bg.config = Some(config);
+        panel.bg.state = Some(json!({"running":true,"jobs":1,"latest":{"jobs":[
+            {"index":1,"device_index":1,"status":"blocked","blockers":["BATTERY_LOW"]}
+        ]}}));
+        let rows = panel.activity(|s| {
+            assert_eq!(s, "PHONE");
+            "Личный".into()
+        });
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].matches(&key, "usb_diagnostics", &["PHONE".into()]));
+        assert_eq!(rows[0].cells[1], "Личный");
+        assert_eq!(rows[0].cells[2], "По расписанию");
+        assert!(rows[0].note.contains("diag"));
+        assert!(rows[0].note.contains("Europe/Samara"));
+        panel.bg.state = Some(json!({"running":false}));
+        let stopped = panel.activity(|_| String::new());
+        assert_eq!(stopped[0].cells[2], "Планировщик остановлен");
+        assert_ne!(stopped[0].note, rows[0].note);
+        panel.bg.config = None;
+        assert!(panel.activity(|_| panic!()).is_empty());
+    }
 
     #[test]
     fn active_table_separates_background_indices_from_local_aliases() {

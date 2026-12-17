@@ -106,17 +106,113 @@ fn snapshot(path: &Path) -> io::Result<Value> {
     }
     Ok(value)
 }
-pub fn status() -> io::Result<Value> {
-    let path = storage_dir().join(STATE);
+fn plan_stamp(generation: &str, raw: &[u8]) -> String {
+    let mut hash = Sha256::new();
+    hash.update(generation.as_bytes());
+    hash.update(raw);
+    format!("{:x}", hash.finalize())
+}
+
+fn active_snapshot(root: &Path) -> io::Result<Value> {
+    let path = root.join(STATE);
     if monitor::running(&path)? {
         let mut v = snapshot(&path)?;
         if monitor::running(&path)? {
-            v.as_object_mut().unwrap().remove("generation");
             v["running"] = true.into();
             return Ok(v);
         }
     }
     Ok(json!({"running":false}))
+}
+
+fn public_state(mut state: Value) -> Value {
+    if let Some(fields) = state.as_object_mut() {
+        fields.remove("generation");
+        fields.remove("plan_stamp");
+    }
+    state
+}
+
+pub fn status() -> io::Result<Value> {
+    active_snapshot(&storage_dir()).map(public_state)
+}
+fn rows_match(state: &Value, plan: &schedule::Config) -> bool {
+    if state["running"] != true {
+        return true;
+    }
+    let devices = &plan.health.devices;
+    if state["jobs"] != plan.jobs.len() || state["devices"] != devices.len() {
+        return false;
+    }
+    let report = &state["latest"];
+    if report.is_null() {
+        return true;
+    }
+    let Some(rows) = report["jobs"].as_array() else {
+        return false;
+    };
+    for (i, row) in rows.iter().enumerate() {
+        let Some(job) = plan.jobs.get(i) else {
+            return false;
+        };
+        let Some(position) = devices.iter().position(|s| s == &job.serial) else {
+            return false;
+        };
+        if row["index"] != i + 1 || row["device_index"] != position + 1 {
+            return false;
+        }
+    }
+    if let Some(health) = report["health"]["devices"].as_array() {
+        if health.len() > devices.len()
+            || health.iter().enumerate().any(|(i, r)| r["index"] != i + 1)
+        {
+            return false;
+        }
+    }
+    true
+}
+
+// Only resolve identities locally. Never use a path from the worker snapshot,
+// and never treat a job count or a device index as proof of identity.
+fn resolve_plan(root: &Path, state: &Value, verified: Option<&[u8]>) -> Option<schedule::Config> {
+    let parse = |raw: &[u8]| {
+        if state["running"] == true {
+            let generation = state["generation"].as_str()?;
+            if generation.is_empty() || state["plan_stamp"] != plan_stamp(generation, raw) {
+                return None;
+            }
+        }
+        schedule::parse_autonomy(raw)
+            .ok()
+            .filter(|config| rows_match(state, config))
+    };
+    if state["running"] == true {
+        if state.get("plan_stamp").and_then(Value::as_str).is_none() {
+            return None;
+        }
+        if let Some(config) = verified.and_then(parse) {
+            return Some(config);
+        }
+    }
+    if let Ok(Some(raw)) = approved(root) {
+        if let Some(config) = parse(&raw) {
+            return Some(config);
+        }
+    }
+    parse(&read(&root.join("autonomy.json")).ok()?)
+}
+
+pub fn desktop_status(verified: Option<&[u8]>) -> io::Result<(Value, Option<schedule::Config>)> {
+    let root = storage_dir();
+    let state = active_snapshot(&root)?;
+    let config = resolve_plan(&root, &state, verified);
+    // Disk reads can outlive a worker. Discard its identities on replacement.
+    let latest = active_snapshot(&root)?;
+    let unchanged = state["generation"] == latest["generation"]
+        && state["plan_stamp"] == latest["plan_stamp"]
+        && state["running"] == latest["running"];
+    let config = config.filter(|c| unchanged && rows_match(&latest, c));
+    Ok((public_state(latest), config))
 }
 pub fn stop() -> io::Result<()> {
     let path = storage_dir().join(STATE);
@@ -208,6 +304,7 @@ pub(crate) fn worker() -> io::Result<()> {
     }
     let mut state = json!({"version":1,"generation":digest(&nonce),"poll_seconds":config.health.poll_seconds,
         "jobs":config.jobs.len(),"devices":config.health.devices.len(),"check_hub":config.check_hub,"telegram":config.telegram,"latest":null});
+    state["plan_stamp"] = json!(plan_stamp(&digest(&nonce), &raw));
     save(&path, &state)?;
     let handle = scheduler::start(config).map_err(error)?;
     lock.try_lock().map_err(|_| error(BUSY))?;
@@ -236,6 +333,65 @@ pub(crate) fn worker() -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    const PLAN: &[u8] = br#"{"schedules":[{"id":"daily","serial":"PHONE","scenario":"readiness","every_seconds":3600}]}"#;
+
+    #[test]
+    fn background_identity_requires_exact_bytes_and_worker_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut state = json!({"running":true,"jobs":1,"devices":1,"generation":"worker1","plan_stamp":plan_stamp("worker1", PLAN)});
+        let matched = resolve_plan(root, &state, Some(PLAN)).unwrap();
+        assert_eq!(matched.jobs[0].serial, "PHONE");
+        let mut report = state.clone();
+        report["latest"] = json!({"jobs":[{"index":1,"device_index":1}]});
+        assert!(rows_match(&report, &matched));
+        report["latest"]["jobs"][0]["device_index"] = json!(2);
+        assert!(!rows_match(&report, &matched));
+        report["latest"] = json!({"jobs":[],"health":{"devices":[{"index":2}]}});
+        assert!(!rows_match(&report, &matched));
+        let other = String::from_utf8(PLAN.to_vec())
+            .unwrap()
+            .replace("PHONE", "OTHER");
+        for raw in [other.as_bytes(), &[PLAN, b" "].concat()] {
+            assert!(resolve_plan(root, &state, Some(raw)).is_none());
+        }
+        let public = public_state(state.clone());
+        assert_eq!(public, json!({"running":true,"jobs":1,"devices":1}));
+        assert!(resolve_plan(root, &public, Some(PLAN)).is_none());
+        state["devices"] = json!(2);
+        assert!(resolve_plan(root, &state, Some(PLAN)).is_none());
+        state["devices"] = json!(1);
+        state["generation"] = json!("worker2");
+        assert!(resolve_plan(root, &state, Some(PLAN)).is_none());
+        assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn reopening_uses_only_an_approved_or_standard_plan_without_starting_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let state = json!({"running":true,"jobs":1,"devices":1,"generation":"g","plan_stamp":plan_stamp("g", PLAN)});
+        let stopped = json!({"running":false});
+        let file = root.join("custom.json");
+        fs::write(&file, PLAN).unwrap();
+        assert!(resolve_plan(root, &state, None).is_none());
+        assert!(resolve_plan(root, &stopped, Some(PLAN)).is_none());
+        arm(root, &file, PLAN).unwrap();
+        for snapshot in [&state, &stopped] {
+            assert_eq!(
+                resolve_plan(root, snapshot, None).unwrap().jobs[0].id,
+                "daily"
+            );
+        }
+        fs::write(&file, [PLAN, b" "].concat()).unwrap();
+        assert!(resolve_plan(root, &state, None).is_none());
+        assert!(resolve_plan(root, &stopped, None).is_none());
+        fs::write(root.join("autonomy.json"), PLAN).unwrap();
+        assert!(resolve_plan(root, &state, None).is_some());
+        assert!(resolve_plan(root, &stopped, None).is_some());
+        assert!(!root.join(STATE).exists());
+        assert!(!root.join("native-runs.sqlite3").exists());
+    }
     use super::*;
     #[test]
     fn login_is_opt_in_and_requires_the_approved_bytes() {
