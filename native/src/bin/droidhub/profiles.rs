@@ -2,7 +2,7 @@
 //!
 //! Модуль показывает и изменяет только таблицу `cascade_profiles` и только по
 //! явному действию пользователя. Секретные поля `vless_template` и `notes`,
-//! изменяются отдельной формой без загрузки прежних значений.
+//! изменяются без загрузки прежних значений.
 //! Каждое изменение выполняется в транзакции и проверяет `updated_at`, чтобы
 //! не перезаписать профиль, изменённый в другом месте.
 
@@ -66,8 +66,10 @@ struct Input {
     country: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct Draft {
+    extra: Extra,
+    active: bool,
     id: Option<String>,
     base: String,
     name: String,
@@ -82,6 +84,8 @@ struct Draft {
 impl Default for Draft {
     fn default() -> Self {
         Self {
+            extra: Extra::default(),
+            active: false,
             id: None,
             base: String::new(),
             name: String::new(),
@@ -98,6 +102,8 @@ impl Default for Draft {
 impl Draft {
     fn from_row(row: &Row) -> Self {
         Self {
+            extra: Extra::default(),
+            active: row.is_active,
             id: Some(row.id.clone()),
             base: row.updated_at.clone(),
             name: row.name.clone(),
@@ -121,9 +127,17 @@ impl Draft {
             name,
             protocol,
             entry_host: clean_host(&self.entry_host)?,
-            entry_port: parse_port(&self.entry_port, "Порт входа")?,
+            entry_port: if self.entry_port.trim().is_empty() {
+                443
+            } else {
+                parse_port(&self.entry_port, "Порт входа")?
+            },
             exit_host: clean_host(&self.exit_host)?,
-            exit_port: parse_port(&self.exit_port, "Порт выхода")?,
+            exit_port: if self.exit_port.trim().is_empty() {
+                8443
+            } else {
+                parse_port(&self.exit_port, "Порт выхода")?
+            },
             country: clean_country(&self.country)?,
         })
     }
@@ -143,16 +157,15 @@ enum Pending {
     },
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Extra {
-    id: String,
     template: zeroize::Zeroizing<String>,
     notes: zeroize::Zeroizing<String>,
     reset_template: bool,
     reset_notes: bool,
 }
 impl Extra {
-    fn save(&self, path: &Path, base: &str) -> Result<(), String> {
+    fn changes(&self) -> Result<(Option<&str>, Option<&str>), String> {
         let template = if self.reset_template {
             Some("")
         } else if self.template.trim().is_empty() {
@@ -167,30 +180,18 @@ impl Extra {
         } else {
             Some(self.notes.as_str())
         };
-        if template.is_none() && notes.is_none() {
-            return Err("Укажите новое значение или отметьте удаление".into());
-        }
         if template.is_some_and(|s| s.len() > 16384 || s.chars().any(char::is_control))
             || notes.is_some_and(|s| s.len() > 65536 || s.contains(char::from(0)))
         {
             return Err("Проверьте длину и формат полей".into());
         }
-        let mut db = open_write(path, false)?;
-        let tx = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|e| db_error(&e))?;
-        let n=tx.execute("UPDATE cascade_profiles SET vless_template=COALESCE(?1,vless_template),notes=COALESCE(?2,notes),updated_at=?3 WHERE id=?4 AND updated_at=?5",rusqlite::params![template,notes,stamp_after(base),self.id,base]).map_err(|_|"Не удалось сохранить поля профиля".to_owned())?;
-        if n != 1 {
-            return Err(stale_message(&tx, &self.id));
-        }
-        tx.commit().map_err(|e| db_error(&e))
+        Ok((template, notes))
     }
 }
-/// Состояние страницы профилей. Ничего не читает и не пишет до нажатия
-/// пользователем «Загрузить», «Обновить» или «Сохранить».
 #[derive(Default)]
 pub struct Profiles {
-    extra: Extra,
+    demo: Option<Connection>,
+    pub(super) changed: bool,
     path: PathBuf,
     loaded: bool,
     rows: Vec<Row>,
@@ -202,6 +203,10 @@ pub struct Profiles {
 }
 
 impl Profiles {
+    pub(super) fn close_editor(&mut self) {
+        self.draft = None;
+        self.pending = None;
+    }
     pub(super) fn preview(ui: &mut egui::Ui) {
         Self::table(ui, &[], None);
         ui.horizontal_wrapped(|ui| {
@@ -249,7 +254,7 @@ impl Profiles {
                                     protocol_title(&row.protocol).to_owned(),
                                     format!("{}:{}", dash(&row.entry_host), row.entry_port),
                                     format!("{}:{}", dash(&row.exit_host), row.exit_port),
-                                    country_value(&row.country).to_owned(),
+                                    dash(&row.country).to_owned(),
                                     if row.is_active { "Да" } else { "Нет" }.to_owned(),
                                 ];
                                 for (value, width) in cells.into_iter().zip(widths) {
@@ -274,22 +279,106 @@ impl Profiles {
         });
         choice
     }
-    pub fn clear_extra(&mut self) {
-        self.extra = Extra::default();
-    }
+
     pub fn show(&mut self, ui: &mut egui::Ui, path: &std::path::Path) {
-        if self.path.as_path() != path {
+        if self.path.as_path() != path || self.demo.is_some() {
+            self.demo = None;
             self.reset(path);
+            if path.is_file() {
+                self.reload();
+            } else {
+                self.loaded = true;
+            }
         }
 
         ui.collapsing("Источник данных", |ui| {
             ui.monospace(path.display().to_string());
             ui.weak("Шаблоны и заметки скрыты. Запись только после подтверждения.");
         });
+        self.content(ui);
+    }
+
+    pub(super) fn demo_active(&self) -> Option<&str> {
+        self.demo.as_ref()?;
+        self.rows
+            .iter()
+            .find(|r| r.is_active)
+            .map(|r| r.name.as_str())
+    }
+
+    pub(super) fn show_demo(&mut self, ui: &mut egui::Ui) {
+        if self.demo.is_none() {
+            self.reset(Path::new(""));
+            match Connection::open_in_memory() {
+                Ok(db) => self.demo = Some(db),
+                Err(_) => {
+                    ui.label("Не удалось открыть демобазу.");
+                    return;
+                }
+            }
+            self.reload();
+        }
+        ui.weak(
+            "Демо · профили хранятся до закрытия приложения. Подключения к серверам отключены.",
+        );
+        self.content(ui);
+    }
+
+    fn content(&mut self, ui: &mut egui::Ui) {
         let mut reload = false;
         let mut create = false;
-        ui.horizontal(|ui| {
-            if ui.button("Загрузить").clicked() {
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(
+                    self.draft.is_none(),
+                    egui::Button::new("Добавить каскад…").fill(Color32::from_rgb(29, 92, 194)),
+                )
+                .clicked()
+            {
+                create = true;
+            }
+            if let Some(row) = self
+                .rows
+                .iter()
+                .find(|row| Some(&row.id) == self.selected.as_ref())
+                .cloned()
+            {
+                if ui.button("Редактировать…").clicked() {
+                    self.draft = Some(Draft::from_row(&row));
+                    self.pending = None;
+                    self.notice = None;
+                    self.error = None;
+                }
+                if ui
+                    .add_enabled(!row.is_active, egui::Button::new("Сделать активным"))
+                    .clicked()
+                {
+                    self.pending = Some(Pending::Activate {
+                        id: row.id.clone(),
+                        name: row.name.clone(),
+                        base: row.updated_at.clone(),
+                    });
+                    self.draft = None;
+                    self.notice = None;
+                    self.error = None;
+                }
+                if ui.button("Удалить").clicked() {
+                    self.pending = Some(Pending::Delete {
+                        id: row.id.clone(),
+                        name: row.name.clone(),
+                        base: row.updated_at.clone(),
+                    });
+                    self.draft = None;
+                    self.notice = None;
+                    self.error = None;
+                }
+            } else {
+                for label in ["Редактировать…", "Сделать активным", "Удалить"]
+                {
+                    ui.add_enabled(false, egui::Button::new(label));
+                }
+            }
+            if !self.loaded && ui.button("Загрузить").clicked() {
                 reload = true;
             }
             if ui
@@ -298,15 +387,10 @@ impl Profiles {
             {
                 reload = true;
             }
-            if ui
-                .add_enabled(self.draft.is_none(), egui::Button::new("Добавить каскад…"))
-                .clicked()
-            {
-                create = true;
-            }
         });
         if reload {
             self.reload();
+            self.changed = self.demo.is_none();
         }
         if create {
             self.draft = Some(Draft::default());
@@ -331,20 +415,35 @@ impl Profiles {
             return;
         }
 
-        if self.pending.is_some() {
-            self.pending_ui(ui);
-        }
-        if self.draft.is_some() {
-            self.draft_ui(ui);
-            return;
-        }
         if self.loaded {
             self.list_ui(ui);
+        }
+        if self.pending.is_some() {
+            let modal =
+                egui::Modal::new("cascade-confirm".into()).show(ui.ctx(), |ui| self.pending_ui(ui));
+            if modal.should_close() {
+                self.pending = None;
+            }
+        }
+        if self.draft.is_some() {
+            egui::Modal::new("cascade-edit".into()).show(ui.ctx(), |ui| {
+                ui.set_width(550.);
+                if ui.input(|i| i.key_pressed(egui::Key::Escape))
+                    && !egui::Popup::is_any_open(ui.ctx())
+                {
+                    self.draft = None;
+                    self.error = None;
+                    return;
+                }
+                self.draft_ui(ui);
+                if let Some(err) = &self.error {
+                    ui.colored_label(Color32::LIGHT_RED, err);
+                }
+            });
         }
     }
 
     fn reset(&mut self, path: &Path) {
-        self.extra = Extra::default();
         self.path = path.to_path_buf();
         self.loaded = false;
         self.rows.clear();
@@ -356,10 +455,13 @@ impl Profiles {
     }
 
     fn reload(&mut self) {
-        self.extra = Extra::default();
         self.error = None;
         self.notice = None;
-        match load(&self.path) {
+        let result = match &self.demo {
+            Some(db) => load_on(db),
+            None => load(&self.path),
+        };
+        match result {
             Ok(rows) => {
                 self.rows = rows;
                 self.loaded = true;
@@ -439,65 +541,8 @@ impl Profiles {
             row.protocol
         ));
         ui.monospace(format!("Страна: {}", country_value(&row.country)));
-        if self.extra.id != row.id {
-            self.extra = Extra {
-                id: row.id.clone(),
-                ..Default::default()
-            };
-        }
-        let mut saved = false;
-        ui.collapsing("Заменить шаблон VLESS или заметки",|ui|{
-            ui.weak("Старые значения скрыты. Пустое поле оставляет значение без изменений. Данные в SQLite не зашифрованы.");
-            ui.horizontal(|ui|{
-                ui.add_enabled(!self.extra.reset_template,egui::TextEdit::singleline(&mut *self.extra.template).password(true).hint_text("Новый шаблон VLESS"));
-                ui.checkbox(&mut self.extra.reset_template,"Удалить шаблон");
-            });
-            ui.add_enabled(!self.extra.reset_notes,egui::TextEdit::multiline(&mut *self.extra.notes).desired_rows(2).hint_text("Новые заметки"));
-            ui.checkbox(&mut self.extra.reset_notes,"Удалить заметки");
-            if ui.button("Сохранить изменения шаблона и заметок").clicked(){
-                match self.extra.save(&self.path,&row.updated_at){Ok(())=>saved=true,Err(e)=>self.error=Some(e)}
-            }
-        });
-        if saved {
-            self.reload();
-            if self.error.is_none() {
-                self.notice = Some("Профиль обновлён".into());
-            }
-            return;
-        }
         ui.weak(format!("Обновлено: {}", row.updated_at));
         ui.add_space(6.);
-        ui.horizontal(|ui| {
-            if ui.button("Изменить").clicked() {
-                self.draft = Some(Draft::from_row(&row));
-                self.pending = None;
-                self.notice = None;
-                self.error = None;
-            }
-            if ui
-                .add_enabled(!row.is_active, egui::Button::new("Активировать"))
-                .clicked()
-            {
-                self.pending = Some(Pending::Activate {
-                    id: row.id.clone(),
-                    name: row.name.clone(),
-                    base: row.updated_at.clone(),
-                });
-                self.draft = None;
-                self.notice = None;
-                self.error = None;
-            }
-            if ui.button("Удалить").clicked() {
-                self.pending = Some(Pending::Delete {
-                    id: row.id.clone(),
-                    name: row.name.clone(),
-                    base: row.updated_at.clone(),
-                });
-                self.draft = None;
-                self.notice = None;
-                self.error = None;
-            }
-        });
         if row.is_active {
             ui.weak("Профиль уже активен. Активным может быть только один профиль.");
         }
@@ -510,80 +555,96 @@ impl Profiles {
             let Some(draft) = self.draft.as_mut() else {
                 return;
             };
+            ui.heading("Профиль каскада / сервера");
             ui.separator();
-            ui.label(
-                RichText::new(if draft.id.is_some() {
-                    "Изменение профиля"
-                } else {
-                    "Новый профиль"
-                })
-                .strong()
-                .size(16.),
-            );
-            ui.weak(
-                "Меняются только название, протокол, хосты, порты и страна. Шаблон VLESS, заметки и привязки устройств не читаются и не изменяются.",
-            );
-            egui::Grid::new("profile_draft")
-                .num_columns(2)
-                .spacing([12., 7.])
+            egui::ScrollArea::vertical()
+                .max_height((ui.ctx().screen_rect().height() - 190.).max(130.))
                 .show(ui, |ui| {
-                    ui.label("Название");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut draft.name)
-                            .hint_text("Например, Нидерланды")
-                            .desired_width(340.),
-                    );
-                    ui.end_row();
+                    egui::Grid::new("profile_draft")
+                        .num_columns(2)
+                        .spacing([12., 7.])
+                        .show(ui, |ui| {
+                            ui.label("Название");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut draft.name)
+                                    .hint_text("Например, Нидерланды")
+                                    .desired_width(340.),
+                            );
+                            ui.end_row();
 
-                    ui.label("Протокол");
-                    egui::ComboBox::from_id_salt("profile_protocol")
-                        .selected_text(protocol_title(&draft.protocol))
-                        .show_ui(ui, |ui| {
-                            for protocol in PROTOCOLS {
-                                ui.selectable_value(
-                                    &mut draft.protocol,
-                                    protocol.to_owned(),
-                                    protocol_title(protocol),
-                                );
-                            }
+                            ui.label("Протокол");
+                            egui::ComboBox::from_id_salt("profile_protocol")
+                                .selected_text(protocol_title(&draft.protocol))
+                                .show_ui(ui, |ui| {
+                                    for protocol in PROTOCOLS {
+                                        ui.selectable_value(
+                                            &mut draft.protocol,
+                                            protocol.to_owned(),
+                                            protocol_title(protocol),
+                                        );
+                                    }
+                                });
+                            ui.end_row();
+
+                            ui.label("Мост (Entry host)");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut draft.entry_host)
+                                    .hint_text("Имя или IP без схемы")
+                                    .desired_width(340.),
+                            );
+                            ui.end_row();
+
+                            ui.label("Порт моста");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut draft.entry_port)
+                                    .desired_width(90.),
+                            );
+                            ui.end_row();
+
+                            ui.label("Выход (Exit host)");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut draft.exit_host)
+                                    .hint_text("Имя или IP без схемы")
+                                    .desired_width(340.),
+                            );
+                            ui.end_row();
+
+                            ui.label("Порт выхода");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut draft.exit_port).desired_width(90.),
+                            );
+                            ui.end_row();
+
+                            ui.label("Страна выхода");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut draft.country)
+                                    .hint_text("NL, DE, US или ANY_FOREIGN")
+                                    .desired_width(200.),
+                            );
+                            ui.end_row();
+                            ui.label("Шаблон VLESS (опц.)");
+                            ui.add_enabled(!draft.extra.reset_template,egui::TextEdit::singleline(&mut *draft.extra.template).password(true).desired_width(340.));
+                            ui.end_row();
+                            ui.label("Заметки");
+                            ui.add_enabled(!draft.extra.reset_notes,egui::TextEdit::multiline(&mut *draft.extra.notes).desired_rows(2).desired_width(340.));
+                            ui.end_row();
                         });
-                    ui.end_row();
-
-                    ui.label("Хост входа");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut draft.entry_host)
-                            .hint_text("Имя или IP без схемы")
-                            .desired_width(340.),
-                    );
-                    ui.end_row();
-
-                    ui.label("Порт входа");
-                    ui.add(egui::TextEdit::singleline(&mut draft.entry_port).desired_width(90.));
-                    ui.end_row();
-
-                    ui.label("Хост выхода");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut draft.exit_host)
-                            .hint_text("Имя или IP без схемы")
-                            .desired_width(340.),
-                    );
-                    ui.end_row();
-
-                    ui.label("Порт выхода");
-                    ui.add(egui::TextEdit::singleline(&mut draft.exit_port).desired_width(90.));
-                    ui.end_row();
-
-                    ui.label("Страна");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut draft.country)
-                            .hint_text("NL, DE, US или ANY_FOREIGN")
-                            .desired_width(200.),
-                    );
-                    ui.end_row();
+                        if draft.id.is_some(){
+                            ui.weak("Сохранённые шаблон и заметки скрыты. Оставьте поля пустыми, чтобы сохранить их.");
+                            ui.horizontal(|ui|{
+                                ui.checkbox(&mut draft.extra.reset_template,"Удалить шаблон");
+                                ui.checkbox(&mut draft.extra.reset_notes,"Удалить заметки");
+                            });
+                        }
+                        ui.weak(if self.demo.is_some(){"Демо · используйте только вымышленные значения."}else{"Шаблон и заметки хранятся в SQLite без шифрования."});
                 });
+            ui.checkbox(&mut draft.active, "Сделать активным каскадом по умолчанию");
             ui.add_space(6.);
             ui.horizontal(|ui| {
-                if ui.button("Сохранить").clicked() {
+                if ui
+                    .add(egui::Button::new("Сохранить").fill(Color32::from_rgb(29, 92, 194)))
+                    .clicked()
+                {
                     save = true;
                 }
                 if ui.button("Отмена").clicked() {
@@ -605,6 +666,21 @@ impl Profiles {
         }
     }
 
+    fn write<T>(
+        &mut self,
+        create: bool,
+        op: impl FnOnce(&mut Connection) -> Result<T, String>,
+    ) -> Result<T, String> {
+        if let Some(db) = &mut self.demo {
+            return op(db);
+        }
+        let result = op(&mut open_write(&self.path, create)?);
+        if result.is_ok() {
+            self.changed = true;
+        }
+        result
+    }
+
     fn save(&mut self, draft: Draft) {
         let input = match draft.input() {
             Ok(input) => input,
@@ -614,12 +690,14 @@ impl Profiles {
                 return;
             }
         };
+        if let Err(message) = draft.extra.changes() {
+            self.error = Some(message);
+            return;
+        }
         let created = draft.id.is_none();
-        let path = self.path.clone();
-        let outcome = match &draft.id {
-            Some(id) => update(&path, id, &draft.base, &input).map(|()| Some(id.clone())),
-            None => create(&path, &input).map(Some),
-        };
+        let outcome = self
+            .write(created, |db| save_on(db, &draft, &input))
+            .map(Some);
         match outcome {
             Ok(target) => {
                 self.draft = None;
@@ -692,12 +770,12 @@ impl Profiles {
             return;
         }
         let result = match &pending {
-            Pending::Activate { id, base, .. } => {
-                activate(&self.path, id, base).map(|()| "Профиль активирован.".to_owned())
-            }
-            Pending::Delete { id, base, .. } => {
-                delete(&self.path, id, base).map(|()| "Профиль удалён.".to_owned())
-            }
+            Pending::Activate { id, base, .. } => self
+                .write(false, |db| activate_on(db, id, base))
+                .map(|()| "Профиль активирован.".to_owned()),
+            Pending::Delete { id, base, .. } => self
+                .write(false, |db| delete_on(db, id, base))
+                .map(|()| "Профиль удалён.".to_owned()),
         };
         self.pending = None;
         match result {
@@ -891,8 +969,10 @@ fn open_write(path: &Path, create: bool) -> Result<Connection, String> {
 /// Читает только безопасные поля. `vless_template`, `notes` и привязки
 /// устройств в запрос не попадают.
 fn load(path: &Path) -> Result<Vec<Row>, String> {
-    let conn = open_read(path)?;
-    if !has_table(&conn, TABLE)? {
+    load_on(&open_read(path)?)
+}
+fn load_on(conn: &Connection) -> Result<Vec<Row>, String> {
+    if !has_table(conn, TABLE)? {
         return Ok(Vec::new());
     }
     let mut statement = conn
@@ -926,14 +1006,78 @@ fn load(path: &Path) -> Result<Vec<Row>, String> {
     Ok(collected)
 }
 
+#[cfg(test)]
 fn create(path: &Path, input: &Input) -> Result<String, String> {
-    let mut conn = open_write(path, true)?;
+    save_on(&mut open_write(path, true)?, &Draft::default(), input)
+}
+
+#[cfg(test)]
+fn update(path: &Path, id: &str, base: &str, input: &Input) -> Result<(), String> {
+    let row = load(path)?
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or_else(not_found)?;
+    let mut draft = Draft::from_row(&row);
+    draft.base = base.into();
+    save_on(&mut open_write(path, false)?, &draft, input).map(drop)
+}
+
+fn save_on(conn: &mut Connection, draft: &Draft, input: &Input) -> Result<String, String> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|error| db_error(&error))?;
+        .map_err(|e| db_error(&e))?;
+    let id = if let Some(id) = &draft.id {
+        update_row(&tx, id, &draft.base, input)?;
+        id.clone()
+    } else {
+        insert_row(&tx, input)?
+    };
+    if draft.active {
+        deactivate_others(&tx, &id)?;
+    }
+    let (template, notes) = draft.extra.changes()?;
+    let count = tx
+        .execute(
+            "UPDATE cascade_profiles SET is_active=?1,vless_template=COALESCE(?3,vless_template),notes=COALESCE(?4,notes) WHERE id=?2",
+            rusqlite::params![draft.active, &id,template,notes],
+        )
+        .map_err(|e| db_error(&e))?;
+    if count != 1 {
+        return Err(stale());
+    }
+    tx.commit().map_err(|e| db_error(&e))?;
+    Ok(id)
+}
+
+fn deactivate_others(tx: &Transaction<'_>, id: &str) -> Result<(), String> {
+    let mut q = tx
+        .prepare("SELECT id,updated_at FROM cascade_profiles WHERE is_active<>0 AND id<>?1")
+        .map_err(|e| db_error(&e))?;
+    let rows = q
+        .query_map([id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })
+        .map_err(|e| db_error(&e))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| db_error(&e))?;
+    for (other, stamp) in rows {
+        let n = tx
+            .execute(
+                "UPDATE cascade_profiles SET is_active=0,updated_at=?1 WHERE id=?2",
+                rusqlite::params![stamp_after(&stamp), other],
+            )
+            .map_err(|e| db_error(&e))?;
+        if n != 1 {
+            return Err(stale());
+        }
+    }
+    Ok(())
+}
+
+fn insert_row(tx: &Transaction<'_>, input: &Input) -> Result<String, String> {
     tx.execute(CREATE_TABLE, [])
         .map_err(|error| db_error(&error))?;
-    let id = unique_id(&tx)?;
+    let id = unique_id(tx)?;
     let updated_at = utc_now();
     tx.execute(
         "INSERT INTO cascade_profiles (
@@ -953,17 +1097,12 @@ fn create(path: &Path, input: &Input) -> Result<String, String> {
         ],
     )
     .map_err(|error| db_error(&error))?;
-    tx.commit().map_err(|error| db_error(&error))?;
     Ok(id)
 }
 
 /// Обновляет только безопасные поля и не трогает `is_active`,
 /// `vless_template` и `notes`.
-fn update(path: &Path, id: &str, base: &str, input: &Input) -> Result<(), String> {
-    let mut conn = open_write(path, false)?;
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|error| db_error(&error))?;
+fn update_row(tx: &Transaction<'_>, id: &str, base: &str, input: &Input) -> Result<(), String> {
     if !has_table(&tx, TABLE)? {
         return Err(not_found());
     }
@@ -991,23 +1130,22 @@ fn update(path: &Path, id: &str, base: &str, input: &Input) -> Result<(), String
     if changed == 0 {
         return Err(stale_message(&tx, id));
     }
-    tx.commit().map_err(|error| db_error(&error))
+    Ok(())
 }
 
 /// Активирует профиль и снимает активность с остальных в одной транзакции.
+#[cfg(test)]
 fn activate(path: &Path, id: &str, base: &str) -> Result<(), String> {
-    let mut conn = open_write(path, false)?;
+    activate_on(&mut open_write(path, false)?, id, base)
+}
+fn activate_on(conn: &mut Connection, id: &str, base: &str) -> Result<(), String> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|error| db_error(&error))?;
     if !has_table(&tx, TABLE)? {
         return Err(not_found());
     }
-    tx.execute(
-        "UPDATE cascade_profiles SET is_active = 0 WHERE is_active <> 0 AND id <> ?1",
-        [id],
-    )
-    .map_err(|error| db_error(&error))?;
+    deactivate_others(&tx, id)?;
     let updated_at = stamp_after(base);
     let changed = tx
         .execute(
@@ -1044,8 +1182,11 @@ fn activate(path: &Path, id: &str, base: &str) -> Result<(), String> {
 
 /// Удаляет только профиль без привязок к устройствам и только если
 /// `updated_at` не изменился.
+#[cfg(test)]
 fn delete(path: &Path, id: &str, base: &str) -> Result<(), String> {
-    let mut conn = open_write(path, false)?;
+    delete_on(&mut open_write(path, false)?, id, base)
+}
+fn delete_on(conn: &mut Connection, id: &str, base: &str) -> Result<(), String> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|error| db_error(&error))?;
@@ -1240,13 +1381,11 @@ mod tests {
     fn extra_update_preserves_unedited_fields_and_checks_revision() {
         let (_dir, path) = fixture();
         let row = load(&path).unwrap().remove(0);
-        let mut extra = Extra {
-            id: row.id.clone(),
-            ..Default::default()
-        };
-        extra.notes.push_str("updated");
-        extra.save(&path, &row.updated_at).unwrap();
-        assert!(extra.save(&path, &row.updated_at).is_err());
+        let mut draft = Draft::from_row(&row);
+        draft.extra.notes.push_str("updated");
+        let mut conn = open_write(&path, false).unwrap();
+        save_on(&mut conn, &draft, &draft.input().unwrap()).unwrap();
+        assert!(save_on(&mut conn, &draft, &draft.input().unwrap()).is_err());
         let db = open_read(&path).unwrap();
         let read = || {
             db.query_row(
@@ -1257,11 +1396,9 @@ mod tests {
             .unwrap()
         };
         assert_eq!(read(), ("vless://SECRET-TEMPLATE".into(), "updated".into()));
-        extra.notes.clear();
-        extra.reset_template = true;
-        extra
-            .save(&path, &load(&path).unwrap()[0].updated_at)
-            .unwrap();
+        let mut draft = Draft::from_row(&load(&path).unwrap()[0]);
+        draft.extra.reset_template = true;
+        save_on(&mut conn, &draft, &draft.input().unwrap()).unwrap();
         assert_eq!(read(), ("".into(), "updated".into()));
     }
 
@@ -1581,7 +1718,7 @@ mod tests {
         assert!(draft.input().is_err());
         draft.entry_port = "443".to_owned();
         draft.exit_port = "  ".to_owned();
-        assert!(draft.input().is_err());
+        assert_eq!(draft.input().unwrap().exit_port, 8443);
         draft.exit_port = "8443".to_owned();
         draft.name = "  ".to_owned();
         assert!(draft.input().is_err());
@@ -1662,4 +1799,71 @@ mod tests {
         assert!(second.chars().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(first, second);
     }
+}
+
+#[test]
+fn demo_profile_switch_invalidates_old_editor_and_never_opens_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut profiles = Profiles {
+        demo: Some(Connection::open_in_memory().unwrap()),
+        path: dir.path().join("unused.sqlite3"),
+        ..Default::default()
+    };
+    let active = |name: &str| Draft {
+        active: true,
+        name: name.into(),
+        entry_port: "".into(),
+        exit_port: " ".into(),
+        ..Default::default()
+    };
+    profiles.save(active("Первый"));
+    let stale = Draft::from_row(&profiles.rows[0]);
+    assert_eq!(profiles.demo_active(), Some("Первый"));
+    assert_eq!(
+        (profiles.rows[0].entry_port, profiles.rows[0].exit_port),
+        (443, 8443)
+    );
+    profiles.save(active("Второй"));
+    assert_eq!(profiles.demo_active(), Some("Второй"));
+    profiles.save(stale);
+    assert!(profiles.error.is_some());
+    profiles.reload();
+    assert_eq!(profiles.demo_active(), Some("Второй"));
+    assert_eq!(profiles.rows.iter().filter(|r| r.is_active).count(), 1);
+    let mut off = Draft::from_row(&profiles.rows[0]);
+    off.active = false;
+    profiles.save(off);
+    assert!(profiles.demo_active().is_none());
+    let row = profiles.rows[0].clone();
+    profiles
+        .write(false, |db| activate_on(db, &row.id, &row.updated_at))
+        .unwrap();
+    profiles.reload();
+    assert_eq!(profiles.demo_active(), Some(row.name.as_str()));
+    let updated = profiles.rows[0].clone();
+    profiles
+        .write(false, |db| delete_on(db, &updated.id, &updated.updated_at))
+        .unwrap();
+    profiles.reload();
+    assert_eq!(profiles.rows.len(), 1);
+    assert!(!profiles.changed && !profiles.path.exists());
+}
+
+#[test]
+fn profile_activation_failure_rolls_back_insert_and_active_flag() {
+    let mut db = Connection::open_in_memory().unwrap();
+    let mut draft = Draft {
+        name: "A".into(),
+        active: true,
+        ..Default::default()
+    };
+    save_on(&mut db, &draft, &draft.input().unwrap()).unwrap();
+    let before = load_on(&db).unwrap();
+    db.execute_batch("CREATE TRIGGER reject_active BEFORE UPDATE OF is_active ON cascade_profiles WHEN NEW.is_active=1 BEGIN SELECT RAISE(ABORT,'test'); END;").unwrap();
+    draft.name = "B".into();
+    assert!(save_on(&mut db, &draft, &draft.input().unwrap()).is_err());
+    let after = load_on(&db).unwrap();
+    assert_eq!(after.len(), 1);
+    assert!(after[0].is_active);
+    assert_eq!(before[0].updated_at, after[0].updated_at);
 }

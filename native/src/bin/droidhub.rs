@@ -475,9 +475,9 @@ impl Park {
         if !self.actions.message.is_empty() {
             ui.label(&self.actions.message);
         }
+        if self.page != 2 { self.profiles.close_editor(); }
         if self.page != 2 || !allowed {
             self.binding_editor = Default::default();
-            self.profiles.clear_extra();
             self.connectivity = Default::default();
         }
         if self.page != 3 {
@@ -729,7 +729,7 @@ impl Park {
                 }
                 2 => {
                     let devices = self.network_targets();
-                    if self.network.header(ui, allowed, !devices.is_empty() && !self.connectivity.busy()) && allowed {
+                    if self.network.header(ui, allowed, !devices.is_empty() && !self.connectivity.busy(),self.profiles.demo_active()) && allowed {
                         self.connectivity.check_all(&devices, &self.network_selected);
                     }
                     let height = ui.available_height();
@@ -740,6 +740,12 @@ impl Park {
                             if self.network.cascades_tab {
                                 if allowed {
                                     self.profiles.show(ui, &path);
+                                    if std::mem::take(&mut self.profiles.changed) {
+                                        self.network.refresh_main();
+                                        ui.ctx().request_repaint();
+                                    }
+                                } else if self.demo && self.snapshot.is_none() && self.pilot_end.is_none() {
+                                    self.profiles.show_demo(ui);
                                 } else {
                                     profiles::Profiles::preview(ui);
                                 }

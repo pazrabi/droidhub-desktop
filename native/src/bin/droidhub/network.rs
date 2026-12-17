@@ -262,7 +262,13 @@ impl Network {
         }
     }
 
-    pub(super) fn header(&mut self, ui: &mut egui::Ui, allowed: bool, can_scan: bool) -> bool {
+    pub(super) fn header(
+        &mut self,
+        ui: &mut egui::Ui,
+        allowed: bool,
+        can_scan: bool,
+        demo_active: Option<&str>,
+    ) -> bool {
         if !allowed {
             self.check = None;
         }
@@ -283,7 +289,11 @@ impl Network {
                 );
                 ui.weak(format!(
                     "Активный каскад: {}",
-                    active.map_or("не задан", |c| c.name.as_str())
+                    if allowed {
+                        active.map_or("не задан", |c| c.name.as_str())
+                    } else {
+                        demo_active.unwrap_or("не задан")
+                    }
                 ));
             });
             ui.horizontal_wrapped(|ui| {
@@ -361,9 +371,6 @@ impl Network {
 
     pub fn show(&mut self, ui: &mut egui::Ui, allowed: bool) {
         if !allowed {
-            if self.cascades_tab {
-                ui.weak("Профили каскадов доступны в рабочем режиме.");
-            }
             return;
         }
         if self.loaded {
