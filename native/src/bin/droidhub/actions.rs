@@ -12,6 +12,7 @@ pub struct Actions {
     retry: Option<Value>,
 
     pub(super) run: String,
+    pub(super) report: Option<Box<super::history::History>>,
     workspace: bool,
     index: usize,
     params: Value,
@@ -19,6 +20,13 @@ pub struct Actions {
 }
 
 impl Actions {
+    pub(super) fn open_report(&mut self, report: super::history::History) {
+        self.invalidate_plan();
+        self.workspace = false;
+        self.retry = None;
+        self.message.clear();
+        self.report = Some(Box::new(report));
+    }
     pub(super) fn invalidate_plan(&mut self) {
         self.checked_at = None;
         if self.preparing.is_some() {
@@ -65,6 +73,7 @@ impl Actions {
             self.plan = Some(answer);
         } else if let Some(id) = answer["run_id"].as_str() {
             self.run = id.into();
+            self.open_report(super::history::History::following(id));
             self.retry = None;
             self.message = "Запуск зарегистрирован".into();
         } else if let Some(status) = answer["status"].as_str() {
@@ -122,6 +131,7 @@ impl Actions {
             .iter()
             .position(|row| row["id"] == req["scenario"] && row["version"] == req["version"])
             .ok_or("Версия сценария недоступна")?;
+        self.report = None;
         self.workspace = true;
         self.index = index;
         self.params = req["params"].clone();
@@ -142,6 +152,7 @@ impl Actions {
     }
     fn choose(&mut self, index: usize) {
         self.invalidate_plan();
+        self.report = None;
         self.workspace = true;
         self.retry = None;
         self.index = index;
@@ -298,25 +309,6 @@ impl Actions {
             ));
             self.submit(ui, req);
         }
-        if !self.run.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Последний запуск");
-                ui.monospace(&self.run);
-                if ui
-                    .add_enabled(!self.busy(), egui::Button::new("Отменить этот запуск"))
-                    .on_hover_text("Запросить отмену указанного запуска")
-                    .clicked()
-                {
-                    self.submit(ui, json!({"op":"cancel","run_id":self.run}));
-                }
-                if ui
-                    .add_enabled(!self.busy(), egui::Button::new("Проверить статус"))
-                    .clicked()
-                {
-                    self.submit(ui, json!({"op":"status","run_id":self.run}));
-                }
-            });
-        }
     }
 }
 
@@ -388,4 +380,19 @@ fn scope_cannot_survive_edits_timeout_or_late_reply() {
     actions.check_scope(&changed, true);
     actions.poll();
     assert!(!actions.busy() && actions.plan.is_none());
+}
+
+#[test]
+fn registration_opens_report_once_and_catalog_replaces_it() {
+    let mut actions = Actions::default();
+    actions.choose_phone_diagnostics();
+    let (tx, rx) = mpsc::channel();
+    actions.pending = Some(rx);
+    tx.send(json!({"run_id":"rust-10-1"})).unwrap();
+    actions.poll();
+    assert!(actions.report.is_some() && actions.workspace_title().is_none());
+    assert_eq!(actions.run, "rust-10-1");
+    actions.choose_phone_diagnostics();
+    actions.poll();
+    assert!(actions.report.is_none() && actions.workspace_title().is_some());
 }

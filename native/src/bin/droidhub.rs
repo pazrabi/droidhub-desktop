@@ -393,7 +393,7 @@ impl eframe::App for Park {
 impl Park {
     fn content(&mut self, ui: &mut egui::Ui, title: &str, allowed: bool) {
         let ctx = ui.ctx().clone();
-        if self.page != 1 || self.scripts_tab != 3 {
+        if self.page != 1 || self.scripts_tab != 3 || self.actions.report.is_some() {
             self.picker = None;
         }
         if let Some(picker) = &mut self.picker {
@@ -485,7 +485,13 @@ impl Park {
                         {
                             ui.selectable_value(&mut self.scripts_tab, i, *name);
                         }
-                        if let Some(title) = self.actions.workspace_title() {
+                        if let Some(title) = self
+                            .actions
+                            .report
+                            .as_ref()
+                            .map(|r| r.report_title())
+                            .or_else(|| self.actions.workspace_title())
+                        {
                             ui.selectable_value(&mut self.scripts_tab, 3, title);
                         }
                     });
@@ -502,7 +508,7 @@ impl Park {
                                 });
                                 if allowed {
                                     if self.history.active(ui, &mut self.actions) {
-                                        self.scripts_tab = 2;
+                                        self.scripts_tab = 3;
                                     }
                                     self.schedule.show(ui);
                                 } else {
@@ -516,6 +522,17 @@ impl Park {
                                         self.workspace.reset(&self.rows, &self.selected);
                                     }
                                     self.scripts_tab = 3;
+                                }
+                            }
+                            3 if self.actions.report.is_some() => {
+                                let mut report = self.actions.report.take().unwrap();
+                                let close = report.render_report(ui, &mut self.actions, allowed);
+                                self.history.transfer_report_requests(&mut report);
+                                if close {
+                                    self.actions.message.clear();
+                                    self.scripts_tab = 1;
+                                } else {
+                                    self.actions.report = Some(report);
                                 }
                             }
                             3 => {
@@ -551,7 +568,9 @@ impl Park {
                             }
                             _ => {
                                 if self.history.show(ui, &mut self.actions, &bindings, allowed) {
-                                    self.workspace.reset(&self.rows, &self.selected);
+                                    if self.actions.report.is_none() {
+                                        self.workspace.reset(&self.rows, &self.selected);
+                                    }
                                     self.scripts_tab = 3;
                                 }
                                 if self.history.has_selection()

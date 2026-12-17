@@ -182,7 +182,7 @@ impl Queue {
                             ));
                             if ui
                                 .small_button(&row.id)
-                                .on_hover_text("Открыть цели и события")
+                                .on_hover_text("Открыть отчёт запуска")
                                 .clicked()
                             {
                                 selected = Some(row.id.clone());
@@ -207,6 +207,119 @@ impl Queue {
 }
 
 impl History {
+    pub(super) fn transfer_report_requests(&mut self, view: &mut Self) {
+        if let Some(snapshot) = view.detached.take() {
+            self.detached = Some(snapshot);
+            self.detached_native = view.detached_native;
+        }
+        if let Some(request) = view.detached_retry.take() {
+            self.detached_retry = Some(request);
+        }
+    }
+    pub(super) fn following(id: &str) -> Self {
+        Self {
+            path: super::runner::path().to_string_lossy().into_owned(),
+            selected_run_id: Some(id.into()),
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn report_title(&self) -> &str {
+        self.detail
+            .as_ref()
+            .map_or("Отчёт запуска", |d| scenario_title(&d.scenario))
+    }
+
+    pub(super) fn render_report(
+        &mut self,
+        ui: &mut egui::Ui,
+        actions: &mut super::actions::Actions,
+        allowed: bool,
+    ) -> bool {
+        self.poll_active(ui.ctx());
+        let Some(id) = self.selected_run_id.clone() else {
+            return true;
+        };
+        let native = allowed && std::path::Path::new(&self.path) == super::runner::path();
+        let mut new_run = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.heading("Отчёт запуска");
+            new_run = ui.button("Новый запуск").clicked();
+            if let Some(detail) = &self.detail {
+                if ui.button("В отдельном окне").clicked() {
+                    self.detached = Some(detail.clone());
+                    self.detached_native = native;
+                    ui.ctx().request_repaint();
+                }
+            }
+        });
+        if new_run {
+            return true;
+        }
+        if let Some(message) = &self.error {
+            ui.label(message);
+            if ui
+                .add_enabled(
+                    self.pending.is_none(),
+                    egui::Button::new("Повторить чтение"),
+                )
+                .clicked()
+            {
+                self.fetch_latest(ui.ctx(), id.clone());
+            }
+        }
+        let Some(detail) = &self.detail else {
+            if self.pending.is_none() && self.error.is_none() {
+                self.fetch_latest(ui.ctx(), id);
+            }
+            if self.pending.is_some() {
+                ui.weak("Загрузка отчёта…");
+            }
+            return false;
+        };
+        let active = matches!(detail.status.as_str(), "queued" | "running");
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(status_color(&detail.status), status_title(&detail.status));
+            ui.label(format_time(detail.created_at));
+            ui.monospace(&id);
+            if native
+                && active
+                && ui
+                    .add_enabled(!actions.busy(), egui::Button::new("Отменить запуск"))
+                    .clicked()
+            {
+                actions.submit(ui, serde_json::json!({"op":"cancel","run_id":id}));
+            }
+        });
+        if let Some(n) = detail.excluded.filter(|n| *n > 0) {
+            ui.label(format!("Исключено устройств: {n}"));
+        }
+        ui.strong(summary(detail));
+        if active && !detail.targets.is_empty() {
+            let done = detail
+                .targets
+                .iter()
+                .filter(|t| !matches!(t.status.as_str(), "queued" | "running"))
+                .count();
+            let total = detail.targets.len();
+            ui.add(
+                egui::ProgressBar::new(done as f32 / total as f32)
+                    .text(format!("Выполнено {done} из {total}")),
+            );
+        }
+        manual_note(ui, detail);
+        for target in &detail.targets {
+            ui.separator();
+            ui.push_id((&id, &target.device_id), |ui| {
+                if target_header(ui, detail, target, native) {
+                    self.detached_retry = Some((id.clone(), target.device_id.clone()));
+                }
+                show_measurements(ui, target);
+            });
+        }
+        false
+    }
+
     pub(super) fn active(
         &mut self,
         ui: &mut egui::Ui,
@@ -216,12 +329,7 @@ impl History {
             self.queue.next = None;
         }
         if let Some(id) = self.queue.show(ui, actions) {
-            self.initialized = true;
-            self.followed = actions.run.clone();
-            self.path = super::runner::path().to_string_lossy().into_owned();
-            self.search.clear();
-            self.load();
-            self.select_run(&id);
+            actions.open_report(Self::following(&id));
             return true;
         }
         if self.queue.rows.is_empty() && self.queue.error.is_none() {
@@ -423,6 +531,7 @@ impl History {
         }
 
         ui.separator();
+        let mut open_report = false;
         let mut retry = None;
         let mut event_page = None;
         let native = allowed && std::path::Path::new(&self.path) == super::runner::path();
@@ -440,6 +549,13 @@ impl History {
             }
             ui.horizontal_wrapped(|ui| {
                 ui.strong(summary(detail));
+                if ui.button("Отчёт запуска").clicked() {
+                    let mut view = Self::following(&detail.run_id);
+                    view.path = self.path.clone();
+                    actions.open_report(view);
+                    open_report = true;
+                    return;
+                }
                 if ui.button("Открыть снимок отчёта").clicked() {
                     self.detached = Some(detail.clone());
                     self.detached_native = native;
@@ -551,6 +667,9 @@ impl History {
         } else {
             ui.weak("Выберите запуск в списке, чтобы увидеть цели и события.");
         }
+        if open_report {
+            return true;
+        }
         if let Some(page) = event_page {
             self.load_events_page(page);
         }
@@ -580,7 +699,7 @@ impl History {
                 Ok(loaded) => {
                     let current_is_latest = loaded.path == self.path
                         && self.selected_run_id.as_deref() == Some(loaded.run_id.as_str())
-                        && self.detail.as_ref().is_some_and(|detail| {
+                        && self.detail.as_ref().is_none_or(|detail| {
                             detail.run_id == loaded.run_id && !detail.has_newer_events
                         });
                     if current_is_latest {
@@ -613,11 +732,16 @@ impl History {
             ctx.request_repaint_after(t - now);
             return;
         }
+        self.fetch_latest(ctx, detail.run_id.clone());
+    }
+
+    fn fetch_latest(&mut self, ctx: &egui::Context, id: String) {
+        use std::{sync::mpsc, time::Instant};
+        let now = Instant::now();
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
         self.next_refresh = Some(now + Duration::from_secs(1));
         let path = self.path.clone();
-        let id = detail.run_id.clone();
         let ctx = ctx.clone();
         let request_path = path.clone();
         let request_run_id = id.clone();
@@ -1584,6 +1708,53 @@ mod tests {
             assert_eq!(row.run_id, format!("id{i:03}"));
         }
         assert!(matches_search(&history.runs[188], "phone"));
+    }
+
+    #[test]
+    fn embedded_report_reads_only_its_run_and_stops_at_completion() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("runs.sqlite3");
+        let db = create_fixture(&path);
+        insert_run(&db, "other", "readiness", "succeeded", 105, "{}");
+        insert_run(&db, "current", "package_check", "running", 101, "{}");
+        db.execute(
+            "INSERT INTO run_targets VALUES('current','A',0,'running',NULL)",
+            [],
+        )
+        .unwrap();
+        let mut report = History::following("current");
+        report.path = path.to_string_lossy().into_owned();
+        let mut actions = super::super::actions::Actions::default();
+        let ctx = egui::Context::default();
+        for status in ["running", "succeeded"] {
+            db.execute("UPDATE runs SET status=? WHERE run_id='current'", [status])
+                .unwrap();
+            db.execute(
+                "UPDATE run_targets SET status=? WHERE run_id='current'",
+                [status],
+            )
+            .unwrap();
+            report.next_refresh = None;
+            let until = std::time::Instant::now() + Duration::from_secs(3);
+            loop {
+                let _ = ctx.run(Default::default(), |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        assert!(!report.render_report(ui, &mut actions, false));
+                    });
+                });
+                assert!(report.error.is_none(), "{:?}", report.error);
+                if report.detail.as_ref().is_some_and(|d| d.status == status) {
+                    break;
+                }
+                assert!(std::time::Instant::now() < until);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(report.report_title(), "Проверка приложения");
+            assert_eq!(report.detail.as_ref().unwrap().targets[0].status, status);
+        }
+        report.next_refresh = None;
+        report.poll_active(&ctx);
+        assert!(report.pending.is_none() && !actions.busy());
     }
 
     #[test]
