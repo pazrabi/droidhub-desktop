@@ -727,7 +727,8 @@ impl Park {
         let mut focus_list = false;
         ui.horizontal_wrapped(|ui| {
             ui.label("Поиск:");
-            let find = self.wizard.is_none()
+            let find = self.card.is_none()
+                && self.wizard.is_none()
                 && ui.input_mut(|i| {
                     i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)
                         || i.consume_key(egui::Modifiers::CTRL, egui::Key::F)
@@ -746,7 +747,8 @@ impl Park {
                 field.state.cursor.set_char_range(Some(range));
                 field.state.store(ui.ctx(), field.response.id);
             }
-            if self.wizard.is_none()
+            if self.card.is_none()
+                && self.wizard.is_none()
                 && (field.response.has_focus() || field.response.lost_focus())
                 && ui.input(|i| i.key_pressed(egui::Key::Escape))
             {
@@ -888,7 +890,7 @@ impl Park {
                 });
             });
         if selected.len() == 1 {
-            org.edit_alias(ui, selected.first().unwrap());
+            org.edit_alias(ui, selected.first().unwrap(), false);
         }
         if let Some(error) = &self.error {
             ui.colored_label(

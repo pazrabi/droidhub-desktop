@@ -235,7 +235,10 @@ impl Organizer {
     }
 
     /// Поле имени выбранного устройства с сохранением и очисткой.
-    pub fn edit_alias(&mut self, ui: &mut egui::Ui, serial: &str) {
+    pub fn edit_alias(&mut self, ui: &mut egui::Ui, serial: &str, focus: bool) {
+        if focus {
+            self.edit_message = None;
+        }
         let mut draft = self
             .drafts
             .get(serial)
@@ -248,6 +251,9 @@ impl Organizer {
                     .hint_text("Название устройства")
                     .desired_width(170.0),
             );
+            if focus {
+                response.request_focus();
+            }
             if response.changed() {
                 self.drafts.insert(serial.to_owned(), draft.clone());
             }

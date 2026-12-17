@@ -76,12 +76,24 @@ impl Marks {
         }
     }
     pub fn charge(&self, serial: &str, tid: &str, hub: Option<(&str, bool)>) -> String {
+        match self.charge_value(serial, tid, hub) {
+            Some((level, true)) => format!("{level}% (устар.)"),
+            Some((level, false)) => format!("{level}%"),
+            None => "—".into(),
+        }
+    }
+    pub fn charge_value(
+        &self,
+        serial: &str,
+        tid: &str,
+        hub: Option<(&str, bool)>,
+    ) -> Option<(u8, bool)> {
         let mut previous = None;
         if let Some((id, level, at, stale)) = self.battery.get(serial) {
             if !stale && id == tid && at.elapsed().as_secs() < 60 {
-                return format!("{level}%");
+                return Some((*level, false));
             }
-            previous = Some(format!("{level}% (устар.)"));
+            previous = Some((*level, true));
         }
         if let Some((text, stale)) = hub {
             if let Some(level) = text
@@ -90,12 +102,12 @@ impl Marks {
                 .filter(|v| *v <= 100)
             {
                 if !stale {
-                    return format!("{level}%");
+                    return Some((level, false));
                 }
-                previous.get_or_insert_with(|| format!("{level}% (устар.)"));
+                previous.get_or_insert((level, true));
             }
         }
-        previous.unwrap_or_else(|| "—".into())
+        previous
     }
     pub fn filter(&mut self, selected: &mut Targets, visible: &BTreeSet<String>) {
         for s in selected.keys() {
