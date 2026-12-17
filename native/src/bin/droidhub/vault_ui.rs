@@ -12,10 +12,10 @@ use zeroize::{Zeroize, Zeroizing};
 
 /// Папки хранилища: ключ в файле и подпись в интерфейсе.
 const FOLDERS: [(&str, &str); 5] = [
-    ("google", "Google"),
     ("youtube", "YouTube"),
     ("tiktok", "TikTok"),
     ("instagram", "Instagram"),
+    ("google", "Google"),
     ("proxy", "Прокси"),
 ];
 
@@ -75,6 +75,7 @@ struct Current {
 enum Action {
     Reload,
     Select(String),
+    Edit(String),
     New,
     Folder(usize),
     Save,
@@ -82,6 +83,12 @@ enum Action {
     CancelDelete,
     Clear,
     CopyId(String),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Leave {
+    Page(usize),
+    Quit,
 }
 
 #[derive(Default)]
@@ -94,6 +101,7 @@ pub struct Editor {
     filter: Filter,
     dirty: bool,
     pending: Option<Action>,
+    leave: Option<Leave>,
     generation: u64,
     current: Option<Current>,
     folder: usize,
@@ -111,7 +119,102 @@ pub struct Editor {
 }
 
 impl Editor {
+    fn mask(&mut self) {
+        self.reveal_password = false;
+        self.reveal_proxy = false;
+        self.confirm_delete = false;
+    }
+
+    fn request_leave(&mut self, page: &mut usize, quit: bool) {
+        if !self.dirty || (*page == 3 && !quit) {
+            return;
+        }
+        self.mask();
+        self.pending = None;
+        self.leave = Some(if quit {
+            Leave::Quit
+        } else {
+            Leave::Page(*page)
+        });
+        *page = 3;
+    }
+
+    fn finish_leave(&mut self, page: &mut usize, discard: bool) -> bool {
+        let Some(destination) = self.leave.take() else {
+            return false;
+        };
+        if !discard {
+            return false;
+        }
+        self.clear_form();
+        match destination {
+            Leave::Page(target) => {
+                *page = target;
+                false
+            }
+            Leave::Quit => true,
+        }
+    }
+
+    pub(super) fn guard_navigation(&mut self, ctx: &egui::Context, page: &mut usize) {
+        if !ctx.input(|i| i.focused) {
+            self.mask();
+        }
+        let close = ctx.input(|i| i.viewport().close_requested());
+        if close && self.dirty {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        self.request_leave(page, close);
+        if self.leave.is_none() {
+            return;
+        }
+        let modal = egui::Modal::new(egui::Id::new("vault-leave")).show(ctx, |ui| {
+            ui.heading("В Хранилище есть несохранённые изменения");
+            ui.label("Если продолжить, изменения записи будут потеряны.");
+            ui.horizontal(|ui| {
+                if ui.button("Вернуться к редактированию").clicked() {
+                    return Some(false);
+                }
+                if ui.button("Отменить изменения").clicked() {
+                    return Some(true);
+                }
+                None
+            })
+            .inner
+        });
+        if let Some(discard) = modal
+            .inner
+            .or_else(|| modal.should_close().then_some(false))
+        {
+            if self.finish_leave(page, discard) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            ctx.request_repaint();
+        }
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui, path: &Path) {
+        if self.leave.is_some() {
+            return;
+        }
+        let escape =
+            ui.input(|i| i.key_pressed(egui::Key::Escape)) && !egui::Popup::is_any_open(ui.ctx());
+        if escape && self.pending.is_some() {
+            self.pending = None;
+            return;
+        }
+        if escape && self.confirm_delete {
+            self.confirm_delete = false;
+            return;
+        }
+        if escape && self.editing {
+            let action = self
+                .current
+                .as_ref()
+                .map_or(Action::Clear, |c| Action::Select(c.id.clone()));
+            self.apply(action, path, ui.ctx());
+            return;
+        }
         if self.pending.is_some() {
             ui.label("Отменить несохранённые изменения?");
             ui.horizontal(|ui| {
@@ -140,7 +243,13 @@ impl Editor {
         ui.horizontal(|ui| {
             ui.heading("Хранилище");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Новая запись").clicked() {
+                if ui
+                    .add_enabled(
+                        self.loaded && matches!(self.filter, Filter::Folder(_)),
+                        egui::Button::new("Новая запись"),
+                    )
+                    .clicked()
+                {
                     action = Some(Action::New);
                 }
                 if ui
@@ -190,12 +299,6 @@ impl Editor {
                             );
                         }
                     });
-                    ui.separator();
-                    ui.selectable_value(
-                        &mut filter,
-                        Filter::All,
-                        format!("Все ({})", self.entries.len()),
-                    );
                 })
             });
             panel.show(ui, |ui| {
@@ -233,23 +336,50 @@ impl Editor {
         } else {
             &mut self.reveal_password
         };
-        if !proxy {
-            ui.label(self.login.as_str());
-        }
-        if *revealed {
-            ui.monospace(if proxy {
-                self.proxy_url.as_str()
-            } else {
-                self.password.as_str()
-            });
+        let fields = if proxy {
+            vec![("Ссылка или host:port", self.proxy_url.as_str(), true)]
         } else {
-            ui.monospace("••••••••");
-        }
-        for field in [&self.recovery_email, &self.profile_url, &self.notes] {
-            if !field.is_empty() {
-                ui.label(field.as_str());
-            }
-        }
+            vec![
+                ("Логин или email", self.login.as_str(), false),
+                ("Пароль", self.password.as_str(), true),
+                (
+                    "Почта для восстановления",
+                    self.recovery_email.as_str(),
+                    false,
+                ),
+                ("Ссылка на профиль", self.profile_url.as_str(), false),
+            ]
+        };
+        egui::Frame::new()
+            .fill(Color32::from_gray(20))
+            .inner_margin(8)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                egui::ScrollArea::vertical()
+                    .id_salt("vault-details")
+                    .max_height(MAX_LIST_HEIGHT)
+                    .show(ui, |ui| {
+                        for (label, value, secret) in
+                            fields
+                                .into_iter()
+                                .chain([("Заметки", self.notes.as_str(), false)])
+                        {
+                            if !value.is_empty() {
+                                ui.weak(label);
+                                ui.add(
+                                    egui::Label::new(if secret && !*revealed {
+                                        "••••••••"
+                                    } else {
+                                        value
+                                    })
+                                    .selectable(true)
+                                    .wrap(),
+                                );
+                                ui.add_space(5.);
+                            }
+                        }
+                    });
+            });
         ui.separator();
         ui.horizontal_wrapped(|ui| {
             if ui
@@ -268,7 +398,13 @@ impl Editor {
                 self.confirm_delete = false;
             }
             if let Some(current) = &self.current {
-                if ui.button("Копировать ID").clicked() {
+                if ui
+                    .add_enabled(
+                        FOLDERS[self.folder].0 != "proxy",
+                        egui::Button::new("Копировать ID"),
+                    )
+                    .clicked()
+                {
                     *action = Some(Action::CopyId(current.id.clone()));
                 }
             }
@@ -282,6 +418,17 @@ impl Editor {
             Filter::Accounts => "Аккаунты",
             Filter::All => "Записи",
         });
+        if filter == Filter::Accounts {
+            if !self.dirty && (self.current.is_some() || self.editing) {
+                self.clear_form();
+            }
+            self.filter = filter;
+            self.reveal_password = false;
+            self.reveal_proxy = false;
+            self.confirm_delete = false;
+            ui.weak("Выберите папку аккаунтов.");
+            return;
+        }
         let mut changed = false;
         ui.horizontal(|ui| {
             changed = ui
@@ -315,6 +462,17 @@ impl Editor {
             return;
         }
         let query = Zeroizing::new(self.query.trim().to_lowercase());
+        if changed
+            && !self.dirty
+            && self.current.as_ref().is_some_and(|c| {
+                !self
+                    .entries
+                    .iter()
+                    .any(|e| e.id == c.id && filter.matches(e, &query))
+            })
+        {
+            self.clear_form();
+        }
         let visible: Vec<_> = self
             .entries
             .iter()
@@ -352,21 +510,22 @@ impl Editor {
             for entry in &visible[range] {
                 ui.push_id(&entry.id, |ui| {
                     ui.horizontal(|ui| {
-                        if ui
-                            .small_button("ID")
-                            .on_hover_text("Копировать ID")
-                            .clicked()
-                        {
-                            *action = Some(Action::CopyId(entry.id.clone()));
-                        }
-
                         let title = egui::Button::selectable(
                             current == Some(entry.id.as_str()),
                             entry.title.as_str(),
                         )
                         .truncate();
-                        if ui.add(title).on_hover_text(&entry.title).clicked() {
-                            *action = Some(Action::Select(entry.id.clone()));
+                        let response = ui.add(title).on_hover_text(&entry.title);
+                        if response.double_clicked()
+                            || (response.has_focus()
+                                && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                        {
+                            *action = Some(Action::Edit(entry.id.clone()));
+                        } else if response.clicked() {
+                            response.request_focus();
+                            if current != Some(entry.id.as_str()) {
+                                *action = Some(Action::Select(entry.id.clone()));
+                            }
                         }
                     });
                 });
@@ -485,8 +644,12 @@ impl Editor {
             if ui.button("Сохранить").clicked() {
                 *action = Some(Action::Save);
             }
-            if ui.button("Очистить").clicked() {
-                *action = Some(Action::Clear);
+            if ui.button("Отмена").clicked() {
+                *action = Some(
+                    self.current
+                        .as_ref()
+                        .map_or(Action::Clear, |c| Action::Select(c.id.clone())),
+                );
             }
         });
         self.delete_controls(ui, action);
@@ -522,11 +685,21 @@ impl Editor {
                 return;
             }
         }
+        if let Action::Edit(id) = &action {
+            if self.current.as_ref().is_some_and(|c| c.id == *id) {
+                self.editing = true;
+                self.reveal_password = false;
+                self.reveal_proxy = false;
+                self.confirm_delete = false;
+                return;
+            }
+        }
         if self.dirty
             && matches!(
                 action,
                 Action::New
                     | Action::Select(_)
+                    | Action::Edit(_)
                     | Action::Clear
                     | Action::Folder(_)
                     | Action::Reload
@@ -546,6 +719,13 @@ impl Editor {
             }
             Action::Reload => match self.reload(path) {
                 Ok(()) => self.message = Some((false, "Список обновлён.".into())),
+                Err(error) => self.message = Some((true, error)),
+            },
+            Action::Edit(id) => match self.load(path, &id) {
+                Ok(()) => {
+                    self.message = None;
+                    self.editing = true;
+                }
                 Err(error) => self.message = Some((true, error)),
             },
             Action::Select(id) => match self.load(path, &id) {
@@ -742,6 +922,7 @@ impl Editor {
 
     fn clear_form(&mut self) {
         self.current = None;
+        self.leave = None;
         self.editing = false;
         self.folder = self.filter.default_folder();
         self.pending = None;
@@ -851,6 +1032,70 @@ mod tests {
         assert_eq!(e.folder, idx("proxy"));
     }
     #[test]
+    fn edit_selected_record_masks_private_fields_and_keeps_changes() {
+        let mut e = Editor::default();
+        e.fill(&json!({"folder":"google","revision":4,"title":"Test","login":"name","password":"private"}),"A").unwrap();
+        e.reveal_password = true;
+        e.confirm_delete = true;
+        e.dirty = true;
+        e.apply(
+            Action::Edit("A".into()),
+            Path::new("unused"),
+            &egui::Context::default(),
+        );
+        assert!(
+            e.editing && e.dirty && !e.reveal_password && !e.confirm_delete && e.pending.is_none()
+        );
+        assert_eq!(e.password.as_str(), "private");
+    }
+    #[test]
+    fn accounts_heading_clears_display_but_keeps_dirty_draft() {
+        for dirty in [true, false] {
+            let mut e = Editor::default();
+            e.fill(&json!({"folder":"google","revision":4,"title":"Test","login":"name","password":"private"}),"A").unwrap();
+            e.reveal_password = true;
+            e.dirty = dirty;
+            let _ = egui::Context::default().run(Default::default(), |ctx| {
+                egui::CentralPanel::default()
+                    .show(ctx, |ui| e.list(ui, &mut None, Filter::Accounts));
+            });
+            assert!(!e.reveal_password);
+            assert_eq!(e.current.is_some(), dirty);
+            assert_eq!(e.password.is_empty(), !dirty);
+        }
+    }
+    #[test]
+    fn tab_change_and_quit_protect_the_draft() {
+        let mut editor = Editor::default();
+        let mut page = 1;
+        editor.request_leave(&mut page, false);
+        assert_eq!(page, 1);
+        editor.dirty = true;
+        editor.password.push_str("draft");
+        editor.reveal_password = true;
+        editor.confirm_delete = true;
+        editor.request_leave(&mut page, false);
+        assert_eq!(page, 3);
+        assert!(!editor.reveal_password && !editor.confirm_delete);
+        assert!(!editor.finish_leave(&mut page, false));
+        assert_eq!(editor.password.as_str(), "draft");
+        assert!(editor.dirty);
+        editor.request_leave(&mut page, true);
+        assert!(!editor.finish_leave(&mut page, false));
+        assert!(editor.dirty);
+        page = 2;
+        editor.request_leave(&mut page, false);
+        assert!(!editor.finish_leave(&mut page, true));
+        assert_eq!(page, 2);
+        assert!(editor.password.is_empty() && !editor.dirty);
+        page = 3;
+        editor.dirty = true;
+        editor.request_leave(&mut page, true);
+        assert!(editor.finish_leave(&mut page, true));
+        assert!(!editor.dirty);
+    }
+
+    #[test]
     fn draft_is_kept_until_explicit_discard() {
         let ctx = egui::Context::default();
         let path = Path::new("unused");
@@ -866,6 +1111,7 @@ mod tests {
             Action::Reload,
             Action::Clear,
             Action::Select("other".into()),
+            Action::Edit("other".into()),
             Action::Folder(idx("proxy")),
         ] {
             e.apply(action, path, &ctx);

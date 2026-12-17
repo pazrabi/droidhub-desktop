@@ -309,6 +309,8 @@ pub mod compare;
 pub mod hotplug;
 #[cfg(feature = "eframe")]
 pub mod storage;
+#[cfg(feature = "eframe")]
+pub mod legacy_import;
 
 #[cfg(feature = "eframe")]
 pub mod pilot;

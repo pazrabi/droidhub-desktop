@@ -111,6 +111,11 @@ impl<'a> Device<'a> {
             "proxy_settings" => "exec:for k in global_http_proxy_pac http_proxy global_http_proxy_host global_http_proxy_port global_http_proxy_exclusion_list private_dns_mode; do settings get global $k; done".into(),
             "vpn_owner" => "exec:dumpsys vpn_management".into(),
             "public_ip" => "exec:curl -q -fsS --max-time 4 --max-filesize 16384 https://api.country.is".into(),
+            #[cfg(feature = "eframe")]
+            "public_ip_proxy" => {
+                let endpoint = params.as_str().filter(|v| crate::network_profile::valid_endpoint(v)).ok_or(FAILED)?;
+                format!("exec:curl -q -fsS --max-time 4 --max-filesize 16384 --noproxy '' --proxy http://{endpoint} https://api.country.is")
+            }
             "power" => "exec:dumpsys power".into(),
             "focus" => "exec:dumpsys window displays".into(),
             "hardware" => "exec:pm list features".into(),
@@ -145,21 +150,37 @@ impl<'a> Device<'a> {
         directory: &std::path::Path,
         session: &Session,
     ) -> Probe<()> {
-        let (kind, command) = action.command()?;
+        let command = action.command()?;
         session.check()?;
         let lease =
             super::input::claim(directory, self.serial).map_err(|_| "INPUT_BUSY_OR_PENDING")?;
+        self.manual_claimed(command, &lease, session)
+    }
+    #[cfg(feature = "eframe")]
+    fn manual_claimed(
+        &self,
+        (kind, command): (&'static str, String),
+        lease: &crate::input::Lease,
+        session: &Session,
+    ) -> Probe<()> {
+        let command = zeroize::Zeroizing::new(command);
         self.check()?;
         session.check()?;
         let id = lease.begin(kind).map_err(|_| "INPUT_JOURNAL_FAILED")?;
         let result = self
             .execute(
-                &format!("exec:{command} && echo DROIDHUB_OK"),
+                &format!("exec:{} && echo DROIDHUB_OK", command.as_str()),
                 false,
                 Some(session),
             )
             .map_err(|_| "INPUT_OUTCOME_UNKNOWN")?;
-        if !result.trim_ascii().ends_with(b"DROIDHUB_OK") || session.check().is_err() {
+        if !result.trim_ascii().ends_with(b"DROIDHUB_OK")
+            || (kind == "send_vless"
+                && !result
+                    .split(|b| *b == b'\n')
+                    .any(|line| line.trim_ascii() == b"Status: ok"))
+            || session.check().is_err()
+        {
             return Err("INPUT_OUTCOME_UNKNOWN");
         }
         lease
@@ -353,6 +374,7 @@ pub enum Manual {
     Text(String),
     Open(String),
     BrowserProbe(String),
+    Vless(zeroize::Zeroizing<String>),
     OpenIn(String, String, u32),
     Launch(String),
     Tap(u32, u32),
@@ -409,6 +431,20 @@ impl Manual {
                 Ok(("open_app", format!("{intent} -p {package}")))
             }
             Self::Launch(_) => Err("INVALID_PACKAGE"),
+            Self::Vless(raw) => {
+                let uri = url::Url::parse(&raw).map_err(|_| "INVALID_VLESS")?;
+                if !raw.starts_with("vless://")
+                    || raw.len() > 8192
+                    || raw.contains(char::from(39))
+                    || raw.chars().any(char::is_control)
+                    || uri.username().is_empty()
+                    || uri.host_str().is_none()
+                    || uri.port().unwrap_or_default() == 0
+                {
+                    return Err("INVALID_VLESS");
+                }
+                Ok(("send_vless",format!("am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT '{}' -p {}",raw.as_str(),crate::network_profile::V2BOX)))
+            }
             Self::BrowserProbe(raw) => {
                 let url = checked_url(&raw)?;
                 let token = url.path().strip_prefix("/probe/").ok_or("INVALID_URL")?;
@@ -584,6 +620,10 @@ fn explicit_url_target_is_validated() {
 
 #[cfg(feature = "eframe")]
 fn settings_focused(raw: &[u8]) -> bool {
+    package_focused(raw, "com.android.settings")
+}
+#[cfg(feature = "eframe")]
+fn package_focused(raw: &[u8], package: &str) -> bool {
     let Ok(focus) = std::str::from_utf8(raw) else {
         return false;
     };
@@ -592,7 +632,8 @@ fn settings_focused(raw: &[u8]) -> bool {
         .filter_map(|line| line.trim_start().strip_prefix("mCurrentFocus="))
         .any(|value| {
             value.split_whitespace().any(|part| {
-                part.strip_prefix("com.android.settings/")
+                part.strip_prefix(package)
+                    .and_then(|part| part.strip_prefix('/'))
                     .is_some_and(|activity| !activity.trim_end_matches('}').is_empty())
             })
         })
@@ -630,3 +671,24 @@ fn browser_probe_never_passes_a_result_key() {
         assert!(Manual::BrowserProbe(bad).command().is_err());
     }
 }
+
+#[cfg(all(test, feature = "eframe"))]
+#[test]
+fn vless_is_sent_only_to_v2box_as_a_single_argument() {
+    let command = |s: &str| Manual::Vless(zeroize::Zeroizing::new(s.to_owned())).command();
+    let (kind, cmd) = command("vless://id@host:443?a=1&b=2#Home").unwrap();
+    assert_eq!(kind, "send_vless");
+    assert!(cmd.ends_with("'vless://id@host:443?a=1&b=2#Home' -p dev.hexasoftware.v2box"));
+    for v in [
+        "https://example.org",
+        "vless://host:80",
+        "vless://id@host:80#'",
+        "vless://id@host:80\n",
+    ] {
+        assert_eq!(command(v), Err("INVALID_VLESS"));
+    }
+}
+
+#[cfg(feature = "eframe")]
+#[path = "v2box.rs"]
+mod v2box;

@@ -130,6 +130,28 @@ impl Default for Tools {
     }
 }
 impl Tools {
+    pub(super) fn save_paths(&mut self, adb: String, scrcpy: String) -> Result<(), &'static str> {
+        let paths = Paths {
+            adb: resolve("adb", &adb)?,
+            scrcpy: resolve("scrcpy", &scrcpy)?,
+        };
+        self.status = match (paths.adb.is_some(), paths.scrcpy.is_some()) {
+            (true, true) => "Сохранено · ADB найден, scrcpy найден",
+            (true, false) => "Сохранено · ADB найден, scrcpy не найден",
+            (false, true) => "Сохранено · ADB не найден, scrcpy найден",
+            _ => "Сохранено · ADB не найден, scrcpy не найден",
+        };
+        self.adb = adb;
+        self.scrcpy = scrcpy;
+        self.paths = paths;
+        self.versions.clear();
+        self.checking = None;
+        Ok(())
+    }
+    pub(super) fn busy(&self) -> bool {
+        self.checking.as_ref().is_some_and(|j| !j.is_finished())
+            || self.pending.as_ref().is_some_and(|j| !j.is_finished())
+    }
     pub fn show(&mut self, ui: &mut egui::Ui) {
         self.panel(ui, false);
     }
@@ -166,19 +188,8 @@ impl Tools {
                     )
                     .clicked()
                 {
-                    match (resolve("adb", &self.adb), resolve("scrcpy", &self.scrcpy)) {
-                        (Ok(adb), Ok(scrcpy)) => {
-                            self.paths = Paths { adb, scrcpy };
-                            self.versions.clear();
-                            self.status =
-                                match (self.paths.adb.is_some(), self.paths.scrcpy.is_some()) {
-                                    (true, true) => "Сохранено · ADB найден, scrcpy найден",
-                                    (true, false) => "Сохранено · ADB найден, scrcpy не найден",
-                                    (false, true) => "Сохранено · ADB не найден, scrcpy найден",
-                                    _ => "Сохранено · ADB не найден, scrcpy не найден",
-                                }
-                        }
-                        (Err(e), _) | (_, Err(e)) => self.status = e,
+                    if let Err(e) = self.save_paths(self.adb.clone(), self.scrcpy.clone()) {
+                        self.status = e;
                     }
                 }
             });
@@ -352,4 +363,15 @@ fn runs_only_version_command_and_requires_success() {
             );
         }
     }
+}
+
+#[test]
+fn invalid_second_path_preserves_both_original_paths() {
+    let mut t = Tools::default();
+    let exe = std::env::current_exe().unwrap().display().to_string();
+    t.save_paths(exe.clone(), exe.clone()).unwrap();
+    assert!(t.save_paths(String::new(), "relative".into()).is_err());
+    assert_eq!(t.adb, exe);
+    assert_eq!(t.scrcpy, exe);
+    assert_eq!(t.paths.adb, t.paths.scrcpy);
 }

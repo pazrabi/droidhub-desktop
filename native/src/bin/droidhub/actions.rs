@@ -17,6 +17,7 @@ pub struct Actions {
     index: usize,
     params: Value,
     catalog: Vec<Value>,
+    last_card: Option<usize>,
 }
 
 impl Actions {
@@ -161,9 +162,19 @@ impl Actions {
             self.message.clear();
         }
     }
-    pub(super) fn catalog(&mut self, ui: &mut egui::Ui) -> bool {
+    pub(super) fn catalog(&mut self, ui: &mut egui::Ui, entering: bool) -> bool {
         self.load_catalog();
-        if let Some(index) = super::catalog::show(ui, &self.catalog) {
+        let restore = entering.then_some(self.last_card.unwrap_or_else(|| {
+            self.catalog
+                .iter()
+                .position(|s| s["id"] == super::catalog::MAIN[0].0)
+                .unwrap()
+        }));
+        if let Some(index) = super::catalog::show(ui, &self.catalog, restore) {
+            self.last_card = Some(index);
+            if self.busy() && self.preparing.is_none() {
+                return self.workspace || self.report.is_some();
+            }
             self.choose(index);
             return true;
         }
@@ -178,7 +189,13 @@ impl Actions {
                 .unwrap(),
         );
     }
-    pub fn scripts(&mut self, ui: &mut egui::Ui, bindings: &Value, allowed: bool) {
+    pub fn scripts(
+        &mut self,
+        ui: &mut egui::Ui,
+        bindings: &Value,
+        excluded: &std::collections::BTreeMap<String, &'static str>,
+        allowed: bool,
+    ) {
         let s = &self.catalog[self.index];
         ui.weak(format!(
             "{}   v{}",
@@ -197,9 +214,15 @@ impl Actions {
                 *val = field["default"].clone();
             }
             ui.horizontal(|ui| {
+                if name == "min_battery" {
+                    ui.label("Порог заряда (0–100%):");
+                    let mut threshold = val.as_i64().unwrap_or(20);
+                    ui.add(egui::Slider::new(&mut threshold, 0..=100).suffix("%"));
+                    *val = json!(threshold);
+                    return;
+                }
                 ui.label(field["label"].as_str().unwrap_or(match name.as_str() {
                     "check_frame" => "Проверить кадр",
-                    "min_battery" => "Порог заряда (%)",
                     _ => name,
                 }));
                 if let Some(options) = field["choices"].as_array() {
@@ -253,6 +276,9 @@ impl Actions {
                     retry["parent_run_id"].as_str().unwrap_or_default()
                 ));
             }
+        }
+        if self.retry.is_none() && !excluded.is_empty() {
+            request["excluded"] = json!(excluded);
         }
         self.check_scope(&request, allowed);
         ui.separator();

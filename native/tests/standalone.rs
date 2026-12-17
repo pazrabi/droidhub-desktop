@@ -28,7 +28,13 @@ fn login_skips_duplicate_window_before_gui_or_adb_initialization() {
     };
     let home = tempfile::tempdir().unwrap();
     let dir = if cfg!(target_os = "macos") {
-        home.path().join("Library/Application Support/DroidHub")
+        home.path()
+            .join("Library/Application Support")
+            .join(if cfg!(feature = "mac-lab") {
+                "DroidHub Rust Lab"
+            } else {
+                "DroidHub"
+            })
     } else {
         home.path().join("DroidHub")
     };

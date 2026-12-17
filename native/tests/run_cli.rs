@@ -48,7 +48,11 @@ fn storage_dir(root: &Path) -> PathBuf {
         root.join("home")
             .join("Library")
             .join("Application Support")
-            .join("DroidHub")
+            .join(if cfg!(feature = "mac-lab") {
+                "DroidHub Rust Lab"
+            } else {
+                "DroidHub"
+            })
     }
     #[cfg(target_os = "windows")]
     {

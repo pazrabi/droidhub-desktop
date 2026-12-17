@@ -37,8 +37,10 @@ pub(super) fn theme(ctx: &egui::Context) {
     });
 }
 fn row(ui: &mut egui::Ui, id: usize, title: &str, active: bool, count: usize) -> bool {
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), 34.), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(ui.available_width(), if id < 5 { 30. } else { 27. }),
+        egui::Sense::click(),
+    );
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, title)
     });
@@ -139,10 +141,85 @@ fn row(ui: &mut egui::Ui, id: usize, title: &str, active: bool, count: usize) ->
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
 }
+fn adb_summary(rows: &[serde_json::Value], running: usize, queued: usize) -> String {
+    let (mut usb, mut network) = (0, 0);
+    for row in rows {
+        if row["serial"]
+            .as_str()
+            .and_then(|s| s.rsplit_once(':'))
+            .is_some_and(|(host, port)| {
+                !host.is_empty() && !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit())
+            })
+        {
+            network += 1;
+        } else if row["usb"].as_str().is_some_and(|s| !s.is_empty()) {
+            usb += 1;
+        }
+    }
+    let other = rows.len() - usb - network;
+    let mut text = format!(
+        "В списке ADB: {} (USB: {usb}, по сети: {network}",
+        rows.len()
+    );
+    if other > 0 {
+        text.push_str(&format!(", прочие: {other}"));
+    }
+    text.push_str(&format!(") | Окон scrcpy: {running}"));
+    if queued > 0 {
+        text.push_str(&format!(" | В очереди: {queued}"));
+    }
+    text
+}
+#[test]
+fn adb_summary_counts_offline_and_network_before_usb() {
+    use serde_json::json;
+    assert_eq!(
+        adb_summary(&[], 0, 0),
+        "В списке ADB: 0 (USB: 0, по сети: 0) | Окон scrcpy: 0"
+    );
+    let rows = [
+        json!({"serial":"A","usb":"1","status":"offline"}),
+        json!({"serial":"host:5555","usb":"2"}),
+        json!({"serial":"[::1]:5555"}),
+        json!({"serial":"emulator-5554"}),
+        json!({"serial":"foo:"}),
+    ];
+    assert_eq!(
+        adb_summary(&rows, 2, 3),
+        "В списке ADB: 5 (USB: 1, по сети: 2, прочие: 2) | Окон scrcpy: 2 | В очереди: 3"
+    );
+}
 impl Park {
+    pub(super) fn footer_summary(&self) -> String {
+        if self.demo {
+            return "Демонстрационные данные".into();
+        }
+        if self.snapshot.is_some() {
+            return "Фоновый монитор".into();
+        }
+        if self.error.is_some() {
+            return if self.tools.paths.adb.is_some() {
+                "USB · Ошибка чтения списка ADB"
+            } else {
+                "USB · ADB не найден"
+            }
+            .into();
+        }
+        if self.updated.is_none() {
+            return "Поиск устройств…".into();
+        }
+        adb_summary(
+            &self.rows,
+            self.screens.running_count(),
+            self.screens.queued_count(),
+        )
+    }
+
     pub(super) fn navigation(&mut self, ctx: &egui::Context, pages: &[&str], allowed: bool) {
-        if matches!(self.page, 4..=7)
+        if matches!(self.page, 4..=8)
             && !self.settings.open
+            && !self.settings.paths
+            && self.wizard.is_none()
             && !self.settings.help
             && !self.settings.lab_open()
             && !self.passport
@@ -158,7 +235,7 @@ impl Park {
             .frame(
                 egui::Frame::new()
                     .fill(C::from_gray(31))
-                    .inner_margin(egui::Margin::symmetric(10, 12))
+                    .inner_margin(egui::Margin::symmetric(10, 14))
                     .stroke(Stroke::new(1_f32, C::from_gray(43))),
             )
             .show(ctx, |ui| {
@@ -183,36 +260,51 @@ impl Park {
                     ui.label(RichText::new("DroidHub").strong().size(17.));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.menu_button("•••", |ui| {
+                            if ui
+                                .add_enabled(allowed, egui::Button::new("Пути к утилитам…"))
+                                .clicked()
+                            {
+                                self.settings.paths = true;
+                                ui.close();
+                            }
+                            if ui.button("Настройка USB…").clicked() {
+                                self.wizard = Some(Default::default());
+                                ui.close();
+                            }
+                            if ui.button("Шлюз стенда · Симуляция…").clicked()
+                            {
+                                self.settings.open_lab();
+                                ui.close();
+                            }
+                            if ui.button("Справка").clicked() {
+                                self.settings.help = true;
+                                ui.close();
+                            }
+                            ui.separator();
                             for (label, page) in [
-                                ("Пути к утилитам…", 7),
-                                ("Настройка USB…", 6),
-                                ("Список устройств USB…", 9),
-                                ("Справка", 8),
-                                ("Удалённый сервер и привязки Hub…", 5),
+                                ("Список устройств (USB)…", 7),
+                                ("Удалённый сервер (Hub)…", 5),
+                                ("Привязки USB и Hub…", 8),
                             ] {
                                 if ui
-                                    .add_enabled(allowed || page != 5, egui::Button::new(label))
+                                    .add_enabled(allowed || page == 7, egui::Button::new(label))
                                     .clicked()
                                 {
-                                    match page {
-                                        7 => self.settings.open = true,
-                                        8 => self.settings.help = true,
-                                        9 => self.page = 7,
-                                        _ => self.page = page,
-                                    }
+                                    self.page = page;
                                     ui.close();
                                 }
                             }
                         });
                     });
                 });
-                ui.add_space(12.);
+                ui.add_space(14.);
                 for (id, title) in pages.iter().take(5).enumerate() {
                     let count = match id {
                         0 => self.rows.iter().filter(|r| r["status"] == "ready").count(),
                         4 => {
                             self.screens.running_count()
                                 + self.wall.slot_count()
+                                + self.opening.count()
                                 + usize::from(self.viewer.as_ref().is_some_and(|v| v.running()))
                         }
                         _ => 0,
@@ -237,7 +329,7 @@ impl Park {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const PAGES: [&str; 8] = [
+    const PAGES: [&str; 9] = [
         "Парк",
         "Скрипты",
         "Сеть",
@@ -246,6 +338,7 @@ mod tests {
         "Hub",
         "Диагностика USB",
         "Список устройств (USB)",
+        "Привязки USB и Hub",
     ];
     fn draw(park: &mut Park, ctx: &egui::Context, escape: bool) {
         let mut input = egui::RawInput {
@@ -289,6 +382,7 @@ mod tests {
             (3, 0),
             (4, 0),
             (7, 0),
+            (8, 0),
         ] {
             park.page = page;
             park.scripts_tab = tab;

@@ -30,9 +30,10 @@ pub(super) struct Report {
     pub steps: Vec<Step>,
     pub review_proxy: bool,
     pub review_dns: bool,
+    pub confirmed_ip: Option<std::net::IpAddr>,
 }
 impl Report {
-    fn add(&mut self, title: &'static str, level: Level, message: impl Into<String>) {
+    pub(super) fn add(&mut self, title: &'static str, level: Level, message: impl Into<String>) {
         self.steps.push(Step {
             title,
             level,
@@ -144,6 +145,7 @@ fn persist(
     exit: &Exit,
     vpn: Option<bool>,
     dns: &str,
+    via_proxy: bool,
     checked: &str,
 ) -> Result<()> {
     let error = "Не удалось сохранить результат проверки";
@@ -174,14 +176,14 @@ fn persist(
     let changed=tx.execute(
         "INSERT INTO phone_exit_states(serial,exit_ip,country_code,country_name,city,isp,
             vpn_active,http_proxy,private_dns_mode,wifi_ssid,probe_method,checked_at,last_error)
-         VALUES(?1,?2,?3,'','','',?4,'',?6,'','native_https:country-is',?5,'')
+         VALUES(?1,?2,?3,'','','',?4,'',?6,'',?7,?5,'')
          ON CONFLICT(serial) DO UPDATE SET exit_ip=excluded.exit_ip,country_code=excluded.country_code,
             country_name='',city='',isp='',vpn_active=excluded.vpn_active,http_proxy='',
             private_dns_mode=excluded.private_dns_mode,wifi_ssid='',probe_method=excluded.probe_method,
             checked_at=excluded.checked_at,last_error=''
          WHERE julianday(phone_exit_states.checked_at)<julianday(excluded.checked_at)
             OR phone_exit_states.checked_at=''",
-        params![s,exit.ip.to_string(),exit.cc,vpn,checked,dns]
+        params![s,exit.ip.to_string(),exit.cc,vpn,checked,dns,if via_proxy { "native_proxy_https:country-is" } else { "native_https:country-is" }]
     ).map_err(|_|error)?;
     if changed != 1 {
         return Err("Уже есть более свежая проверка");
@@ -285,7 +287,7 @@ pub fn inspect(
     mut read: impl FnMut(&str) -> Result<Vec<u8>>,
 ) -> Result<Report> {
     let p = load(path, s)?;
-    let checked = super::profiles::utc_now();
+    let checked = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let raw = read("network")?;
     let vpn = vpn_active(&raw);
     let config = Zeroizing::new(read("proxy_settings")?);
@@ -379,15 +381,20 @@ pub fn inspect(
         _ => false,
     };
     report.add("Профиль", level, verdict);
-    if online && observed.is_some() {
+    let via_proxy = observed.is_some() && p.mode == "http_proxy" && level == Good;
+    if online && observed.is_some() && !via_proxy {
         report.add(
             "Внешний IP",
             Warning,
-            "Запрос пропущен. Android curl может не учитывать системный прокси.",
+            "Запрос пропущен. Сначала подтвердите адрес прокси в привязке телефона.",
         );
     }
-    let exit = if online && observed.is_none() {
-        let response = match read("public_ip") {
+    let exit = if online && (observed.is_none() || via_proxy) {
+        let response = match if via_proxy {
+            read(&format!("public_ip_proxy:{}", p.endpoint.as_str()))
+        } else {
+            read("public_ip")
+        } {
             Ok(raw) => external(&raw),
             Err("TIMEOUT" | "PROBE_FAILED") => {
                 Err("IP недоступен. Проверьте подключение и наличие curl на телефоне")
@@ -406,13 +413,23 @@ pub fn inspect(
     };
     recheck(&mut read)?;
     if let Some(exit) = exit {
+        if via_proxy
+            || (observed.is_none()
+                && match p.mode.as_str() {
+                    "direct" => vpn == Some(false),
+                    "vless_cascade" => vpn == Some(true) && level != Error,
+                    _ => false,
+                })
+        {
+            report.confirmed_ip = Some(exit.ip);
+        }
         let (level, description) = country_result(&exit.cc, &p.country);
         report.add(
             "Внешний IP",
             level,
             format!("{} · {} · {description}", exit.ip, exit.cc),
         );
-        if let Err(e) = persist(path, s, &p, &exit, vpn, dns, &checked) {
+        if let Err(e) = persist(path, s, &p, &exit, vpn, dns, via_proxy, &checked) {
             if e == CHANGED {
                 return Err(e);
             }
@@ -558,15 +575,34 @@ WifiInfo: SSID: "Private", BSSID: aa:bb:cc:dd:ee:ff"#;
             "proxy_settings" => {
                 Ok(b"null\nprivate.local:3128\nprivate.local\n3128\nnull\noff".to_vec())
             }
+            "public_ip_proxy:private.local:3128" => Ok(GEO.into()),
             _ => panic!(),
         })
         .unwrap();
+        assert_eq!(text.confirmed_ip, Some(external(GEO).unwrap().ip));
         assert!(!text.review_proxy);
+        let method: String = db
+            .query_row(
+                "SELECT probe_method FROM phone_exit_states WHERE serial='a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(method, "native_proxy_https:country-is");
         assert!(text.contains("совпадает") && !text.contains("private.local"));
         db.execute("UPDATE cascade_profiles SET updated_at='v2'", [])
             .unwrap();
         assert_eq!(
-            persist(&path, "a", &p, &external(GEO).unwrap(), None, "", "2026"),
+            persist(
+                &path,
+                "a",
+                &p,
+                &external(GEO).unwrap(),
+                None,
+                "",
+                false,
+                "2026"
+            ),
             Err(CHANGED)
         );
     }
@@ -625,6 +661,7 @@ WifiInfo: SSID: "Private", BSSID: aa:bb:cc:dd:ee:ff"#;
             &external(GEO).unwrap(),
             None,
             "",
+            false,
             "2001"
         )
         .is_err());
@@ -654,6 +691,7 @@ WifiInfo: SSID: "Private", BSSID: aa:bb:cc:dd:ee:ff"#;
             &external(GEO).unwrap(),
             None,
             "",
+            false,
             "2020-01-01",
         )
         .unwrap();
@@ -721,6 +759,7 @@ WifiInfo: SSID: "Private", BSSID: aa:bb:cc:dd:ee:ff"#;
             &external(GEO).unwrap(),
             None,
             "",
+            false,
             "2020-01-01"
         )
         .is_err());

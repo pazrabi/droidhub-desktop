@@ -200,7 +200,7 @@ impl Organizer {
                 self.filter = chosen;
                 self.message = None;
             }
-            if ui.button("Управлять группами…").clicked() {
+            if ui.button("Группы…").clicked() {
                 self.chosen_group = self
                     .filter
                     .clone()

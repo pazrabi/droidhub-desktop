@@ -195,7 +195,13 @@ impl Workspace {
 }
 
 impl Workspace {
-    pub fn table(&self, ui: &mut egui::Ui, rows: &[Value], alias: impl Fn(&str) -> String) {
+    pub fn table(
+        &self,
+        ui: &mut egui::Ui,
+        rows: &[Value],
+        alias: impl Fn(&str) -> String,
+        charge: impl Fn(&str, &str) -> String,
+    ) {
         if !self.excluded.is_empty() {
             ui.strong(format!(
                 "Пойдут: {}   Исключены: {}",
@@ -267,7 +273,7 @@ impl Workspace {
                             .and_then(|r| r["battery"].as_u64())
                             .filter(|v| *v <= 100)
                             .map(|v| format!("{v}%"))
-                            .unwrap_or_else(|| "—".into());
+                            .unwrap_or_else(|| charge(serial, tid));
                         let status = if row.is_none() {
                             "USB недоступен"
                         } else {

@@ -226,6 +226,33 @@ pub struct Network {
 }
 
 impl Network {
+    pub(super) fn profile_label(&self, serial: &str) -> String {
+        if Path::new(&self.path) != default_path() || !self.loaded {
+            return "—".into();
+        }
+        let Some(binding) = self.snapshot.bindings.iter().find(|b| b.serial == serial) else {
+            return "Не выбран".into();
+        };
+        let mode = match binding.mode.as_str() {
+            "direct" => return "Прямое подключение".into(),
+            "http_proxy" => "HTTP",
+            "vless_cascade" => "VLESS",
+            "socks5_proxy" => "SOCKS5",
+            _ => return "Неизвестный профиль".into(),
+        };
+        let cascade = self.snapshot.cascades.iter().find(|c| {
+            if binding.cascade_id.is_empty() {
+                c.is_active
+            } else {
+                c.id == binding.cascade_id
+            }
+        });
+        match cascade {
+            Some(c) => format!("{mode} · {}", c.name),
+            None => mode.into(),
+        }
+    }
+
     pub fn refresh_main(&mut self) {
         if (self.path.is_empty() || Path::new(&self.path) == default_path())
             && default_path().is_file()
@@ -251,7 +278,7 @@ impl Network {
             ui.heading("Модуль сети и каскадов");
             ui.weak(format!(
                 "Активный каскад: {}",
-                active.map_or("не задан", |c| c.name.as_str())
+                active.map_or("не выбран", |c| c.name.as_str())
             ));
         });
         ui.horizontal_wrapped(|ui| {

@@ -42,7 +42,7 @@
     {
       "id": "full_diagnostics",
       "version": "1.1.0",
-      "title": "Полная диагностика телефона",
+      "title": "Диагностика телефона",
       "required_capabilities": [
         "authorized_usb"
       ],
@@ -116,7 +116,7 @@
         "check_network": {
           "type": "bool",
           "default": false,
-          "label": "Проверить страну внешнего IP телефона"
+          "label": "Проверить совпадение IP в модуле «Сеть»"
         }
       }
     }

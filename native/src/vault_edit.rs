@@ -273,3 +273,69 @@ fn partial_ui_edit_preserves_legacy_fields() {
     assert!(modify(&mut doc, &patch, false).is_err());
     assert_eq!(doc["entries"][0]["folder"], "google");
 }
+
+#[cfg(feature = "eframe")]
+fn proxy_value(raw: &str, vless: bool) -> Option<&str> {
+    if vless {
+        let uri = url::Url::parse(raw).ok()?;
+        return (uri.scheme() == "vless"
+            && !uri.username().is_empty()
+            && uri.host_str().is_some()
+            && uri.port().is_some_and(|p| p > 0))
+        .then_some(raw);
+    }
+    let endpoint = match raw.split_once("://") {
+        Some((scheme, value)) if scheme.eq_ignore_ascii_case("http") => {
+            value.strip_suffix('/').unwrap_or(value)
+        }
+        Some(_) => return None,
+        None => raw,
+    };
+    crate::network_profile::valid_endpoint(endpoint).then_some(endpoint)
+}
+
+#[cfg(feature = "eframe")]
+pub fn proxy_choices(path: &Path, vless: bool) -> Result<Vec<(String, Zeroizing<String>)>, String> {
+    let doc = archive(path)?;
+    let mut choices: Vec<_> = doc.0["entries"]
+        .as_array()
+        .ok_or(ERR_CORRUPT)?
+        .iter()
+        .filter(|row| row["folder"] == "proxy")
+        .filter_map(|row| {
+            let value = proxy_value(row["proxy_url"].as_str()?, vless)?;
+            Some((
+                row["title"].as_str()?.to_owned(),
+                Zeroizing::new(value.to_owned()),
+            ))
+        })
+        .collect();
+    choices.sort_by_cached_key(|(name, _)| name.to_lowercase());
+    Ok(choices)
+}
+
+#[cfg(all(test, feature = "eframe"))]
+#[test]
+fn network_picker_only_accepts_matching_proxy_formats() {
+    for v in [
+        "example.org:80",
+        "http://example.org:80/",
+        "HTTP://example.org:80",
+    ] {
+        assert_eq!(proxy_value(v, false), Some("example.org:80"));
+    }
+    let uri = "vless://id@example.org:443?security=tls#profile";
+    assert_eq!(proxy_value(uri, true), Some(uri));
+    assert_eq!(proxy_value(uri, false), None);
+    for v in [
+        "http://user:pass@host:80",
+        "http://host:80/path",
+        "https://host:80",
+        "host:0",
+        "vless://host:443",
+        "vless://id@host",
+    ] {
+        assert_eq!(proxy_value(v, false), None);
+        assert_eq!(proxy_value(v, true), None);
+    }
+}

@@ -773,3 +773,6 @@ mod tests {
 #[path = "vault_edit.rs"]
 mod edit;
 pub use edit::{delete, get, save};
+
+#[cfg(feature = "eframe")]
+pub use edit::proxy_choices;

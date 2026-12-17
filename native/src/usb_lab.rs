@@ -50,6 +50,7 @@ struct World {
     stop: bool,
     drop_track_on_next_exec: bool,
     settings: Option<(bool, bool)>,
+    v2box: Option<bool>,
     battery: String,
     connectivity: String,
     proxy: Option<String>,
@@ -87,6 +88,7 @@ impl FakeAdb {
                 stop: false,
                 drop_track_on_next_exec: false,
                 settings: None,
+                v2box: None,
                 battery: DEFAULT_BATTERY.to_string(),
                 connectivity: DEFAULT_CONNECTIVITY.to_string(),
                 proxy: None,
@@ -211,6 +213,10 @@ fn accept_loop(
         }
         match listener.accept() {
             Ok((stream, _)) => {
+                // Darwin inherits O_NONBLOCK from the listening socket.
+                stream
+                    .set_nonblocking(false)
+                    .expect("blocking fake ADB connection");
                 let _ = stream.set_read_timeout(Some(SOCKET_TIMEOUT));
                 let _ = stream.set_write_timeout(Some(SOCKET_TIMEOUT));
                 if let Ok(clone) = stream.try_clone() {
@@ -353,6 +359,22 @@ fn serve_request(
 
 fn exec_body(shared: &Shared, service: &str) -> Option<String> {
     let mut world = lock(&shared.world);
+    if let Some(connected) = world.v2box {
+        match service {
+            "exec:am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT 'vless://test@host:443' -p dev.hexasoftware.v2box && echo DROIDHUB_OK" => return Some("Status: ok\nDROIDHUB_OK\n".into()),
+            "exec:am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p dev.hexasoftware.v2box && echo DROIDHUB_OK"=>return Some("DROIDHUB_OK\n".into()),
+            "exec:dumpsys window displays"=>return Some("mCurrentFocus=Window{f00 u0 dev.hexasoftware.v2box/.MainActivity}".into()),
+            "exec:input tap 60 60 && echo DROIDHUB_OK" if !connected=>{
+                world.v2box=Some(true);
+                return Some("DROIDHUB_OK\n".into());
+            }
+            s if s.starts_with("exec:umask 077; trap 'rm -f /data/local/tmp/droidhub-ui-") && s.contains("uiautomator dump ")=>{
+                let text=if connected {"Connected"}else{"Disconnected"};
+                return Some(format!(r#"<hierarchy><node package="dev.hexasoftware.v2box" resource-id="dev.hexasoftware.v2box:id/tv_status2" text="{text}"/><node package="dev.hexasoftware.v2box" resource-id="dev.hexasoftware.v2box:id/buttonConnect2" bounds="[10,30][110,90]"/></hierarchy>"#));
+            }
+            _=>()
+        }
+    }
     if let Some(value) = service.strip_prefix("exec:settings put global http_proxy ") {
         if !matches!(value, "office.example:8080" | ":0") {
             return None;
@@ -1364,4 +1386,34 @@ fn dns_unconfirmed_write_never_replays_or_resolves_another_action() {
             .count(),
         1
     );
+}
+
+#[test]
+fn v2box_uses_one_usb_session_and_only_taps_if_disconnected() {
+    for connected in [true, false] {
+        let fake = FakeAdb::new("A device usb:1 model:Pixel transport_id:7");
+        lock(&fake.shared.world).v2box = Some(connected);
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("device-input");
+        crate::with_test_adb(fake.addr(), || {
+            let session = crate::usb::Session::open().unwrap();
+            crate::usb::Device::new("A", "7")
+                .apply_vless(
+                    zeroize::Zeroizing::new("vless://test@host:443".into()),
+                    &dir,
+                    &session,
+                    || true,
+                )
+                .unwrap();
+        });
+        assert!(fake.rejected().is_empty());
+        assert_eq!(
+            fake.commands()
+                .iter()
+                .filter(|s| s.starts_with("exec:input tap"))
+                .count(),
+            usize::from(!connected)
+        );
+        assert_eq!(crate::input::pending(&dir, "A").unwrap(), None);
+    }
 }

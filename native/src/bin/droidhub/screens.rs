@@ -29,9 +29,22 @@ fn run(
     paths: super::tools::Paths,
     serial: &str,
     tid: &str,
+    title: &str,
     stop: mpsc::Receiver<()>,
     ready: mpsc::Sender<()>,
 ) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while super::video::active(serial) {
+        if std::time::Instant::now() >= deadline {
+            return Err("Предпросмотр ещё удерживает экран. Повторите открытие.".into());
+        }
+        if !matches!(
+            stop.recv_timeout(Duration::from_millis(50)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ) {
+            return Ok(());
+        }
+    }
     let lease = input::claim(&super::history::storage_dir().join("device-input"), serial)?;
     let session = Session::open()?;
     Device::new(serial, tid).read("transport", &Value::Null)?;
@@ -50,7 +63,10 @@ fn run(
     }
     let child = cmd
         .args(["-s", serial, "--max-size=720", "--no-audio"])
-        .arg(format!("--window-title=DroidHub · {serial}"))
+        .arg(format!(
+            "--window-title=DroidHub: {}",
+            if title.is_empty() { serial } else { title }
+        ))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -96,6 +112,24 @@ fn valid(rows: &[Value], serial: &str, tid: &str) -> bool {
     super::park_selection::valid(rows, serial, tid)
 }
 impl Screens {
+    pub(super) fn fits(&self, targets: &[(String, String)]) -> bool {
+        if targets.iter().any(|(s, t)| {
+            self.jobs.get(s).is_some_and(|j| j.tid != *t)
+                || self
+                    .queue
+                    .iter()
+                    .any(|(queued, tid, _)| queued == s && tid != t)
+        }) {
+            return false;
+        }
+        let needed = targets
+            .iter()
+            .filter(|(s, _)| {
+                !self.jobs.contains_key(s) && !self.queue.iter().any(|(queued, _, _)| queued == s)
+            })
+            .count();
+        self.jobs.len() + self.queue.len() + needed <= 20
+    }
     pub(super) fn enqueue(&mut self, serial: &str, tid: &str, paths: &super::tools::Paths) {
         if self.jobs.contains_key(serial) || self.queue.iter().any(|(s, _, _)| s == serial) {
             return;
@@ -124,7 +158,7 @@ impl Screens {
         self.queue.retain(|(s, t, _)| valid(rows, s, t));
         self.failed.retain(|s, (t, _)| valid(rows, s, t));
     }
-    pub fn poll(&mut self, rows: &[Value]) {
+    pub fn poll(&mut self, rows: &[Value], alias: impl Fn(&str) -> String) {
         if let Some(rx) = &self.reconciling {
             match rx.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => {}
@@ -160,14 +194,15 @@ impl Screens {
                 }
             }
         }
-        while self.jobs.values().filter(|j| !j.running).count() < 2 {
+        while !self.jobs.values().any(|j| !j.running) {
             let Some((serial, tid, paths)) = self.queue.pop_front() else {
                 break;
             };
             let (tx, rx) = mpsc::channel();
             let (ready, notify) = mpsc::channel();
             let (device, transport) = (serial.clone(), tid.clone());
-            let handle = thread::spawn(move || run(paths, &device, &transport, rx, ready));
+            let title = alias(&serial);
+            let handle = thread::spawn(move || run(paths, &device, &transport, &title, rx, ready));
             self.jobs.insert(
                 serial,
                 Job {
@@ -318,6 +353,9 @@ impl Screens {
         if !self.jobs.is_empty() || !self.queue.is_empty() {
             ui.ctx().request_repaint_after(Duration::from_millis(300));
         }
+    }
+    pub(super) fn queued_count(&self) -> usize {
+        self.queue.len()
     }
     pub(super) fn running_count(&self) -> usize {
         self.jobs.values().filter(|j| j.running).count()
@@ -649,14 +687,34 @@ fn field<'a>(row: &'a Value, key: &str) -> &'a str {
     row[key].as_str().unwrap_or("—")
 }
 impl Screens {
-    fn active(&self, s: &str, t: &str) -> bool {
+    pub(super) fn active(&self, s: &str, t: &str) -> bool {
         self.jobs.get(s).is_some_and(|j| j.tid == t)
             || self
                 .queue
                 .iter()
                 .any(|(serial, tid, _)| serial == s && tid == t)
     }
-    fn stop_one(&mut self, s: &str, t: &str) {
+    pub(super) fn has_selected(
+        &self,
+        selected: &BTreeMap<String, String>,
+        visible: &BTreeMap<String, String>,
+    ) -> bool {
+        selected
+            .iter()
+            .any(|(s, t)| visible.get(s) == Some(t) && self.active(s, t))
+    }
+    pub(super) fn stop_selected(
+        &mut self,
+        selected: &BTreeMap<String, String>,
+        visible: &BTreeMap<String, String>,
+    ) {
+        for (s, t) in selected {
+            if visible.get(s) == Some(t) {
+                self.stop_one(s, t);
+            }
+        }
+    }
+    pub(super) fn stop_one(&mut self, s: &str, t: &str) {
         self.queue
             .retain(|(serial, tid, _)| serial != s || tid != t);
         if let Some(job) = self.jobs.get(s).filter(|j| j.tid == t) {
@@ -715,4 +773,28 @@ fn window_queue_drops_unverified_usb_and_reused_transport() {
         serde_json::json!({"serial":"C","transport":"2","usb":"3","status":"ready"}),
     ]);
     assert!(!windows.has_windows());
+}
+
+#[test]
+fn park_close_ignores_filtered_unchecked_and_replaced_windows() {
+    let mut windows = Screens::default();
+    for (s, t) in [("A", "1"), ("B", "2"), ("C", "3"), ("D", "4")] {
+        windows.enqueue(s, t, &Default::default());
+    }
+    let selection = BTreeMap::from([
+        ("A".into(), "1".into()),
+        ("B".into(), "2".into()),
+        ("D".into(), "4".into()),
+    ]);
+    let visible = BTreeMap::from([
+        ("A".into(), "1".into()),
+        ("C".into(), "3".into()),
+        ("D".into(), "5".into()),
+    ]);
+    assert!(windows.has_selected(&selection, &visible));
+    windows.stop_selected(&selection, &visible);
+    assert!(!windows.has_selected(&selection, &visible));
+    assert!(!windows.active("A", "1"));
+    assert!(windows.active("B", "2") && windows.active("C", "3") && windows.active("D", "4"));
+    assert!(!windows.fits(&[("D".into(), "5".into())]));
 }

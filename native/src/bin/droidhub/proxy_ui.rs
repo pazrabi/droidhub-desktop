@@ -83,7 +83,7 @@ impl Panel {
     }
     fn controls(&mut self, ui: &mut egui::Ui, selected: &BTreeMap<String, String>, enabled: bool) {
         if selected.len() != 1 {
-            ui.weak("В Парке выберите один USB-телефон.");
+            ui.weak("Выберите один USB-телефон в таблице.");
             return;
         }
         let (s, t) = selected.first_key_value().unwrap();

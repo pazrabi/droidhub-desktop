@@ -99,8 +99,11 @@ fn change(path: &Path, links: &mut Links, id: &str, serial: Option<&str>) -> Res
     *links = next;
     Ok(())
 }
+#[path = "link_panel.rs"]
+mod link_panel;
 #[derive(Default)]
 pub struct Hub {
+    panel: link_panel::Panel,
     bridge: super::presence::Bridge,
     startup: super::startup::Startup,
     address: String,
@@ -167,6 +170,7 @@ impl Hub {
         }
     }
     fn clear(&mut self) {
+        self.leave_links();
         self.bridge.stop();
         self.rows.clear();
         self.pending = None;
@@ -405,13 +409,22 @@ impl Inventory<'_> {
     }
     pub(super) fn linked(&self, ui: &mut egui::Ui, serial: &str) {
         if let Some(r) = self.merged.get(serial) {
-            ui.small(format!(
-                "Hub · {} · {} · {}",
+            ui.label(
+                egui::RichText::new("Hub")
+                    .small()
+                    .color(if r.online && !self.stale {
+                        egui::Color32::LIGHT_BLUE
+                    } else {
+                        egui::Color32::GRAY
+                    }),
+            )
+            .on_hover_text(format!(
+                "{} · {} · {} · {}",
                 r.name,
                 self.state(r),
-                r.battery
-            ))
-            .on_hover_text(&r.id);
+                r.battery,
+                r.id
+            ));
         }
     }
     pub(super) fn extra_counts(&self) -> (usize, usize) {

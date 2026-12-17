@@ -194,6 +194,18 @@ impl Card {
         });
         !modal.inner && !modal.should_close() && park.page == 0
     }
+    pub(super) fn docked(&mut self, ui: &mut egui::Ui, park: &mut Park, allowed: bool) -> bool {
+        let close = ui
+            .horizontal(|ui| {
+                ui.strong("Карточка телефона");
+                ui.small_button("Закрыть").clicked()
+            })
+            .inner;
+        egui::ScrollArea::vertical()
+            .id_salt(("details", &self.serial))
+            .show(ui, |ui| self.content(ui, park, allowed));
+        !close && park.page == 0
+    }
     fn content(&mut self, ui: &mut egui::Ui, park: &mut Park, allowed: bool) {
         let mut matches = park.rows.iter().filter(|r| r["serial"] == self.serial);
         let row = matches.next();
@@ -286,7 +298,8 @@ impl Card {
         ui.separator();
         egui::Grid::new("card_info")
             .num_columns(2)
-            .spacing([20., 8.])
+            .spacing([8., 8.])
+            .max_col_width((ui.available_width() * 0.52).min(230.))
             .show(ui, |ui| {
                 ui.label("Группы");
                 ui.add(
@@ -416,20 +429,32 @@ impl Card {
                         egui::Button::new("Окно scrcpy"),
                     )
                     .clicked();
-                if enabled && (scripts || screen || scrcpy || network) {
-                    park.marks.clear();
-                    park.selected =
+                if enabled && network {
+                    park.network_selected =
                         std::collections::BTreeMap::from([(self.serial.clone(), tid.to_owned())]);
+                    park.network.cascades_tab = false;
+                    park.page = 2;
+                } else if enabled && (scripts || screen || scrcpy) {
                     park.page = if scripts {
                         park.actions.choose_phone_diagnostics();
-                        park.workspace.reset(&park.rows, &park.selected);
+                        park.workspace.reset(
+                            &park.rows,
+                            &std::collections::BTreeMap::from([(
+                                self.serial.clone(),
+                                tid.to_owned(),
+                            )]),
+                        );
                         park.scripts_tab = 3;
                         1
-                    } else if network {
-                        2
                     } else {
                         if scrcpy {
                             park.screens.enqueue(&self.serial, tid, &park.tools.paths);
+                            if park.screens.active(&self.serial, tid) {
+                                park.opening.external_window(&self.serial, tid);
+                            }
+                        } else {
+                            park.opening
+                                .embed(vec![(self.serial.clone(), tid.to_owned())]);
                         }
                         4
                     };

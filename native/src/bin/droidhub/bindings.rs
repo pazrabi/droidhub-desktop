@@ -2,7 +2,16 @@ use eframe::egui;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::{collections::BTreeMap, path::Path, time::Duration};
 use zeroize::Zeroizing;
-const MODES: [&str; 4] = ["direct", "vless_cascade", "http_proxy", "socks5_proxy"];
+const MODES: [&str; 4] = ["vless_cascade", "http_proxy", "socks5_proxy", "direct"];
+fn mode_label(mode: &str) -> &str {
+    match mode {
+        "vless_cascade" => "Каскад (V2Box)",
+        "http_proxy" => "HTTP-прокси",
+        "socks5_proxy" => "SOCKS5-прокси",
+        "direct" => "Без прокси (напрямую)",
+        _ => "Неизвестный режим",
+    }
+}
 const DB: &str = "Не удалось открыть или изменить базу сети";
 const CHANGED: &str = "Привязка изменилась. Загрузите её заново.";
 type Result<T> = std::result::Result<T, &'static str>;
@@ -28,22 +37,44 @@ struct Draft {
     edit: Row,
     clear: [bool; 3],
     confirm: bool,
+    cascades: Vec<(String, String)>,
+    picker: Option<(usize, Vec<(String, Zeroizing<String>)>)>,
     profile_name: String,
     profiles: Vec<(String, Zeroizing<String>)>,
     profile_message: Option<&'static str>,
 }
 impl Draft {
     fn load(path: &Path, s: &str) -> Result<Self> {
+        let mut cascades = vec![(String::new(), "(По умолчанию — активный)".to_owned())];
         let original = if path.try_exists().map_err(|_| DB)? {
             let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
                 .map_err(|_| DB)?;
             c.busy_timeout(Duration::from_millis(200)).map_err(|_| DB)?;
+            if c.table_exists(None, "cascade_profiles").map_err(|_| DB)? {
+                let mut stmt=c.prepare("SELECT id,name,expected_country FROM cascade_profiles ORDER BY is_active DESC,name COLLATE NOCASE").map_err(|_|DB)?;
+                let rows = stmt
+                    .query_map([], |r| {
+                        let name: String = r.get(1)?;
+                        let country: String = r.get(2)?;
+                        Ok((
+                            r.get(0)?,
+                            format!(
+                                "{name} [{}]",
+                                if country.is_empty() { "—" } else { &country }
+                            ),
+                        ))
+                    })
+                    .map_err(|_| DB)?;
+                for row in rows {
+                    cascades.push(row.map_err(|_| DB)?);
+                }
+            }
             read(&c, s)?
         } else {
             None
         };
         let mut edit = Row {
-            mode: "direct".into(),
+            mode: "vless_cascade".into(),
             ..Default::default()
         };
         if let Some(r) = &original {
@@ -54,6 +85,7 @@ impl Draft {
         }
         Ok(Self {
             serial: s.into(),
+            cascades,
             original,
             edit,
             ..Default::default()
@@ -177,12 +209,21 @@ impl Draft {
 pub struct Bindings {
     draft: Option<Draft>,
     message: String,
+    pub(super) saved: bool,
 }
 impl Bindings {
+    pub(super) fn open(&mut self, path: &Path, serial: &str) {
+        *self = Self::default();
+        match Draft::load(path, serial) {
+            Ok(d) => self.draft = Some(d),
+            Err(e) => self.message = e.into(),
+        }
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui, path: &Path, selected: &BTreeMap<String, String>) {
         if selected.len() != 1 {
             self.draft = None;
-            ui.label("Выберите один телефон в парке");
+            ui.label("Выберите один телефон в таблице");
             return;
         }
         let s = selected.keys().next().unwrap();
@@ -190,31 +231,64 @@ impl Bindings {
             *self = Self::default()
         }
         if ui.button(format!("Загрузить привязку · {s}")).clicked() {
-            *self = Self::default();
-            match Draft::load(path, s) {
-                Ok(d) => self.draft = Some(d),
-                Err(e) => self.message = e.into(),
-            }
+            self.open(path, s);
         }
         ui.label(&self.message);
         let Some(d) = &mut self.draft else { return };
-        ui.horizontal_wrapped(|ui| {
-            for mode in MODES {
-                ui.selectable_value(&mut d.edit.mode, mode.into(), mode);
-            }
-        });
-        for (k, v) in [
-            ("Слот", &mut d.edit.slot),
-            ("ID каскада", &mut d.edit.cascade),
-            ("Страна", &mut d.edit.country),
-        ] {
-            ui.horizontal(|ui| {
-                ui.label(k);
-                ui.text_edit_singleline(v);
+        ui.heading(format!("Привязка сети — {s}"));
+        egui::Grid::new(("binding-fields", s))
+            .num_columns(2)
+            .show(ui, |ui| {
+                ui.label("Имя слота (напр. phone-01)");
+                ui.text_edit_singleline(&mut d.edit.slot);
+                ui.end_row();
+                ui.label("Как подключается телефон");
+                egui::ComboBox::from_id_salt("network-mode")
+                    .selected_text(mode_label(&d.edit.mode))
+                    .show_ui(ui, |ui| {
+                        for mode in MODES {
+                            if ui
+                                .selectable_value(&mut d.edit.mode, mode.into(), mode_label(mode))
+                                .changed()
+                            {
+                                d.picker = None;
+                            }
+                        }
+                    });
+                ui.end_row();
+                ui.label("Через какой каскад");
+                let current = d
+                    .cascades
+                    .iter()
+                    .find(|(id, _)| id == &d.edit.cascade)
+                    .map(|(_, label)| label.as_str())
+                    .unwrap_or("Каскад удалён");
+                egui::ComboBox::from_id_salt("network-cascade")
+                    .selected_text(current)
+                    .show_ui(ui, |ui| {
+                        for (id, label) in &d.cascades {
+                            ui.selectable_value(&mut d.edit.cascade, id.clone(), label);
+                        }
+                    });
+                ui.end_row();
+                ui.label("Нужная страна (BG, US или ANY_FOREIGN)");
+                ui.text_edit_singleline(&mut d.edit.country);
+                ui.end_row();
             });
-        }
         ui.weak("Пустое поле сохраняет прежнее значение. Данные записываются в базу Desktop без шифрования.");
-        for (i, label) in ["Адрес", "VLESS URI", "URL ротации"].iter().enumerate() {
+        for (i, label) in [
+            "Адрес прокси (если HTTP/SOCKS5)",
+            "Персональная vless:// ссылка",
+            "Ссылка смены IP (если есть)",
+        ]
+        .iter()
+        .enumerate()
+        {
+            if (i == 0 && !matches!(d.edit.mode.as_str(), "http_proxy" | "socks5_proxy"))
+                || (i == 1 && d.edit.mode != "vless_cascade")
+            {
+                continue;
+            }
             ui.horizontal(|ui| {
                 ui.label(*label);
                 ui.add_enabled(
@@ -222,7 +296,48 @@ impl Bindings {
                     egui::TextEdit::singleline(&mut *d.edit.secrets[i]).password(true),
                 );
                 ui.checkbox(&mut d.clear[i], "Очистить");
+                if i < 2 && d.edit.mode != "socks5_proxy" && ui.button("Из Хранилища…").clicked()
+                {
+                    let file = super::history::storage_dir().join("vault.dhv");
+                    d.picker = None;
+                    self.message.clear();
+                    match droidhub_core::vault::proxy_choices(&file, i == 1) {
+                        Ok(items) if items.is_empty() => {
+                            self.message = if i == 0 {
+                                "Нет HTTP-прокси без авторизации в формате host:port."
+                            } else {
+                                "Нет сохранённых ссылок vless:// с адресом и портом."
+                            }
+                            .into()
+                        }
+                        Ok(items) => d.picker = Some((i, items)),
+                        Err(error) => self.message = error,
+                    }
+                }
             });
+        }
+        if let Some((index, items)) = &d.picker {
+            ui.label(if *index == 0 {
+                "HTTP-прокси Android из Хранилища"
+            } else {
+                "VLESS из Хранилища"
+            });
+            let mut close = false;
+            egui::ScrollArea::vertical()
+                .id_salt("network-vault-picker")
+                .max_height(160.)
+                .show(ui, |ui| {
+                    for (title, value) in items {
+                        if ui.button(title).clicked() {
+                            d.edit.secrets[*index] = value.clone();
+                            d.clear[*index] = false;
+                            close = true;
+                        }
+                    }
+                });
+            if close || ui.button("Отмена").clicked() {
+                d.picker = None;
+            }
         }
         if d.edit.mode == "http_proxy" {
             if let Some(dir) = path.parent() {
@@ -232,6 +347,11 @@ impl Bindings {
             }
         }
         let mut action = None;
+        if ui.button("Отмена").clicked() {
+            *self = Self::default();
+            return;
+        }
+        let d = self.draft.as_mut().unwrap();
         if ui.button("Сохранить привязку").clicked() {
             action = Some(false)
         }
@@ -245,7 +365,8 @@ impl Bindings {
             match d.write(path, delete) {
                 Ok(()) => {
                     self.draft = None;
-                    self.message = "Готово. Обновите список сети.".into()
+                    self.saved = true;
+                    self.message = "Готово.".into()
                 }
                 Err(e) => self.message = e.into(),
             }
@@ -289,4 +410,22 @@ mod tests {
         assert!(a.write(&p, false).is_err());
         assert!(Draft::load(&p, "a").unwrap().original.is_none());
     }
+}
+
+#[test]
+fn binding_editor_lists_named_cascades_and_preserves_choice() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db");
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE cascade_profiles(id TEXT,name TEXT,expected_country TEXT,is_active INTEGER);
+      INSERT INTO cascade_profiles VALUES ('1','London','GB',0),('2','Sofia','BG',1);",
+    )
+    .unwrap();
+    let mut draft = Draft::load(&path, "a").unwrap();
+    assert_eq!(draft.edit.mode, "vless_cascade");
+    assert_eq!(draft.cascades[1], ("2".into(), "Sofia [BG]".into()));
+    draft.edit.cascade = "1".into();
+    draft.write(&path, false).unwrap();
+    assert_eq!(Draft::load(&path, "a").unwrap().edit.cascade, "1");
 }

@@ -1,12 +1,13 @@
 [package]
 name = "droidhub-core"
-version = "1.1.1"
+version = "1.1.2"
 edition = "2021"
 rust-version = "1.89"
 publish = false
 default-run = "droidhub"
 
 [dependencies]
+quick-xml = {version = "0.41", optional = true}
 rustls = {version="0.23",default-features=false,features=["std","aws_lc_rs","tls12"],optional=true}
 httparse = {version="1",optional=true}
 subtle = {version="2",optional=true}
@@ -35,7 +36,7 @@ required-features = ["eframe"]
 mac-lab = []
 route-probe = ["dep:rustls","dep:httparse","dep:subtle","dep:chrono","dep:url"]
 default = ["eframe"]
-eframe = ["dep:chrono","chrono/clock","dep:chrono-tz","dep:sysinfo","dep:keyring","dep:eframe","dep:rusqlite","dep:ureq","dep:url","dep:zip"]
+eframe = ["dep:quick-xml","dep:chrono","chrono/clock","dep:chrono-tz","dep:sysinfo","dep:keyring","dep:eframe","dep:rusqlite","dep:ureq","dep:url","dep:zip"]
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"

@@ -89,7 +89,12 @@ pub struct Viewer {
 }
 
 impl Viewer {
-    pub fn show(&mut self, ui: &mut egui::Ui, selected: &BTreeMap<String, String>) {
+    pub(super) fn opened() -> Self {
+        let mut viewer = Self::default();
+        viewer.start();
+        viewer
+    }
+    fn update_frame(&mut self, ui: &mut egui::Ui, selected: &BTreeMap<String, String>) {
         self.reconcile(selected);
         self.expire_frame();
         if self.started && self.live {
@@ -98,6 +103,9 @@ impl Viewer {
             self.poll(ui.ctx());
         }
         self.expire_frame();
+    }
+    pub fn show(&mut self, ui: &mut egui::Ui, selected: &BTreeMap<String, String>) {
+        self.update_frame(ui, selected);
         self.controls(ui, selected);
         self.inspector(ui);
         self.schedule();
@@ -405,7 +413,7 @@ impl Viewer {
             let _ = tx.send((generation, text));
         });
     }
-    fn inspector(&mut self, ui: &mut egui::Ui) {
+    fn poll_command(&mut self, ui: &mut egui::Ui) {
         if let Some(rx) = &self.action {
             match rx.try_recv() {
                 Ok((generation, text)) => {
@@ -421,6 +429,9 @@ impl Viewer {
                 Err(_) => ui.ctx().request_repaint_after(POLL_INTERVAL),
             }
         }
+    }
+    fn inspector(&mut self, ui: &mut egui::Ui) {
+        self.poll_command(ui);
         let (Some(_), Some(_)) = (&self.serial, &self.transport) else {
             return;
         };
@@ -493,35 +504,38 @@ impl Viewer {
                     }
                 });
             });
-            ui.collapsing("Сохранить кадр PNG", |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.destination)
-                        .desired_width(460.)
-                        .hint_text("Полный путь к новому файлу .png"),
-                );
-                if ui.button("Сохранить показанный кадр").clicked() {
-                    let saved = {
-                        let path = std::path::Path::new(self.destination.trim());
-                        match &self.pixels {
-                            Some(f) => f.png().and_then(|bytes| save_png(path, &bytes)),
-                            None => save_png(path, &self.png),
-                        }
-                        .is_ok()
-                    };
-                    self.notice = if saved {
-                        "Кадр сохранён"
-                    } else {
-                        "Проверьте путь .png и убедитесь, что файл ещё не существует"
-                    }
-                    .into();
-                }
-            });
+            self.save_controls(ui);
         }
         if !self.notice.is_empty() {
             ui.label(&self.notice);
         }
     }
 
+    fn save_controls(&mut self, ui: &mut egui::Ui) {
+        ui.collapsing("Сохранить кадр…", |ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.destination)
+                    .desired_width(ui.available_width())
+                    .hint_text("Полный путь к новому файлу .png"),
+            );
+            if ui.button("Сохранить показанный кадр").clicked() {
+                let saved = {
+                    let path = std::path::Path::new(self.destination.trim());
+                    match &self.pixels {
+                        Some(f) => f.png().and_then(|bytes| save_png(path, &bytes)),
+                        None => save_png(path, &self.png),
+                    }
+                    .is_ok()
+                };
+                self.notice = if saved {
+                    "Кадр сохранён"
+                } else {
+                    "Проверьте путь .png и убедитесь, что файл ещё не существует"
+                }
+                .into();
+            }
+        });
+    }
     fn preview(&mut self, ui: &mut egui::Ui, selected: &BTreeMap<String, String>) {
         ui.separator();
         if let Some(code) = self.error {
@@ -1158,6 +1172,10 @@ impl Wall {
                 self.next_start = Some(now + Duration::from_millis(200));
             }
         }
+        self.receive_video(ctx, now);
+    }
+
+    fn receive_video(&mut self, ctx: &egui::Context, now: Instant) {
         let interval = Duration::from_millis(100);
         if let Some(t) = self.next_draw.filter(|t| *t > now) {
             ctx.request_repaint_after(t - now);
@@ -1738,61 +1756,12 @@ fn failed_snapshot_resets_input_before_restart() {
     assert_eq!(viewer.error, Some("USB_SESSION_CHANGED"));
 }
 
-// The park only exposes the capture half of the wall. It never arms input.
-#[derive(Default)]
-pub(super) struct Thumbnails(Wall);
-impl Thumbnails {
-    pub(super) fn controls(&mut self, ui: &mut egui::Ui, targets: &BTreeMap<String, String>) {
-        self.0.reconcile(targets);
-        if self.0.active.is_empty() {
-            if ui
-                .add_enabled(
-                    (1..=20).contains(&targets.len()),
-                    egui::Button::new("Миниатюры"),
-                )
-                .on_hover_text("Показывать снимки 1–20 выбранных телефонов в текущем фильтре")
-                .clicked()
-            {
-                self.0.begin(targets);
-            }
-            return;
-        }
-        self.0.poll_tiles(ui);
-        if self.0.replies.is_none() {
-            ui.colored_label(Color32::GOLD, "Захват прерван");
-        } else {
-            ui.ctx().request_repaint_after(POLL_INTERVAL);
-        }
-        if ui.button("Закрыть миниатюры").clicked() {
-            *self = Self::default();
-        }
-    }
-
-    pub(super) fn tile(&self, ui: &mut egui::Ui, serial: &str, transport: &str) {
-        if self.0.active.get(serial).is_none_or(|t| t != transport) {
-            return;
-        }
-        match self.0.images.get(serial) {
-            Some(Ok(image))
-                if self.0.frames.get(serial).is_some_and(|frame| {
-                    frame_fresh(frame.at, false) && frame.session.check().is_ok()
-                }) =>
-            {
-                ui.add(egui::Image::new(image).max_size(egui::vec2(80., 112.)));
-            }
-            Some(Err(e)) => {
-                ui.label("Ошибка").on_hover_text(message(e));
-            }
-            _ if self.0.replies.is_some() => {
-                ui.spinner();
-            }
-            _ => {}
-        }
-    }
-}
+#[path = "park_previews.rs"]
+mod park_previews;
+pub(super) use park_previews::{Candidates, Thumbnails};
 
 #[test]
-fn park_thumbnails_release_pending_frames_on_filter_or_transport_change() {
+fn wall_snapshots_release_pending_frames_on_filter_or_transport_change() {
     let targets = BTreeMap::from([("A".into(), "7".into())]);
     for changed in [
         BTreeMap::new(),
@@ -1800,25 +1769,20 @@ fn park_thumbnails_release_pending_frames_on_filter_or_transport_change() {
         BTreeMap::from([("B".into(), "7".into())]),
     ] {
         let (tx, rx) = mpsc::sync_channel(1);
-        let mut previews = Thumbnails(Wall {
+        let mut previews = Wall {
             active: targets.clone(),
             replies: Some(rx),
             ..Default::default()
-        });
-        let token = Arc::downgrade(&previews.0.capture_alive);
-        let render = |state: &mut Thumbnails, selection: &BTreeMap<String, String>| {
-            let _ = egui::Context::default().run(Default::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| state.controls(ui, selection));
-            });
         };
-        render(&mut previews, &targets);
+        let token = Arc::downgrade(&previews.capture_alive);
+        previews.reconcile(&targets);
         assert!(token.upgrade().is_some());
         tx.send(("A".into(), Instant::now(), Err("USB_SESSION_CHANGED")))
             .unwrap();
-        render(&mut previews, &changed);
+        previews.reconcile(&changed);
         assert!(token.upgrade().is_none());
-        assert!(previews.0.active.is_empty() && previews.0.images.is_empty());
-        assert!(!previews.0.broadcast && previews.0.group_reply.is_none());
+        assert!(previews.active.is_empty() && previews.images.is_empty());
+        assert!(!previews.broadcast && previews.group_reply.is_none());
         assert!(tx
             .try_send(("A".into(), Instant::now(), Err("old")))
             .is_err());
@@ -1826,24 +1790,24 @@ fn park_thumbnails_release_pending_frames_on_filter_or_transport_change() {
 }
 
 #[test]
-fn park_capture_error_clears_all_tiles_and_stops_workers() {
+fn wall_capture_error_clears_all_tiles_and_stops_workers() {
     let (tx, rx) = mpsc::sync_channel(1);
-    let mut previews = Thumbnails(Wall {
+    let mut previews = Wall {
         active: BTreeMap::from([("A".into(), "7".into()), ("B".into(), "8".into())]),
         images: BTreeMap::from([("B".into(), Err("old"))]),
         replies: Some(rx),
         ..Default::default()
-    });
-    let token = Arc::downgrade(&previews.0.capture_alive);
+    };
+    let token = Arc::downgrade(&previews.capture_alive);
     tx.send(("A".into(), Instant::now(), Err("USB_DISCONNECTED")))
         .unwrap();
     let _ = egui::Context::default().run(Default::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| previews.0.poll_tiles(ui));
+        egui::CentralPanel::default().show(ctx, |ui| previews.poll_tiles(ui));
     });
-    assert!(previews.0.replies.is_none() && token.upgrade().is_none());
-    assert_eq!(previews.0.images.len(), 1);
+    assert!(previews.replies.is_none() && token.upgrade().is_none());
+    assert_eq!(previews.images.len(), 1);
     assert!(matches!(
-        previews.0.images.get("A"),
+        previews.images.get("A"),
         Some(Err("USB_DISCONNECTED"))
     ));
 }
@@ -1875,3 +1839,7 @@ impl Wall {
         self.frames.len()
     }
 }
+
+#[path = "inspector.rs"]
+mod inspector;
+pub(super) use inspector::Inspector;

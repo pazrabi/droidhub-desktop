@@ -11,10 +11,14 @@ use std::{
 #[derive(Default)]
 pub(super) struct Dialogs {
     pub open: bool,
+    pub(super) paths: bool,
+    draft: Option<(String, String)>,
+    path_error: Option<&'static str>,
     pub help: bool,
     lab: Option<gateway_lab::Lab>,
     topic: usize,
     backup: Backup,
+    import: Import,
 }
 const HELP: [(&str, &str); 3] = [
     (
@@ -74,10 +78,14 @@ sudo apt install adb scrcpy
     ),
 ];
 impl Dialogs {
+    pub(super) fn open_lab(&mut self) {
+        self.lab = Some(gateway_lab::Lab::new(2));
+    }
     pub(super) fn lab_open(&self) -> bool {
         self.lab.is_some()
     }
     pub(super) fn show(&mut self, ctx: &egui::Context, park: &mut Park, allowed: bool) {
+        self.import.poll(ctx, park);
         if let Some(lab) = &mut self.lab {
             if !lab.show(ctx) {
                 self.lab = None;
@@ -85,7 +93,6 @@ impl Dialogs {
             return;
         }
         if ctx.input(|i| i.key_pressed(egui::Key::F1))
-            && park.card.is_none()
             && park.wizard.is_none()
         {
             self.help = true;
@@ -94,8 +101,71 @@ impl Dialogs {
             if self.help {
                 self.help = false;
             } else {
+                self.paths = false;
                 self.open = false;
             }
+        }
+        if self.paths && allowed {
+            let (adb, scrcpy) = self.draft.get_or_insert_with(|| {
+                let display = |p: &Option<PathBuf>| {
+                    p.as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default()
+                };
+                (
+                    display(&park.tools.paths.adb),
+                    display(&park.tools.paths.scrcpy),
+                )
+            });
+            let mut close = false;
+            egui::Window::new("Настройка путей к утилитам")
+                .open(&mut self.paths)
+                .collapsible(false)
+                .resizable(false)
+                .default_width(568.)
+                .show(ctx, |ui| {
+                    for (name, input) in [("adb", &mut *adb), ("scrcpy", &mut *scrcpy)] {
+                        ui.strong(format!("Путь к исполняемому файлу {name}:"));
+                        ui.add(
+                            egui::TextEdit::singleline(input)
+                                .desired_width(f32::INFINITY)
+                                .hint_text("Автопоиск"),
+                        );
+                        ui.add_space(6.);
+                    }
+                    if let Some(msg) = self.path_error {
+                        ui.colored_label(egui::Color32::LIGHT_RED, msg);
+                    }
+                    if park.tools.busy() {
+                        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        close = ui.button("Отмена").clicked();
+                        if ui
+                            .add_enabled(
+                                !park.tools.busy(),
+                                egui::Button::new("Сохранить и проверить"),
+                            )
+                            .clicked()
+                        {
+                            match park
+                                .tools
+                                .save_paths(adb.trim().into(), scrcpy.trim().into())
+                            {
+                                Ok(()) => {
+                                    park.refresh(ctx);
+                                    close = true;
+                                }
+                                Err(e) => self.path_error = Some(e),
+                            }
+                        }
+                    });
+                });
+            self.paths &= !close;
+        }
+        if !self.paths || !allowed {
+            self.draft = None;
+            self.path_error = None;
         }
         let mut page = None;
         let mut close = false;
@@ -124,7 +194,8 @@ impl Dialogs {
                     if ui.button("Шлюз стенда…").clicked(){self.lab=Some(gateway_lab::Lab::new(2));close=true;}
                     ui.add_enabled_ui(allowed,|ui|{
                         ui.horizontal_wrapped(|ui|{
-                            if ui.button("Подключение и привязки Hub…").clicked(){page=Some(5);}
+                            if ui.button("Подключение Hub…").clicked(){page=Some(5);}
+                            if ui.button("Привязки USB и Hub…").clicked(){page=Some(8);}
                             if ui.button("Сеть").clicked(){page=Some(2);}
                         });
                     });
@@ -133,6 +204,9 @@ impl Dialogs {
                     ui.group(|ui|{
                         ui.set_width(ui.available_width());
                         ui.strong("Запуск и данные");
+                        if droidhub_core::paths::desktop_import_dir()!=history::storage_dir(){
+                            ui.collapsing("Перенос из Desktop 1.0.60",|ui|self.import.show(ui,park));
+                        }
                         park.login.show(ui);
                         park.background.show(ui);
                         ui.collapsing("Резервная копия и восстановление",|ui|self.backup.show(ui));
@@ -327,4 +401,85 @@ fn settings_backup_includes_aliases_and_preserves_live_profile() {
         fs::read(restored.join(".droidhub-native.json")).unwrap()
     );
     assert_eq!(fs::read_dir(live).unwrap().count(), 0);
+}
+
+use droidhub_core::legacy_import::LegacyFile;
+#[derive(Default)]
+struct Import {
+    pending: Option<mpsc::Receiver<(LegacyFile, Result<(), String>)>>,
+    message: String,
+}
+impl Import {
+    fn poll(&mut self, ctx: &egui::Context, park: &mut Park) {
+        if let Some(rx) = &self.pending {
+            match rx.try_recv() {
+                Ok((kind, result)) => {
+                    self.pending = None;
+                    self.message = match result {
+                        Err(e) => e,
+                        Ok(()) => {
+                            if kind == LegacyFile::Network {
+                                park.network.refresh_main();
+                            }
+                            format!("Файл {} скопирован и проверен.", kind.name())
+                        }
+                    };
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.pending = None;
+                    self.message = "Импорт прерван. Проверьте данные.".into();
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(200));
+                }
+            }
+        }
+    }
+    fn show(&mut self, ui: &mut egui::Ui, park: &mut Park) {
+        ui.weak("Копия останется в Rust Lab. Исходные данные Python не меняются. Сетевая база содержит адреса и ключи подключений. Для проверки Хранилища может потребоваться Связка ключей.");
+        if self.pending.is_some() {
+            ui.spinner();
+            return;
+        }
+        for (kind, title) in [
+            (LegacyFile::Network, "Сеть и каскады"),
+            (LegacyFile::Vault, "Хранилище"),
+        ] {
+            let exists = history::storage_dir()
+                .join(kind.name())
+                .symlink_metadata()
+                .is_ok();
+            let available = droidhub_core::paths::desktop_import_dir()
+                .join(kind.name())
+                .is_file();
+            let reason = if exists {
+                "В Rust Lab уже есть данные"
+            } else if !available {
+                "Нет исходного файла"
+            } else if matches!(park.page, 2 | 3) {
+                "Сначала вернитесь в Парк, чтобы не потерять черновик"
+            } else {
+                ""
+            };
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(
+                        reason.is_empty() && self.pending.is_none(),
+                        egui::Button::new(format!("Импортировать · {title}")),
+                    )
+                    .clicked()
+                {
+                    let (tx, rx) = mpsc::channel();
+                    self.pending = Some(rx);
+                    self.message.clear();
+                    std::thread::spawn(move || {
+                        let _ = tx.send((kind, kind.import()));
+                    });
+                    ui.ctx().request_repaint();
+                }
+                ui.weak(reason);
+            });
+        }
+        ui.label(&self.message);
+    }
 }

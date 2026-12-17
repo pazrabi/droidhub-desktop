@@ -111,6 +111,35 @@ fn decoder(path: &Path, tile: bool) -> io::Result<Child> {
 type Result<T> = std::result::Result<T, &'static str>;
 pub type Output = Result<(Pixels, Arc<Session>, Instant)>;
 type Slot = Arc<Mutex<Option<Output>>>;
+// Dropping Stream signals shutdown but the decoder and ADB socket close asynchronously.
+static STREAMS: std::sync::LazyLock<Mutex<std::collections::BTreeMap<String, usize>>> =
+    std::sync::LazyLock::new(Default::default);
+pub(super) struct Registration(String);
+impl Registration {
+    pub(super) fn new(serial: &str) -> Self {
+        *STREAMS
+            .lock()
+            .unwrap()
+            .entry(serial.to_owned())
+            .or_default() += 1;
+        Self(serial.to_owned())
+    }
+}
+impl Drop for Registration {
+    fn drop(&mut self) {
+        let mut streams = STREAMS.lock().unwrap();
+        if let Some(count) = streams.get_mut(&self.0) {
+            *count -= 1;
+            if *count == 0 {
+                streams.remove(&self.0);
+            }
+        }
+    }
+}
+pub(super) fn active(serial: &str) -> bool {
+    STREAMS.lock().unwrap().contains_key(serial)
+}
+
 pub struct Stream {
     slot: Slot,
     stop: mpsc::Sender<()>,
@@ -127,7 +156,9 @@ impl Stream {
         let slot = Slot::default();
         let send = slot.clone();
         let (stop, rx) = mpsc::channel();
+        let registration = Registration::new(&serial);
         let worker = thread::spawn(move || {
+            let _registration = registration;
             if let Err(e) = run(&serial, &tid, &send, &rx, &ctx, tile) {
                 *send.lock().unwrap() = Some(Err(e));
                 ctx.request_repaint();
@@ -323,4 +354,16 @@ mod tests {
             }
         });
     }
+}
+
+#[test]
+fn handoff_waits_for_last_stream_on_this_serial() {
+    let s = "fake-video-registration-test";
+    let guard = Registration::new(s);
+    let second = Registration::new(s);
+    assert!(active(s));
+    drop(guard);
+    assert!(active(s));
+    drop(second);
+    assert!(!active(s));
 }

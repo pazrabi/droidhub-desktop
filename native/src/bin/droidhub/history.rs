@@ -82,6 +82,8 @@ pub struct History {
     path: String,
     initialized: bool,
     search: String,
+    status_filter: Option<&'static str>,
+    pub(super) export_requested: bool,
     runs: Vec<RunSummary>,
     selected_run_id: Option<String>,
     detail: Option<RunDetail>,
@@ -97,27 +99,91 @@ pub struct History {
 }
 
 use droidhub_core::reports::Active;
-fn active_runs(path: &std::path::Path) -> Result<Vec<Active>, String> {
+struct ActiveRow {
+    run: Active,
+    phones: Vec<String>,
+    created: i64,
+}
+impl std::ops::Deref for ActiveRow {
+    type Target = Active;
+    fn deref(&self) -> &Active {
+        &self.run
+    }
+}
+impl ActiveRow {
+    fn phone_names(&self, alias: &impl Fn(&str) -> String) -> String {
+        let mut names = self
+            .phones
+            .iter()
+            .map(|serial| {
+                let name = alias(serial);
+                if name.is_empty() {
+                    serial.clone()
+                } else {
+                    name
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        if self.total > self.phones.len() {
+            names.push_str(&format!(" +{}", self.total - self.phones.len()));
+        }
+        names
+    }
+}
+fn active_runs(path: &std::path::Path) -> Result<Vec<ActiveRow>, String> {
     if !path.try_exists().map_err(|_| "Журнал недоступен")? {
         return Ok(Vec::new());
     }
-    let db = open_db(path.to_str().ok_or("Некорректный путь к журналу")?)?;
-    droidhub_core::reports::active(&db).map_err(|e| db_error(&e, "Не удалось прочитать очередь"))
+    let mut db = open_db(path.to_str().ok_or("Некорректный путь к журналу")?)?;
+    let mut read = || -> rusqlite::Result<Vec<ActiveRow>> {
+        let tx = db.transaction()?;
+        let runs = droidhub_core::reports::active(&tx)?;
+        let mut details = tx.prepare("SELECT t.device_id, r.created_at FROM run_targets t JOIN runs r USING(run_id) WHERE t.run_id=?1 ORDER BY t.device_id LIMIT 2")?;
+        let mut rows = Vec::with_capacity(runs.len());
+        for run in runs {
+            let mut records = details.query([&run.id])?;
+            let mut phones = Vec::new();
+            let mut created = 0;
+            while let Some(record) = records.next()? {
+                phones.push(record.get(0)?);
+                created = record.get(1)?;
+            }
+            rows.push(ActiveRow {
+                run,
+                phones,
+                created,
+            });
+        }
+        Ok(rows)
+    };
+    read().map_err(|e| db_error(&e, "Не удалось прочитать очередь"))
 }
 #[derive(Default)]
 struct Queue {
-    rows: Vec<Active>,
+    rows: Vec<ActiveRow>,
+    selected: Option<String>,
     error: Option<String>,
-    pending: Option<std::sync::mpsc::Receiver<Result<Vec<Active>, String>>>,
+    pending: Option<std::sync::mpsc::Receiver<Result<Vec<ActiveRow>, String>>>,
     next: Option<std::time::Instant>,
 }
 impl Queue {
-    fn show(&mut self, ui: &mut egui::Ui, actions: &mut super::actions::Actions) -> Option<String> {
+    fn replace(&mut self, rows: Vec<ActiveRow>) {
+        self.rows = rows;
+        if !self
+            .rows
+            .iter()
+            .any(|row| Some(&row.id) == self.selected.as_ref())
+        {
+            self.selected = None;
+        }
+    }
+    fn poll(&mut self, ui: &mut egui::Ui) {
         use std::{sync::mpsc, time::Instant};
         if let Some(rx) = &self.pending {
             match rx.try_recv() {
                 Ok(Ok(rows)) => {
-                    self.rows = rows;
+                    self.replace(rows);
                     self.error = None;
                     self.pending = None;
                 }
@@ -157,52 +223,140 @@ impl Queue {
                     .max(Duration::from_millis(100)),
             );
         }
+    }
+
+    fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        actions: &mut super::actions::Actions,
+        allowed: bool,
+        alias: impl Fn(&str) -> String,
+        scheduled: &[[String; 4]],
+    ) -> Option<String> {
+        if allowed {
+            self.poll(ui);
+        }
         if let Some(e) = &self.error {
             ui.colored_label(Color32::LIGHT_RED, e);
             return None;
         }
-        if self.rows.is_empty() {
-            return None;
-        }
-        let mut selected = None;
-        ui.strong("Активные запуски · журнал Rust");
-        egui::ScrollArea::vertical()
-            .id_salt("active-runs")
-            .max_height(155.)
+        let mut open = false;
+        egui::Frame::group(ui.style())
+            .fill(ui.visuals().window_fill())
+            .inner_margin(10)
             .show(ui, |ui| {
-                for row in &self.rows {
-                    ui.push_id(&row.id, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.colored_label(status_color(&row.status), status_title(&row.status));
-                            ui.label(format!(
-                                "{} · {}/{}",
-                                scenario_title(&row.scenario),
-                                row.done,
-                                row.total
-                            ));
-                            if ui
-                                .small_button(&row.id)
-                                .on_hover_text("Открыть отчёт запуска")
-                                .clicked()
-                            {
-                                selected = Some(row.id.clone());
+                let width = ui.available_width();
+                ui.set_width(width);
+                let widths = [0.32, 0.26, 0.23, 0.19].map(|fraction| (width - 18.) * fraction);
+                ui.horizontal(|ui| {
+                    for (name, w) in ["Сценарий", "Телефоны", "Состояние", "Прогресс"]
+                        .into_iter()
+                        .zip(widths)
+                    {
+                        ui.add_sized(
+                            [w, 22.],
+                            egui::Label::new(RichText::new(name).strong()).truncate(),
+                        );
+                    }
+                });
+                ui.separator();
+                let height = (ui.ctx().screen_rect().height() - 330.).clamp(155., 460.);
+                if (self.rows.is_empty() && scheduled.is_empty()) || !allowed {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(width, height),
+                        egui::Layout::centered_and_justified(egui::Direction::TopDown),
+                        |ui| {
+                            ui.weak(if self.pending.is_some() {
+                                "Загрузка сценариев…"
+                            } else {
+                                "Активных сценариев нет"
+                            });
+                        },
+                    );
+                } else {
+                    egui::ScrollArea::vertical()
+                        .id_salt("active-runs")
+                        .max_height(height)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            for row in &self.rows {
+                                let selected = self.selected.as_ref() == Some(&row.id);
+                                let status = if row.cancelling {
+                                    "Отмена запрошена"
+                                } else {
+                                    status_title(&row.status)
+                                };
+                                let cells = [
+                                    scenario_title(&row.scenario).to_owned(),
+                                    row.phone_names(&alias),
+                                    status.to_owned(),
+                                    format!("{} из {} телеф.", row.done, row.total),
+                                ];
+                                ui.push_id(&row.id, |ui| {
+                                    ui.horizontal(|ui| {
+                                        for (i, (text, w)) in
+                                            cells.into_iter().zip(widths).enumerate()
+                                        {
+                                            let mut label = RichText::new(&text);
+                                            if i == 2 {
+                                                label = label.color(status_color(&row.status));
+                                            }
+                                            let response = ui
+                                                .add_sized(
+                                                    [w, 28.],
+                                                    egui::Button::selectable(selected, label)
+                                                        .truncate(),
+                                                )
+                                                .on_hover_text(text);
+                                            let enter = response.has_focus()
+                                                && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                            if response.clicked() || enter {
+                                                self.selected = Some(row.id.clone());
+                                                open |= response.double_clicked() || enter;
+                                            }
+                                        }
+                                    })
+                                });
                             }
-                            if row.cancelling {
-                                ui.weak("Отмена запрошена");
-                            } else if ui
-                                .add_enabled(!actions.busy(), egui::Button::new("Отменить"))
-                                .clicked()
-                            {
-                                actions
-                                    .submit(ui, serde_json::json!({"op":"cancel","run_id":row.id}));
-                                self.next = None;
+                            for fields in scheduled {
+                                ui.horizontal(|ui| {
+                                    for (text, w) in fields.iter().zip(widths) {
+                                        ui.add_sized([w, 28.], egui::Label::new(text).truncate())
+                                            .on_hover_text(text);
+                                    }
+                                });
                             }
                         });
-                    });
                 }
             });
-        ui.separator();
-        selected
+        let current = self
+            .rows
+            .iter()
+            .find(|r| allowed && Some(&r.id) == self.selected.as_ref());
+        ui.horizontal_wrapped(|ui| {
+            if let Some(row) = current {
+                ui.weak(format!("Создан · {}", format_time(row.created)))
+                    .on_hover_text(&row.id);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                open |= ui
+                    .add_enabled(current.is_some(), egui::Button::new("Открыть отчёт"))
+                    .clicked();
+                if let Some(row) = current {
+                    if ui
+                        .add_enabled(
+                            !row.cancelling && !actions.busy(),
+                            egui::Button::new("Отменить"),
+                        )
+                        .clicked()
+                    {
+                        actions.submit(ui, serde_json::json!({"op":"cancel","run_id":row.id}));
+                        self.next = None;
+                    }
+                }
+            });
+        });
+        current.filter(|_| open).map(|r| r.id.clone())
     }
 }
 
@@ -324,22 +478,34 @@ impl History {
         &mut self,
         ui: &mut egui::Ui,
         actions: &mut super::actions::Actions,
-    ) -> bool {
-        if ui.button("Обновить").clicked() {
-            self.queue.next = None;
-        }
-        if let Some(id) = self.queue.show(ui, actions) {
-            actions.open_report(Self::following(&id));
-            return true;
-        }
-        if self.queue.rows.is_empty() && self.queue.error.is_none() {
-            ui.weak(if self.queue.pending.is_some() {
-                "Загрузка сценариев…"
-            } else {
-                "Нет активных запусков"
+        allowed: bool,
+        alias: impl Fn(&str) -> String,
+        tab: &mut usize,
+        schedule: &super::schedule_ui::Panel,
+    ) {
+        ui.horizontal(|ui| {
+            ui.heading("Активные сценарии");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Каталог сценариев").clicked() {
+                    *tab = 1;
+                }
+                if ui
+                    .add_enabled(allowed, egui::Button::new("Обновить"))
+                    .clicked()
+                {
+                    self.queue.next = None;
+                }
             });
+        });
+        let scheduled = if allowed {
+            schedule.activity(&alias)
+        } else {
+            Vec::new()
+        };
+        if let Some(id) = self.queue.show(ui, actions, allowed, alias, &scheduled) {
+            actions.open_report(Self::following(&id));
+            *tab = 3;
         }
-        false
     }
     pub fn has_selection(&self) -> bool {
         self.detail.is_some()
@@ -383,6 +549,36 @@ impl History {
         Some(run)
     }
 
+    pub(super) fn enter_tab(&mut self, tab: usize) {
+        match tab {
+            0 => self.queue.next = None,
+            2 if self.initialized && self.loaded => self.reload(),
+            _ => {}
+        }
+    }
+
+    fn reload(&mut self) {
+        let path = std::path::Path::new(&self.path);
+        if path == super::runner::path() && matches!(path.try_exists(), Ok(false)) {
+            self.clear_journal();
+            self.loaded = true;
+        } else {
+            self.load();
+        }
+    }
+
+    fn clear_journal(&mut self) {
+        self.loaded = false;
+        self.pending = None;
+        self.next_refresh = None;
+        self.selected_run_id = None;
+        self.detail = None;
+        self.runs.clear();
+        self.error = None;
+        self.more = false;
+        self.export_requested = false;
+    }
+
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -390,9 +586,15 @@ impl History {
         bindings: &serde_json::Value,
         allowed: bool,
     ) -> bool {
+        if !allowed {
+            ui.heading("История запусков");
+            ui.weak("В режиме просмотра журнал не загружается.");
+            return false;
+        }
         if !self.initialized {
             self.path = super::runner::path().to_string_lossy().into_owned();
             self.initialized = true;
+            self.reload();
         }
 
         if allowed && !actions.run.is_empty() && actions.run != self.followed {
@@ -401,59 +603,98 @@ impl History {
             self.path = super::runner::path().to_string_lossy().into_owned();
             self.selected_run_id = Some(actions.run.clone());
             self.search.clear();
+            self.status_filter = None;
             self.load();
         }
         self.poll_active(ui.ctx());
         ui.heading("История запусков");
-        ui.label(
-            "Журнал SQLite открывается только на чтение. Параметры и сырой JSON не показываются.",
-        );
-        ui.add_space(8.);
-
         let mut load_clicked = false;
-        ui.horizontal(|ui| {
-            for (title, p) in [
-                ("Журнал Rust", super::runner::path()),
-                ("Журнал Desktop 1.0.60", default_journal_path()),
-            ] {
-                if ui.button(title).clicked() {
-                    self.path = p.to_string_lossy().into_owned();
-                    load_clicked = true;
-                }
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label("Файл журнала:");
-            let width = (ui.available_width() - 130.).max(240.);
-            let response = ui.add(
-                egui::TextEdit::singleline(&mut self.path)
-                    .hint_text("Путь к script-runs.sqlite3")
-                    .desired_width(width),
-            );
-            if response.changed() {
-                self.loaded = false;
-                self.pending = None;
-                self.next_refresh = None;
-                self.selected_run_id = None;
-                self.detail = None;
-                self.runs.clear();
-                self.error = None;
-            }
-            if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                load_clicked = true;
-            }
-            if ui.button("Загрузить").clicked() {
-                load_clicked = true;
-            }
-        });
+        ui.collapsing(
+            "Файл журнала и резервное копирование",
+            |ui| {
+                ui.horizontal(|ui| {
+                    for (title, p) in [
+                        ("Журнал Rust", super::runner::path()),
+                        ("Журнал Desktop 1.0.60", default_journal_path()),
+                    ] {
+                        if ui.button(title).clicked() {
+                            if std::path::Path::new(&self.path) != p {
+                                self.selected_run_id = None;
+                            }
+                            self.path = p.to_string_lossy().into_owned();
+                            load_clicked = true;
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Файл журнала:");
+                    let width = (ui.available_width() - 130.).max(240.);
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut self.path)
+                            .hint_text("Путь к script-runs.sqlite3")
+                            .desired_width(width),
+                    );
+                    if response.changed() {
+                        self.clear_journal();
+                    }
+                    if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        load_clicked = true;
+                    }
+                    if ui.button("Загрузить").clicked() {
+                        load_clicked = true;
+                    }
+                });
+                self.backup.show(ui, expand_home(self.path.trim()));
+            },
+        );
         if load_clicked {
-            self.load();
+            self.reload();
         }
-        self.backup.show(ui, expand_home(self.path.trim()));
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.search)
+                    .hint_text("Сценарий, ID или телефон")
+                    .desired_width(185.),
+            );
+            egui::ComboBox::from_id_salt("history-status")
+                .selected_text(self.status_filter.map_or("Все статусы", status_title))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.status_filter, None, "Все статусы");
+                    for status in [
+                        "succeeded",
+                        "failed",
+                        "partial",
+                        "cancelled",
+                        "running",
+                        "queued",
+                    ] {
+                        ui.selectable_value(
+                            &mut self.status_filter,
+                            Some(status),
+                            status_title(status),
+                        );
+                    }
+                });
+            if (!self.search.is_empty() || self.status_filter.is_some())
+                && ui.button("Сбросить").clicked()
+            {
+                self.search.clear();
+                self.status_filter = None;
+            }
+            if ui.button("Обновить").clicked() {
+                self.reload();
+            }
+        });
 
         ui.add_space(6.);
         if let Some(error) = &self.error {
-            ui.colored_label(Color32::LIGHT_RED, format!("Ошибка: {error}"));
+            ui.colored_label(
+                Color32::LIGHT_RED,
+                format!("Ошибка чтения журнала: {error}"),
+            );
+            if ui.button("Повторить чтение").clicked() {
+                self.reload();
+            }
             ui.add_space(6.);
         }
         if !self.loaded {
@@ -462,76 +703,108 @@ impl History {
         }
         if self.runs.is_empty() {
             if self.error.is_none() {
-                ui.label("В журнале пока нет запусков.");
+                ui.weak("Всего: 0");
+                ui.label("История запусков пуста.\nЗапустите сценарий во вкладке «Скрипты» для сохранения отчётов.");
             }
             return false;
         }
 
-        ui.horizontal(|ui| {
-            ui.label("Поиск:");
-            ui.add(
-                egui::TextEdit::singleline(&mut self.search)
-                    .hint_text("Сценарий, статус, ID запуска или телефон")
-                    .desired_width(320.),
-            );
-            if !self.search.is_empty() && ui.button("Очистить").clicked() {
-                self.search.clear();
+        let visible = self.visible_runs();
+        let mut open_report = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.weak(if visible.len() == self.runs.len() {
+                format!("Всего: {}", visible.len())
+            } else {
+                format!("Показано {} из {}", visible.len(), self.runs.len())
+            });
+            if ui
+                .add_enabled(
+                    self.has_selection(),
+                    egui::Button::new("Экспорт диагностики…"),
+                )
+                .clicked()
+            {
+                self.export_requested = true;
             }
-            ui.weak(format!("Загружено: {}", self.runs.len()));
+            open_report = ui
+                .add_enabled(self.has_selection(), egui::Button::new("Открыть отчёт"))
+                .clicked();
         });
-        ui.add_space(6.);
-
-        if self.more && ui.button("Загрузить ещё 100").clicked() {
-            self.load_more();
-        }
-        let query = self.search.trim().to_string();
-        let visible: Vec<usize> = self
-            .runs
-            .iter()
-            .enumerate()
-            .filter(|(_, run)| matches_search(run, &query))
-            .map(|(index, _)| index)
-            .collect();
-
         if visible.is_empty() {
             ui.label("Нет совпадений.");
-        } else {
-            let mut clicked_id: Option<String> = None;
-            egui::ScrollArea::vertical()
-                .id_salt("history_runs")
-                .max_height(220.)
-                .show(ui, |ui| {
-                    for &index in &visible {
-                        let run = &self.runs[index];
-                        let selected = self.selected_run_id.as_deref() == Some(run.run_id.as_str());
-                        let text = format!(
-                            "{}  ·  {}  ·  {}  ·  целей: {}\n{}",
-                            status_title(&run.status),
-                            scenario_title(&run.scenario),
-                            format_time(run.created_at),
-                            run.target_count,
-                            run.run_id
-                        );
-                        let response = ui.selectable_label(
-                            selected,
-                            RichText::new(text).color(if selected {
-                                Color32::WHITE
-                            } else {
-                                status_color(&run.status)
-                            }),
-                        );
-                        if response.clicked() {
-                            clicked_id = Some(run.run_id.clone());
+        }
+        let mut clicked = None;
+        egui::ScrollArea::both()
+            .id_salt("history_runs")
+            .max_height(280.)
+            .show(ui, |ui| {
+                egui::Grid::new("history-rows")
+                    .striped(true)
+                    .num_columns(5)
+                    .spacing([12., 6.])
+                    .show(ui, |ui| {
+                        for label in [
+                            "Дата и время",
+                            "Сценарий",
+                            "Статус",
+                            "Телефоны",
+                            "ID запуска",
+                        ] {
+                            ui.strong(label);
                         }
-                    }
-                });
-            if let Some(id) = clicked_id {
-                self.select_run(&id);
+                        ui.end_row();
+                        for index in visible {
+                            let run = &self.runs[index];
+                            let selected = self.selected_run_id.as_ref() == Some(&run.run_id);
+                            let cells = [
+                                format_time(run.created_at),
+                                run.scenario_label(),
+                                status_title(&run.status).to_owned(),
+                                device_count(run.target_count),
+                                run.run_id.clone(),
+                            ];
+                            for (col, text) in cells.into_iter().enumerate() {
+                                let color = if selected {
+                                    Color32::WHITE
+                                } else {
+                                    status_color(&run.status)
+                                };
+                                let button = egui::Button::selectable(
+                                    selected,
+                                    RichText::new(text).color(color),
+                                )
+                                .sense(egui::Sense::click());
+                                let response =
+                                    ui.push_id((&run.run_id, col), |ui| ui.add(button)).inner;
+                                let enter = response.has_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                if response.clicked() || enter {
+                                    clicked = Some(run.run_id.clone());
+                                    open_report |= response.double_clicked() || enter;
+                                }
+                            }
+                            ui.end_row();
+                        }
+                    });
+            });
+        ui.horizontal_wrapped(|ui| {
+            ui.weak("Enter или двойной клик открывает выбранный отчёт");
+            if self.more && ui.button("Загрузить ещё…").clicked() {
+                self.load_more();
+            }
+        });
+        if let Some(id) = clicked {
+            self.select_run(&id);
+        }
+        if open_report {
+            if let Some(detail) = &self.detail {
+                let mut view = Self::following(&detail.run_id);
+                view.path = self.path.clone();
+                actions.open_report(view);
+                return true;
             }
         }
-
         ui.separator();
-        let mut open_report = false;
         let mut retry = None;
         let mut event_page = None;
         let native = allowed && std::path::Path::new(&self.path) == super::runner::path();
@@ -549,13 +822,6 @@ impl History {
             }
             ui.horizontal_wrapped(|ui| {
                 ui.strong(summary(detail));
-                if ui.button("Отчёт запуска").clicked() {
-                    let mut view = Self::following(&detail.run_id);
-                    view.path = self.path.clone();
-                    actions.open_report(view);
-                    open_report = true;
-                    return;
-                }
                 if ui.button("Открыть снимок отчёта").clicked() {
                     self.detached = Some(detail.clone());
                     self.detached_native = native;
@@ -667,9 +933,6 @@ impl History {
         } else {
             ui.weak("Выберите запуск в списке, чтобы увидеть цели и события.");
         }
-        if open_report {
-            return true;
-        }
         if let Some(page) = event_page {
             self.load_events_page(page);
         }
@@ -681,6 +944,31 @@ impl History {
             }
         }
         false
+    }
+
+    fn visible_runs(&mut self) -> Vec<usize> {
+        let visible: Vec<_> = self
+            .runs
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| {
+                self.status_filter.is_none_or(|status| r.status == status)
+                    && matches_search(r, &self.search)
+            })
+            .map(|(index, _)| index)
+            .collect();
+        if self
+            .selected_run_id
+            .as_ref()
+            .is_some_and(|id| !visible.iter().any(|&i| self.runs[i].run_id == *id))
+        {
+            self.selected_run_id = None;
+            self.pending = None;
+            self.detail = None;
+            self.next_refresh = None;
+            self.export_requested = false;
+        }
+        visible
     }
 
     fn poll_active(&mut self, ctx: &egui::Context) {
@@ -794,15 +1082,8 @@ impl History {
 
     fn load(&mut self) {
         let previous = self.selected_run_id.clone();
+        self.clear_journal();
         self.loaded = true;
-        self.error = None;
-        self.runs.clear();
-        self.detail = None;
-        self.selected_run_id = None;
-
-        self.pending = None;
-        self.next_refresh = None;
-        self.more = false;
         match load_page(&self.path, None) {
             Ok((runs, more)) => {
                 self.more = more;
@@ -818,6 +1099,7 @@ impl History {
     }
 
     fn select_run(&mut self, run_id: &str) {
+        self.export_requested = false;
         self.pending = None;
         self.next_refresh = None;
         self.selected_run_id = Some(run_id.to_string());
@@ -1186,7 +1468,7 @@ fn matches_search(run: &RunSummary, query: &str) -> bool {
         "{} {} {} {} {} {}",
         run.run_id,
         run.scenario,
-        scenario_title(&run.scenario),
+        run.scenario_label(),
         run.status,
         status_title(&run.status),
         format_time(run.created_at)
@@ -1208,7 +1490,7 @@ fn scenario_title(id: &str) -> &str {
         "readiness" => "Проверка готовности",
         "usb_diagnostics" => "Диагностика USB",
         "phone_diagnostics" => "Диагностика телефона",
-        "full_diagnostics" => "Полная диагностика телефона",
+        "full_diagnostics" => "Диагностика телефона",
         "package_check" => "Проверка приложения",
         "settings_check" => "Проверка экрана настроек",
         "account_warmup" => "Прогрев аккаунтов",
@@ -1499,29 +1781,37 @@ fn status_color(status: &str) -> Color32 {
     }
 }
 
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let year = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = mp + if mp < 10 { 3 } else { -9 };
-    let year = year + if month <= 2 { 1 } else { 0 };
-    (year, month as u32, day as u32)
+impl RunSummary {
+    fn scenario_label(&self) -> String {
+        let title = scenario_title(&self.scenario);
+        if self
+            .parent_run_id
+            .as_deref()
+            .is_some_and(|id| !id.is_empty())
+        {
+            format!("{title} (повтор)")
+        } else {
+            title.into()
+        }
+    }
 }
-
+fn device_count(n: u32) -> String {
+    let noun = match (n % 100, n % 10) {
+        (11..=19, _) => "устройств",
+        (_, 1) => "устройство",
+        (_, 2..=4) => "устройства",
+        _ => "устройств",
+    };
+    format!("{n} {noun}")
+}
 fn format_time(epoch_ms: i64) -> String {
-    let seconds = epoch_ms.div_euclid(1000);
-    let days = seconds.div_euclid(86_400);
-    let rem = seconds.rem_euclid(86_400);
-    let (year, month, day) = civil_from_days(days);
-    let hour = rem / 3_600;
-    let minute = (rem % 3_600) / 60;
-    let second = rem % 60;
-    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02} UTC")
+    chrono::DateTime::from_timestamp_millis(epoch_ms)
+        .map(|utc| {
+            utc.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string()
+        })
+        .unwrap_or_else(|| epoch_ms.to_string())
 }
 
 #[cfg(test)]
@@ -1638,6 +1928,36 @@ mod tests {
             assert!(d.targets[2].progress.is_none());
             assert!(summary(&d).contains("успешно 1"));
         }
+    }
+
+    #[test]
+    fn returning_to_history_refreshes_and_rechecks_selected_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.sqlite3");
+        let db = create_fixture(&path);
+        insert_run(&db, "one", "readiness", "running", 100, "{}");
+        let mut h = History {
+            initialized: true,
+            path: path.to_string_lossy().into_owned(),
+            ..History::default()
+        };
+        h.load();
+        h.select_run("one");
+        assert!(h.has_selection());
+        insert_run(&db, "two", "readiness", "queued", 101, "{}");
+        h.enter_tab(1);
+        assert_eq!(h.runs.len(), 1);
+        h.enter_tab(2);
+        assert_eq!(h.runs[0].run_id, "two");
+        assert_eq!(h.selected_run_id.as_deref(), Some("one"));
+        h.export_requested = true;
+        db.execute("DELETE FROM runs WHERE run_id='one'", [])
+            .unwrap();
+        h.enter_tab(2);
+        assert!(!h.has_selection() && !h.export_requested);
+        h.clear_journal();
+        h.enter_tab(2);
+        assert!(!h.loaded && h.runs.is_empty());
     }
 
     #[test]
@@ -2294,9 +2614,42 @@ mod tests {
     }
 
     #[test]
-    fn formats_time_in_utc() {
-        assert_eq!(format_time(0), "1970-01-01 00:00:00 UTC");
-        assert_eq!(format_time(1_700_000_000_000), "2023-11-14 22:13:20 UTC");
+    fn formats_time_in_local_zone() {
+        use chrono::TimeZone;
+        let local = chrono::Local
+            .timestamp_millis_opt(1_700_000_000_000)
+            .unwrap();
+        assert_eq!(
+            format_time(1_700_000_000_000),
+            local.format("%Y-%m-%d %H:%M:%S").to_string()
+        );
+        assert_eq!(format_time(i64::MAX), i64::MAX.to_string());
+    }
+
+    #[test]
+    fn filter_intersects_search_and_drops_invisible_export() {
+        let mut h = History::default();
+        for (id, status) in [("a", "failed"), ("b", "succeeded")] {
+            h.runs.push(RunSummary {
+                run_id: id.into(),
+                status: status.into(),
+                scenario: "package_check".into(),
+                parent_run_id: Some("base".into()),
+                ..Default::default()
+            });
+        }
+        h.search = "ПОВТОР".into();
+        h.selected_run_id = Some("b".into());
+        h.detail = Some(RunDetail::default());
+        h.export_requested = true;
+        h.status_filter = Some("failed");
+        assert_eq!(h.visible_runs(), [0]);
+        assert!(!h.has_selection() && !h.export_requested && h.selected_run_id.is_none());
+        h.search = "нет такого".into();
+        assert!(h.visible_runs().is_empty());
+        assert_eq!(device_count(11), "11 устройств");
+        assert_eq!(device_count(21), "21 устройство");
+        assert_eq!(device_count(24), "24 устройства");
     }
 }
 
@@ -2347,6 +2700,40 @@ fn report_keeps_only_bounded_battery_and_known_steps() {
 }
 
 #[test]
+fn usb_exclusions_are_saved_only_in_the_local_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("runs.sqlite3");
+    let db = droidhub_core::journal::Journal::open(&path).unwrap();
+    let mut req = serde_json::json!({"scenario":"readiness","params":{},"bindings":{"A":"1"},"excluded":{"private-phone":"USB отключён"}});
+    db.enqueue("id", &req).unwrap();
+    let conn = open_db(path.to_str().unwrap()).unwrap();
+    let plan: String = conn
+        .query_row(
+            "SELECT execution_plan FROM run_execution_plans WHERE run_id='id'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&plan).unwrap(),
+        serde_json::json!({"route":"usb","excluded":[{"device_id":"private-phone","reason":"USB отключён"}]})
+    );
+    let detail = load_detail(path.to_str().unwrap(), "id").unwrap();
+    assert_eq!(detail.targets.len(), 1);
+    assert_eq!(detail.targets[0].device_id, "A");
+    let history = History {
+        detail: Some(detail),
+        ..History::default()
+    };
+    let run = history.support_run().unwrap();
+    assert_eq!(run["scope"]["excluded_count"], 1);
+    assert!(!run.to_string().contains("private-phone"));
+    req["excluded"] = serde_json::json!({"A":"Нет связи"});
+    assert!(db.enqueue("bad", &req).is_err());
+    assert!(load_detail(path.to_str().unwrap(), "bad").is_err());
+}
+
+#[test]
 fn native_run_scope_and_missing_target_survive_export() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("runs.sqlite3");
@@ -2393,10 +2780,24 @@ fn active_queue_orders_running_then_waiting_and_reports_cancellation() {
         rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
         ["rust-1-1", "rust-3-3", "rust-2-2"]
     );
+    assert_eq!(
+        rows[0].phone_names(&|s| if s == "A" {
+            "Тест".into()
+        } else {
+            String::new()
+        }),
+        "Тест, B"
+    );
     assert!(rows[0].cancelling);
     assert_eq!((rows[0].done, rows[0].total), (1, 2));
+    let mut queue = Queue::default();
+    queue.selected = Some("rust-2-2".into());
+    queue.replace(rows.into_iter().rev().collect());
+    assert_eq!(queue.selected.as_deref(), Some("rust-2-2"));
     db.cancel("rust-2-2").unwrap();
-    assert_eq!(active_runs(&path).unwrap().len(), 2);
+    queue.replace(active_runs(&path).unwrap());
+    assert_eq!(queue.rows.len(), 2);
+    assert!(queue.selected.is_none());
 }
 
 #[derive(Default)]

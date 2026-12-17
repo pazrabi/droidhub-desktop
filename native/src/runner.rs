@@ -54,11 +54,13 @@ fn identity(req: &Value) -> Value {
         req["version"],
         req["params"],
         req["bindings"],
-        req["parent_run_id"]
+        req["parent_run_id"],
+        req["excluded"]
     ])
 }
 
 pub fn validate(req: &Value) -> Result<()> {
+    crate::journal::validate_exclusions(req)?;
     let p = &req["params"];
     let valid = match req["scenario"].as_str() {
         Some("phone_geo_setup") => {
@@ -948,4 +950,22 @@ fn control_respects_transport_and_preserves_prior_failure() {
     assert!(!control_allowed(&lost));
     lost["steps"][0] = json!({"id":"boot"});
     assert!(!control_allowed(&lost));
+}
+
+#[test]
+fn scope_change_requires_new_confirmation() {
+    let mut req = json!({"scenario":"readiness","version":"1.0.0","params":{"min_battery":20},"bindings":{"A":"1"}});
+    let old = identity(&req);
+    req["excluded"] = json!({"B":"Нет связи"});
+    assert!(validate(&req).is_ok());
+    assert_ne!(old, identity(&req));
+    for bad in [
+        json!({"A":"Нет связи"}),
+        json!({"B":"private"}),
+        json!({"B":false}),
+        json!([]),
+    ] {
+        req["excluded"] = bad;
+        assert!(validate(&req).is_err());
+    }
 }

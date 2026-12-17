@@ -87,7 +87,7 @@ fn scenario_title(code: &str) -> &str {
         "readiness" => "Проверка готовности",
         "usb_diagnostics" => "Диагностика USB",
         "phone_diagnostics" => "Диагностика телефона",
-        "full_diagnostics" => "Полная диагностика телефона",
+        "full_diagnostics" => "Диагностика телефона",
         "package_check" => "Проверка приложения",
         _ => code,
     }
@@ -516,6 +516,69 @@ impl Panel {
         }
     }
 
+    pub(super) fn activity(&self, alias: impl Fn(&str) -> String) -> Vec<[String; 4]> {
+        let now = now_seconds();
+        if self.bg.active() {
+            let state = self.bg.state.as_ref().unwrap();
+            let latest = &state["latest"];
+            return (0..state["jobs"].as_u64().unwrap_or(0).min(80) as usize)
+                .filter_map(|i| {
+                    let row = job_row(Some(latest), i);
+                    if row.is_some_and(|v| v["period"] == "ended") {
+                        return None;
+                    }
+                    // A background snapshot has no trusted serial or job name.
+                    let phone = row
+                        .and_then(|v| v["device_index"].as_u64())
+                        .map_or_else(|| "—".into(), |n| format!("Устройство {n}"));
+                    let status = if row.is_some_and(|v| v["period"] == "future") {
+                        "Ожидает даты начала"
+                    } else {
+                        "По расписанию"
+                    };
+                    Some([
+                        format!("Задание {}", i + 1),
+                        phone,
+                        status.into(),
+                        job_label(row, now).0,
+                    ])
+                })
+                .collect();
+        }
+        let Some(config) = &self.running else {
+            return Vec::new();
+        };
+        let running = self.handle.as_ref().is_some_and(|h| !h.finished());
+        config
+            .jobs
+            .iter()
+            .filter_map(|job| {
+                let status = match job.period(now, config.zone) {
+                    "ended" => return None,
+                    "future" => "Ожидает даты начала",
+                    _ if self.stop_requested && running => "Остановка…",
+                    _ if running => "По расписанию",
+                    _ => "Планировщик остановлен",
+                };
+                let end = job.dates().1.map_or_else(
+                    || "Без даты окончания".into(),
+                    |t| format!("До {}", t.format("%d.%m.%Y")),
+                );
+                let phone = alias(&job.serial);
+                Some([
+                    scenario_title(&job.scenario).into(),
+                    if phone.is_empty() {
+                        job.serial.clone()
+                    } else {
+                        phone
+                    },
+                    status.into(),
+                    end,
+                ])
+            })
+            .collect()
+    }
+
     pub(super) fn show(&mut self, ui: &mut egui::Ui) {
         ui.collapsing(TITLE, |ui| self.content(ui));
     }
@@ -777,6 +840,23 @@ mod tests {
     use std::fs;
 
     const VALID: &[u8] = br#"{"timezone":"Europe/Samara","schedules":[{"id":"diag","serial":"PHONE","scenario":"usb_diagnostics","params":{"check_frame":true},"every_seconds":3600,"window":["08:00","20:00"],"requires_network":true}]}"#;
+
+    #[test]
+    fn active_table_separates_background_indices_from_local_aliases() {
+        let mut panel = Panel::default();
+        panel.running = Some(schedule::parse_autonomy(VALID).unwrap());
+        let local = panel.activity(|_| "Личный".into());
+        assert_eq!(local[0][1], "Личный");
+        assert_eq!(local[0][2], "Планировщик остановлен");
+        panel.bg.state = Some(json!({"running":true,"jobs":2,"latest":{"jobs":[
+            {"index":2,"period":"ended","device_index":2},
+            {"index":1,"period":"future","device_index":3,"status":"waiting"}
+        ]}}));
+        let background = panel.activity(|_| panic!("unverified device"));
+        assert_eq!(background.len(), 1);
+        assert_eq!(background[0][1], "Устройство 3");
+        assert_eq!(background[0][2], "Ожидает даты начала");
+    }
 
     #[test]
     fn revalidation_discards_both_permissions() {

@@ -1,3 +1,4 @@
+use super::network_actions::{self, Operation};
 use super::route::{Level, Report};
 use droidhub_core::usb::{Device, Session};
 use eframe::egui;
@@ -16,47 +17,118 @@ pub struct Connectivity {
     scope: BTreeMap<String, String>,
     pending: Option<mpsc::Receiver<(String, Report)>>,
     results: BTreeMap<String, Report>,
+    times: BTreeMap<String, String>,
     batch: usize,
     completed: usize,
     online: bool,
+    confirm: Option<Operation>,
+    checked: BTreeMap<String, String>,
     pub refreshed: bool,
 }
-fn inspect(s: &str, t: &str, online: bool, lifetime: &Weak<()>) -> Result<Report, &'static str> {
+fn inspect(
+    s: &str,
+    t: &str,
+    operation: Operation,
+    lifetime: &Weak<()>,
+) -> Result<Report, &'static str> {
     let session = Session::open()?;
     let device = Device::new(s, t);
     let path = super::history::storage_dir().join("network-module.sqlite3");
-    super::route::inspect(&path, s, online, |step| {
-        if lifetime.upgrade().is_none() {
-            return Err("Проверка остановлена");
-        }
-        session.check()?;
-        let data = device.read_in_session(step, &Value::Null, Some(&session));
-        session.check()?;
-        if lifetime.upgrade().is_none() {
-            return Err("Проверка остановлена");
-        }
-        data
-    })
+    network_actions::run(
+        operation,
+        s,
+        t,
+        &session,
+        || lifetime.upgrade().is_some(),
+        || {
+            super::route::inspect(&path, s, operation != Operation::Local, |step| {
+                if lifetime.upgrade().is_none() {
+                    return Err("Проверка остановлена");
+                }
+                session.check()?;
+                let data = if let Some(endpoint) = step.strip_prefix("public_ip_proxy:") {
+                    device.read_in_session(
+                        "public_ip_proxy",
+                        &Value::from(endpoint),
+                        Some(&session),
+                    )
+                } else {
+                    device.read_in_session(step, &Value::Null, Some(&session))
+                };
+                session.check()?;
+                if lifetime.upgrade().is_none() {
+                    return Err("Проверка остановлена");
+                }
+                data
+            })
+        },
+    )
 }
 impl Connectivity {
+    pub(super) fn phone_status(&self, ui: &mut egui::Ui, serial: &str, transport: &str) {
+        let report = self
+            .results
+            .get(serial)
+            .filter(|_| self.checked.get(serial).is_some_and(|t| t == transport));
+        for title in ["Профиль", "Внешний IP"] {
+            if let Some(step) = report.and_then(|r| r.steps.iter().find(|step| step.title == title))
+            {
+                let text = if title == "Внешний IP"
+                    && step.level != Level::Warning
+                    && step.level != Level::Error
+                {
+                    step.message.split(" · ").next().unwrap_or("—")
+                } else {
+                    match step.level {
+                        Level::Ok => "Совпадает",
+                        Level::Info => "Сведения",
+                        Level::Warning => "Проверить",
+                        Level::Error => "Ошибка",
+                    }
+                };
+                ui.label(text).on_hover_text(&step.message);
+            } else {
+                ui.weak("—");
+            }
+        }
+        ui.label(
+            report
+                .and_then(|_| self.times.get(serial))
+                .map_or("—", String::as_str),
+        );
+    }
     pub(super) fn busy(&self) -> bool {
         self.pending.is_some() || self.browser.busy() || self.proxy.busy()
     }
-    pub(super) fn check_all(&mut self, targets: &BTreeMap<String, String>) {
+    pub(super) fn check_all(
+        &mut self,
+        targets: &BTreeMap<String, String>,
+        selected: &BTreeMap<String, String>,
+    ) {
         if targets.is_empty() || self.busy() {
             return;
         }
         *self = Self {
-            scope: targets.clone(),
+            scope: selected.clone(),
             ..Self::default()
         };
-        self.start(targets.clone(), false);
+        self.start(targets.clone(), Operation::Online);
     }
     pub(super) fn reveal_proxy(&mut self, selected: &BTreeMap<String, String>) {
-        self.scope = selected.clone();
+        if self.scope != *selected {
+            *self = Self {
+                scope: selected.clone(),
+                ..Default::default()
+            };
+        }
         self.proxy.reveal();
     }
-    pub fn show(&mut self, ui: &mut egui::Ui, selected: &BTreeMap<String, String>) {
+    fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        selected: &BTreeMap<String, String>,
+        menu: Option<Operation>,
+    ) {
         if self.scope != *selected {
             *self = Self {
                 scope: selected.clone(),
@@ -76,16 +148,27 @@ impl Connectivity {
             && !selected.is_empty()
             && self.pending.is_none()
             && !self.browser.busy();
-        let mut online = false;
-        let mut local = false;
+        let mut online = enabled && menu == Some(Operation::Online);
+        let mut local = enabled && menu == Some(Operation::Local);
+        if enabled && menu.is_some_and(Operation::changes_state) {
+            self.confirm = menu;
+        }
         ui.horizontal_wrapped(|ui| {
-            local = ui
-                .add_enabled(enabled, egui::Button::new("Сверить сеть с профилем"))
+            online |= ui
+                .add_enabled(enabled, egui::Button::new("Проверить сеть"))
                 .clicked();
-            online = ui
-                .add_enabled(
-                    enabled,
-                    egui::Button::new("Проверить IP через api.country.is"),
+            for (op, label) in [
+                (Operation::Apply, "Применить на телефон"),
+                (Operation::Rotate, "Сменить IP (Ротация)"),
+            ] {
+                if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                    self.confirm = Some(op);
+                }
+            }
+            local |= ui
+                .add_enabled(enabled, egui::Button::new("Диагностика и починка…"))
+                .on_hover_text(
+                    "Сверить сеть с профилем и показать доступные действия для HTTP-прокси и DNS",
                 )
                 .clicked();
             if self.pending.is_some() {
@@ -98,16 +181,48 @@ impl Connectivity {
                 }
             }
         });
-        ui.weak("Сверка локальная. Проверка IP отправляет запрос с телефона и записывает результат в основную базу Desktop.");
+        ui.weak("Проверка сети запрашивает внешний IP через api.country.is. Диагностика выполняется локально.");
+        if !enabled || local || online {
+            self.confirm = None;
+        }
+        if let Some(op) = self.confirm {
+            let action = if op == Operation::Apply {
+                "Применить HTTP-прокси, прямое подключение или передать профиль VLESS и подключить VPN через V2Box"
+            } else {
+                "Отправить запросы по сохранённым URL ротации и проверить смену IP"
+            };
+            ui.label(format!("{action}? Выбрано телефонов: {}", selected.len()));
+            ui.horizontal(|ui| {
+                if ui.button("Подтвердить изменение").clicked() {
+                    self.confirm = None;
+                    self.results.clear();
+                    self.start(selected.clone(), op);
+                }
+                if ui.button("Отмена").clicked() {
+                    self.confirm = None;
+                }
+            });
+        }
         if local || online {
             self.results.clear();
-            self.start(selected.clone(), online);
+            self.start(
+                selected.clone(),
+                if online {
+                    Operation::Online
+                } else {
+                    Operation::Local
+                },
+            );
         }
         if let Some(rx) = &self.pending {
             loop {
                 match rx.try_recv() {
                     Ok((s, v)) => {
                         self.completed += 1;
+                        self.times.insert(
+                            s.clone(),
+                            chrono::Local::now().format("%H:%M:%S").to_string(),
+                        );
                         self.results.insert(s, v);
                     }
                     Err(mpsc::TryRecvError::Disconnected) => {
@@ -125,6 +240,7 @@ impl Connectivity {
         }
         if !self.results.is_empty() {
             let mut retry = None;
+            let can_retry = !self.busy() && self.confirm.is_none();
             let errors = self
                 .results
                 .values()
@@ -153,10 +269,7 @@ impl Connectivity {
                                     "Повторить локально"
                                 };
                                 if ui
-                                    .add_enabled(
-                                        enabled && self.pending.is_none(),
-                                        egui::Button::new(label),
-                                    )
+                                    .add_enabled(can_retry, egui::Button::new(label))
                                     .clicked()
                                 {
                                     retry = Some(s.clone());
@@ -164,6 +277,7 @@ impl Connectivity {
                             });
                             if report.review_dns
                                 && selected.len() == 1
+                                && selected.contains_key(s)
                                 && ui
                                     .add_enabled(
                                         enabled && self.pending.is_none(),
@@ -176,6 +290,7 @@ impl Connectivity {
                             }
                             if report.review_proxy
                                 && selected.len() == 1
+                                && selected.contains_key(s)
                                 && ui
                                     .add_enabled(
                                         enabled && self.pending.is_none(),
@@ -205,7 +320,14 @@ impl Connectivity {
                 });
             if let Some(s) = retry {
                 if let Some(target) = self.take_retry(&s, selected) {
-                    self.start(target, self.online);
+                    self.start(
+                        target,
+                        if self.online {
+                            Operation::Online
+                        } else {
+                            Operation::Local
+                        },
+                    );
                     ui.ctx().request_repaint();
                 }
             }
@@ -220,12 +342,17 @@ impl Connectivity {
         if self.pending.is_some() || selected != &self.scope {
             return None;
         }
-        let transport = selected.get(serial)?;
+        let transport = self.checked.get(serial)?;
         self.results.remove(serial)?;
         Some(BTreeMap::from([(serial.to_owned(), transport.clone())]))
     }
 
-    fn start(&mut self, targets: BTreeMap<String, String>, online: bool) {
+    fn start(&mut self, targets: BTreeMap<String, String>, operation: Operation) {
+        if self.results.is_empty() {
+            self.times.clear();
+            self.checked = targets.clone();
+        }
+        let online = operation != Operation::Local;
         self.batch = targets.len();
         self.completed = 0;
         self.online = online;
@@ -239,7 +366,10 @@ impl Connectivity {
             let items: Vec<_> = targets.into_iter().collect();
             let next = std::sync::atomic::AtomicUsize::new(0);
             thread::scope(|scope| {
-                for _ in 0..items.len().min(4) {
+                for _ in 0..items
+                    .len()
+                    .min(if operation.changes_state() { 1 } else { 4 })
+                {
                     scope.spawn(|| {
                         while let Some((s, t)) =
                             items.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
@@ -248,7 +378,7 @@ impl Connectivity {
                                 break;
                             }
                             let report =
-                                inspect(s, t, online, &active).unwrap_or_else(Report::failure);
+                                inspect(s, t, operation, &active).unwrap_or_else(Report::failure);
                             if tx.send((s.clone(), report)).is_err() {
                                 break;
                             }
@@ -272,6 +402,7 @@ fn retry_preserves_other_reports_and_rejects_replaced_transport() {
         ..Default::default()
     };
     let original = panel.scope.clone();
+    panel.checked = original.clone();
     let mut changed = original.clone();
     changed.insert("A".into(), "9".into());
     assert!(panel.take_retry("A", &changed).is_none());
@@ -285,4 +416,167 @@ fn retry_preserves_other_reports_and_rejects_replaced_transport() {
     );
     assert!(panel.online && panel.results.contains_key("B"));
     assert!(panel.take_retry("A", &original).is_none());
+}
+
+impl super::Park {
+    pub(super) fn recheck_network_selection(&mut self) {
+        let size = self.network_selected.len();
+        self.network_selected
+            .retain(|s, t| super::park_selection::valid(&self.rows, s, t));
+        if size != self.network_selected.len() {
+            self.connectivity = Default::default();
+            self.binding_editor = Default::default();
+        }
+    }
+
+    pub(super) fn network_phones(&mut self, ui: &mut egui::Ui, path: &std::path::Path) {
+        let devices: BTreeMap<String, String> = self
+            .rows
+            .iter()
+            .filter(|r| r["status"] == "ready")
+            .filter_map(|r| {
+                Some((
+                    r["serial"].as_str()?.into(),
+                    r["transport"].as_str()?.into(),
+                ))
+            })
+            .filter(|(s, t): &(String, String)| super::park_selection::valid(&self.rows, s, t))
+            .collect();
+        let enabled = !self.connectivity.busy();
+        if ui
+            .add_enabled(
+                !devices.is_empty() && enabled,
+                egui::Button::new("Проверить все телефоны"),
+            )
+            .on_hover_text("Проверить сеть и внешний IP готовых USB-телефонов через api.country.is")
+            .clicked()
+        {
+            self.connectivity
+                .check_all(&devices, &self.network_selected);
+        }
+        let mut menu = None;
+        let mut edit = false;
+        if devices.is_empty() {
+            ui.weak("Нет подключённых USB-телефонов для проверки.");
+        } else {
+            egui::ScrollArea::horizontal()
+                .id_salt("network-phones")
+                .show(ui, |ui| {
+                    egui::Grid::new("network-usb-list")
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for title in [
+                                "Телефон",
+                                "Выбранный профиль",
+                                "На телефоне",
+                                "Интернет",
+                                "Проверено",
+                            ] {
+                                ui.strong(title);
+                            }
+                            ui.end_row();
+                            for (serial, t) in &devices {
+                                let mut checked = self.network_selected.get(serial) == Some(t);
+                                let model = self
+                                    .rows
+                                    .iter()
+                                    .find(|r| r["serial"] == serial.as_str())
+                                    .and_then(|r| r["model"].as_str())
+                                    .unwrap_or("—");
+                                let name = self
+                                    .organizer
+                                    .as_ref()
+                                    .map(|org| org.alias(serial))
+                                    .filter(|n| !n.is_empty())
+                                    .unwrap_or_else(|| serial.clone());
+                                let row = ui
+                                    .push_id((serial, t), |ui| {
+                                        ui.add_enabled(
+                                            enabled,
+                                            egui::Checkbox::new(&mut checked, name),
+                                        )
+                                        .on_hover_text(format!("{serial} · {model} · USB {t}"))
+                                    })
+                                    .inner;
+                                if enabled && (row.double_clicked() || row.secondary_clicked()) {
+                                    self.network_selected =
+                                        BTreeMap::from([(serial.clone(), t.clone())]);
+                                    edit = row.double_clicked();
+                                } else if row.changed() {
+                                    if checked {
+                                        self.network_selected.insert(serial.clone(), t.clone());
+                                    } else {
+                                        self.network_selected.remove(serial);
+                                    }
+                                }
+                                if enabled {
+                                    row.context_menu(|ui| {
+                                        if self.network_selected.len() != 1
+                                            || self.network_selected.get(serial) != Some(t)
+                                        {
+                                            ui.close();
+                                            return;
+                                        }
+                                        for (label, op) in [
+                                            ("Проверить сеть", Some(Operation::Online)),
+                                            ("Настроить привязку…", None),
+                                            ("Применить на телефон", Some(Operation::Apply)),
+                                            ("Сменить IP (Ротация)", Some(Operation::Rotate)),
+                                            ("Диагностика и починка…", Some(Operation::Local)),
+                                        ] {
+                                            if ui.button(label).clicked() {
+                                                menu = op;
+                                                edit = op.is_none();
+                                                ui.close();
+                                            }
+                                        }
+                                    });
+                                }
+                                ui.label(self.network.profile_label(serial));
+                                self.connectivity.phone_status(ui, serial, t);
+                                ui.end_row();
+                            }
+                        });
+                });
+        }
+        self.connectivity.show(ui, &self.network_selected, menu);
+        if std::mem::take(&mut self.connectivity.refreshed) {
+            self.network.refresh_main();
+        }
+        if edit {
+            if let Some(serial) = self.network_selected.keys().next() {
+                self.binding_editor.open(path, serial);
+            }
+        }
+        ui.add_enabled_ui(
+            !self.connectivity.busy() && self.connectivity.confirm.is_none(),
+            |ui| {
+                let header = egui::CollapsingHeader::new("Настроить привязку…")
+                    .open(edit.then_some(true))
+                    .show(ui, |ui| {
+                        self.binding_editor.show(ui, path, &self.network_selected)
+                    });
+                if edit {
+                    header.header_response.scroll_to_me(Some(egui::Align::Min));
+                }
+            },
+        );
+        if std::mem::take(&mut self.binding_editor.saved) {
+            self.network.refresh_main();
+            self.connectivity = Default::default();
+        }
+    }
+}
+
+#[test]
+fn replacing_a_network_target_cancels_confirmation_without_changing_park() {
+    let mut park = super::Park::default();
+    park.selected.insert("A".into(), "1".into());
+    park.network_selected.insert("B".into(), "2".into());
+    park.connectivity.confirm = Some(Operation::Rotate);
+    park.rows = vec![serde_json::json!({"serial":"B","transport":"3","status":"ready","usb":"1"})];
+    park.recheck_network_selection();
+    assert!(park.network_selected.is_empty());
+    assert!(park.connectivity.confirm.is_none());
+    assert_eq!(park.selected["A"], "1");
 }

@@ -388,12 +388,20 @@ impl Journal {
             "INSERT INTO run_transport_scopes(run_id,transport_ids) VALUES(?1,?2)",
             params![id, scope_json],
         )?;
-        // The native runner confirms every selected target or aborts the whole plan.
+        // Exclusions describe the preflight only. They must never become USB targets.
+        validate_exclusions(req)?;
+        let excluded: Vec<_> = req
+            .get("excluded")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .map(|(device_id, reason)| serde_json::json!({"device_id":device_id,"reason":reason}))
+            .collect();
         tx.execute(
             "INSERT INTO run_execution_plans(run_id,execution_plan) VALUES(?1,?2)",
             params![
                 id,
-                python_json(&serde_json::json!({"route":"usb","excluded":[]}))
+                python_json(&serde_json::json!({"route":"usb","excluded":excluded}))
             ],
         )?;
         for (ord, serial) in targets.iter().enumerate() {
@@ -718,6 +726,40 @@ fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis() as i64)
         .unwrap_or(0)
+}
+
+pub(crate) fn validate_exclusions(req: &Value) -> rusqlite::Result<()> {
+    let Some(value) = req.get("excluded") else {
+        return Ok(());
+    };
+    let rows = value
+        .as_object()
+        .ok_or_else(|| invalid("invalid exclusions"))?;
+    if rows.len() > 10_000 || req.get("cli_key").is_some() || req.get("parent_run_id").is_some() {
+        return Err(invalid("unexpected exclusions"));
+    }
+    for (serial, reason) in rows {
+        if !crate::pilot_usb::local(serial)
+            || req["bindings"].get(serial).is_some()
+            || !matches!(
+                reason.as_str(),
+                Some(
+                    "Пауза в опросе USB"
+                        | "USB отключён"
+                        | "Телефон не готов или серийный номер неоднозначен"
+                        | "USB-подключение изменилось"
+                        | "Конфликт USB-транспорта"
+                        | "Нет связи"
+                        | "Подключение изменилось. Выберите телефон заново"
+                        | "Телефон не готов к запуску по USB"
+                        | "Скрыто фильтром или поиском"
+                )
+            )
+        {
+            return Err(invalid("invalid excluded device or reason"));
+        }
+    }
+    Ok(())
 }
 
 fn cli_key(req: &Value) -> rusqlite::Result<Option<String>> {
