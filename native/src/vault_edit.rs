@@ -44,12 +44,14 @@ pub fn get(path: &Path, id: &str) -> Result<Value, String> {
         .ok_or_else(|| CHANGED.into())
 }
 
-fn modify(doc: &mut Value, row: &Value, remove: bool) -> Result<(), String> {
+fn modify(doc: &mut Value, row: &Value, remove: bool) -> Result<String, String> {
     let rows = doc["entries"].as_array_mut().ok_or(ERR_CORRUPT)?;
     if !row.is_object() {
         return Err(ERR_CORRUPT.into());
     }
+    let saved_id;
     if let Some(id) = row.get("id") {
+        saved_id = id.as_str().ok_or(ERR_CORRUPT)?.to_owned();
         let i = rows.iter().position(|v| v["id"] == *id).ok_or(CHANGED)?;
         let rev = rows[i]["revision"].as_u64().ok_or(ERR_CORRUPT)?;
         if row["revision"].as_u64() != Some(rev) {
@@ -74,15 +76,16 @@ fn modify(doc: &mut Value, row: &Value, remove: bool) -> Result<(), String> {
         let mut bytes = [0u8; 16];
         getrandom::fill(&mut bytes).map_err(|_| WRITE)?;
         let mut new = row.clone();
-        new["id"] = json!(format!("{:032x}", u128::from_be_bytes(bytes)));
+        saved_id = format!("{:032x}", u128::from_be_bytes(bytes));
+        new["id"] = json!(saved_id);
         new["revision"] = json!(1);
         rows.push(new);
     }
     parse_archive_value(doc)?;
-    Ok(())
+    Ok(saved_id)
 }
 
-fn edit(path: &Path, row: &Value, remove: bool) -> Result<(), String> {
+fn edit(path: &Path, row: &Value, remove: bool) -> Result<String, String> {
     ensure_supported()?;
     let dir = path.parent().ok_or(WRITE)?;
     std::fs::create_dir_all(dir).map_err(|_| WRITE)?;
@@ -95,7 +98,7 @@ fn edit(path: &Path, row: &Value, remove: bool) -> Result<(), String> {
         .map_err(|_| WRITE)?;
     guard.try_lock().map_err(|_| "Хранилище занято")?;
     let mut doc = archive(path)?;
-    modify(&mut doc.0, row, remove)?;
+    let saved_id = modify(&mut doc.0, row, remove)?;
     let plain = Zeroizing::new(serde_json::to_vec(&doc.0).map_err(|_| WRITE)?);
     if plain.len() > MAX_BYTES {
         return Err(ERR_SIZE.into());
@@ -112,13 +115,16 @@ fn edit(path: &Path, row: &Value, remove: bool) -> Result<(), String> {
     out.write_all(&data).map_err(|_| WRITE)?;
     out.as_file().sync_all().map_err(|_| WRITE)?;
     out.persist(path).map_err(|_| WRITE)?;
-    Ok(())
+    Ok(saved_id)
 }
 pub fn save(path: &Path, row: &Value) -> Result<(), String> {
+    save_and_select(path, row).map(drop)
+}
+pub fn save_and_select(path: &Path, row: &Value) -> Result<String, String> {
     edit(path, row, false)
 }
 pub fn delete(path: &Path, id: &str, revision: u64) -> Result<(), String> {
-    edit(path, &json!({"id":id,"revision":revision}), true)
+    edit(path, &json!({"id":id,"revision":revision}), true).map(drop)
 }
 
 #[cfg(target_os = "macos")]
@@ -218,14 +224,15 @@ fn seal(_: &[u8], _: bool) -> Result<Vec<u8>, String> {
 #[test]
 fn revision_guard() {
     let mut doc = json!({"version":1,"entries":[]});
-    modify(
+    let created = modify(
         &mut doc,
         &json!({"title":"Test","folder":"google","login":"a"}),
         false,
     )
     .unwrap();
     let row = doc["entries"][0].clone();
-    modify(&mut doc, &row, false).unwrap();
+    assert_eq!(row["id"], created);
+    assert_eq!(modify(&mut doc, &row, false).unwrap(), created);
     assert_eq!(doc["entries"][0]["revision"], 2);
     assert!(modify(&mut doc, &row, true).is_err());
     let current = doc["entries"][0].clone();

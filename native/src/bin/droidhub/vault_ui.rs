@@ -94,6 +94,8 @@ enum Leave {
 #[derive(Default)]
 pub struct Editor {
     initialized: bool,
+    focus_title: bool,
+    scroll_to_current: bool,
     editing: bool,
     entries: Vec<Entry>,
     loaded: bool,
@@ -116,6 +118,31 @@ pub struct Editor {
     reveal_proxy: bool,
     confirm_delete: bool,
     message: Option<(bool, String)>,
+}
+
+fn private_field(
+    ui: &mut egui::Ui,
+    generation: u64,
+    value: &mut String,
+    revealed: bool,
+    width: f32,
+) -> bool {
+    let id = ui.make_persistent_id(("vault-private", generation));
+    // egui masks the clipboard but Cut still removes the selected text.
+    if !revealed && ui.memory(|m| m.has_focus(id)) {
+        ui.input_mut(|input| {
+            input
+                .events
+                .retain(|event| !matches!(event, egui::Event::Copy | egui::Event::Cut))
+        });
+    }
+    ui.add(
+        egui::TextEdit::singleline(value)
+            .id(id)
+            .password(!revealed)
+            .desired_width(width),
+    )
+    .changed()
 }
 
 impl Editor {
@@ -216,16 +243,18 @@ impl Editor {
             return;
         }
         if self.pending.is_some() {
-            ui.label("Отменить несохранённые изменения?");
-            ui.horizontal(|ui| {
-                if ui.button("Отменить изменения").clicked() {
-                    let action = self.pending.take().unwrap();
-                    self.clear_form();
-                    self.apply(action, path, ui.ctx());
-                } else if ui.button("Вернуться к редактированию").clicked()
-                {
-                    self.pending = None;
-                }
+            egui::Modal::new("vault-discard".into()).show(ui.ctx(), |ui| {
+                ui.heading("Отменить несохранённые изменения?");
+                ui.horizontal(|ui| {
+                    if ui.button("Отменить изменения").clicked() {
+                        let action = self.pending.take().unwrap();
+                        self.clear_form();
+                        self.apply(action, path, ui.ctx());
+                    } else if ui.button("Вернуться к редактированию").clicked()
+                    {
+                        self.pending = None;
+                    }
+                });
             });
             return;
         }
@@ -313,7 +342,7 @@ impl Editor {
                     ui.set_width((ui.available_width() - 2.).max(250.));
                     ui.set_min_height(height);
                     if self.editing {
-                        self.form(ui, &mut action);
+                        ui.heading("Редактирование");
                     } else if self.current.is_some() {
                         self.details(ui, &mut action);
                     } else {
@@ -323,6 +352,26 @@ impl Editor {
                 })
             });
         });
+        if self.editing {
+            let modal = egui::Modal::new("vault-editor".into()).show(ui.ctx(), |ui| {
+                ui.set_width(550.);
+                egui::ScrollArea::vertical()
+                    .max_height((ui.ctx().screen_rect().height() - 60.).max(250.))
+                    .show(ui, |ui| {
+                        self.form(ui, &mut action);
+                        if self.message.as_ref().is_some_and(|(error, _)| *error) {
+                            self.status(ui);
+                        }
+                    });
+            });
+            if modal.backdrop_response.clicked() && action.is_none() {
+                action = Some(
+                    self.current
+                        .as_ref()
+                        .map_or(Action::Clear, |c| Action::Select(c.id.clone())),
+                );
+            }
+        }
         if let Some(action) = action {
             self.apply(action, path, ui.ctx());
         }
@@ -394,6 +443,7 @@ impl Editor {
             }
             if ui.button("Изменить").clicked() {
                 self.editing = true;
+                self.focus_title = true;
                 *revealed = false;
                 self.confirm_delete = false;
             }
@@ -506,6 +556,12 @@ impl Editor {
             .interact_size
             .y
             .max(ui.text_style_height(&egui::TextStyle::Body));
+        if std::mem::take(&mut self.scroll_to_current) {
+            if let Some(index) = visible.iter().position(|e| Some(e.id.as_str()) == current) {
+                list = list
+                    .vertical_scroll_offset(index as f32 * (height + ui.spacing().item_spacing.y));
+            }
+        }
         list.show_rows(ui, height, visible.len(), |ui, range| {
             for entry in &visible[range] {
                 ui.push_id(&entry.id, |ui| {
@@ -535,12 +591,13 @@ impl Editor {
 
     fn form(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
         let caption = if self.current.is_some() {
-            "Редактирование записи"
+            "Изменить запись"
         } else {
             "Новая запись"
         };
-        ui.label(RichText::new(caption).strong());
-        let field_width = (ui.available_width() - 175.).clamp(120., 240.);
+        ui.heading(format!("{} · {caption}", FOLDERS[self.folder].1));
+        ui.separator();
+        let field_width = (ui.available_width() - 175.).clamp(120., 350.);
         egui::Grid::new(("vault-form", self.generation))
             .num_columns(2)
             .spacing([8.0, 6.0])
@@ -564,28 +621,26 @@ impl Editor {
                 }
                 ui.end_row();
                 ui.label("Название");
-                self.dirty |= ui
-                    .add(
-                        egui::TextEdit::singleline(&mut *self.title)
-                            .hint_text("Название записи")
-                            .desired_width(field_width),
-                    )
-                    .changed();
+                let title = ui.add(
+                    egui::TextEdit::singleline(&mut *self.title)
+                        .hint_text("Название записи")
+                        .desired_width(field_width),
+                );
+                if std::mem::take(&mut self.focus_title) {
+                    title.request_focus();
+                }
+                self.dirty |= title.changed();
                 ui.end_row();
 
                 if FOLDERS[self.folder].0 == "proxy" {
-                    ui.label("Прокси");
-                    ui.horizontal_wrapped(|ui| {
-                        self.dirty |= ui
-                            .add(
-                                egui::TextEdit::singleline(&mut *self.proxy_url)
-                                    .password(!self.reveal_proxy)
-                                    .hint_text("host:port или ссылка")
-                                    .desired_width(field_width),
-                            )
-                            .changed();
-                        ui.checkbox(&mut self.reveal_proxy, "Показать прокси");
-                    });
+                    ui.label("Ссылка или host:port");
+                    self.dirty |= private_field(
+                        ui,
+                        self.generation,
+                        &mut self.proxy_url,
+                        self.reveal_proxy,
+                        field_width,
+                    );
                     ui.end_row();
                 } else {
                     ui.label("Логин или email");
@@ -596,18 +651,15 @@ impl Editor {
                         .changed();
                     ui.end_row();
                     ui.label("Пароль");
-                    ui.horizontal_wrapped(|ui| {
-                        self.dirty |= ui
-                            .add(
-                                egui::TextEdit::singleline(&mut *self.password)
-                                    .password(!self.reveal_password)
-                                    .desired_width(field_width),
-                            )
-                            .changed();
-                        ui.checkbox(&mut self.reveal_password, "Показать пароль");
-                    });
+                    self.dirty |= private_field(
+                        ui,
+                        self.generation,
+                        &mut self.password,
+                        self.reveal_password,
+                        field_width,
+                    );
                     ui.end_row();
-                    ui.label("Почта восстановления");
+                    ui.label("Почта для восстановления");
                     self.dirty |= ui
                         .add(
                             egui::TextEdit::singleline(&mut *self.recovery_email)
@@ -624,6 +676,23 @@ impl Editor {
                         .changed();
                     ui.end_row();
                 }
+                ui.label("");
+                let revealed = if FOLDERS[self.folder].0 == "proxy" {
+                    &mut self.reveal_proxy
+                } else {
+                    &mut self.reveal_password
+                };
+                if ui
+                    .button(if *revealed {
+                        "Скрыть"
+                    } else {
+                        "Показать"
+                    })
+                    .clicked()
+                {
+                    *revealed = !*revealed;
+                }
+                ui.end_row();
                 ui.label("Заметки");
                 self.dirty |= ui
                     .add(
@@ -635,7 +704,7 @@ impl Editor {
                 ui.end_row();
             });
         if self.dirty {
-            ui.weak("Есть несохранённые изменения. При выходе из хранилища черновик очищается.");
+            ui.weak("Есть несохранённые изменения.");
         }
         if let Some(current) = &self.current {
             ui.weak(format!("ID: {}", current.id));
@@ -652,7 +721,6 @@ impl Editor {
                 );
             }
         });
-        self.delete_controls(ui, action);
     }
     fn delete_controls(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
         if self.current.is_some() {
@@ -688,6 +756,7 @@ impl Editor {
         if let Action::Edit(id) = &action {
             if self.current.as_ref().is_some_and(|c| c.id == *id) {
                 self.editing = true;
+                self.focus_title = true;
                 self.reveal_password = false;
                 self.reveal_proxy = false;
                 self.confirm_delete = false;
@@ -715,6 +784,7 @@ impl Editor {
             Action::Folder(i) => {
                 self.clear_form();
                 self.editing = true;
+                self.focus_title = true;
                 self.folder = i;
             }
             Action::Reload => match self.reload(path) {
@@ -725,6 +795,7 @@ impl Editor {
                 Ok(()) => {
                     self.message = None;
                     self.editing = true;
+                    self.focus_title = true;
                 }
                 Err(error) => self.message = Some((true, error)),
             },
@@ -735,6 +806,7 @@ impl Editor {
             Action::New => {
                 self.clear_form();
                 self.editing = true;
+                self.focus_title = true;
                 self.message = None;
             }
             Action::Save => self.save(path),
@@ -877,13 +949,17 @@ impl Editor {
         }
 
         let mut row = self.payload();
-        let result = droidhub_core::vault::save(path, &row);
+        let result = droidhub_core::vault::save_and_select(path, &row);
         clear_strings(&mut row);
         match result {
-            Ok(()) => {
-                self.clear_form();
-                match self.reload(path) {
-                    Ok(()) => self.message = Some((false, "Запись сохранена.".into())),
+            Ok(id) => {
+                self.filter = Filter::Folder(self.folder);
+                self.query.zeroize();
+                match self.reload(path).and_then(|_| self.load(path, &id)) {
+                    Ok(()) => {
+                        self.scroll_to_current = true;
+                        self.message = Some((false, "Запись сохранена.".into()));
+                    }
                     Err(error) => {
                         self.message = Some((
                             true,
@@ -924,6 +1000,8 @@ impl Editor {
         self.current = None;
         self.leave = None;
         self.editing = false;
+        self.focus_title = false;
+        self.scroll_to_current = false;
         self.folder = self.filter.default_folder();
         self.pending = None;
         self.dirty = false;
@@ -1123,6 +1201,74 @@ mod tests {
         e.apply(Action::Folder(idx("proxy")), path, &ctx);
         assert_eq!(e.folder, idx("proxy"));
     }
+    #[test]
+    fn masked_cut_preserves_selection_and_does_not_copy() {
+        let ctx = egui::Context::default();
+        let mut value = "demo-private".to_string();
+        for step in 0..3 {
+            let mut input = egui::RawInput::default();
+            if step == 1 {
+                input.events.push(egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                });
+            }
+            if step == 2 {
+                input.events.extend([egui::Event::Copy, egui::Event::Cut]);
+            }
+            let output = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let id = ui.make_persistent_id(("vault-private", 1u64));
+                    ui.memory_mut(|m| m.request_focus(id));
+                    private_field(ui, 1, &mut value, false, 240.);
+                });
+            });
+            assert!(output.platform_output.commands.is_empty());
+            assert_eq!(value, "demo-private");
+        }
+    }
+    #[test]
+    fn new_dialog_focuses_title_and_escape_protects_draft() {
+        let ctx = egui::Context::default();
+        let mut editor = Editor::default();
+        editor.set_entries(&json!({"entries":[]})).unwrap();
+        editor.filter = Filter::Folder(idx("google"));
+        let path = Path::new("unused");
+        editor.apply(Action::New, path, &ctx);
+        let frame = |editor: &mut Editor, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(940., 540.),
+                )),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| editor.show(ui, path));
+            });
+        };
+        frame(&mut editor, vec![]);
+        frame(&mut editor, vec![egui::Event::Text("Тест".into())]);
+        assert_eq!(editor.title.as_str(), "Тест");
+        assert!(editor.dirty);
+        frame(
+            &mut editor,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+        );
+        assert!(matches!(editor.pending, Some(Action::Clear)));
+        assert_eq!(editor.title.as_str(), "Тест");
+    }
+
     #[test]
     fn editor_renders_metadata_and_both_forms_without_storage() {
         let ctx = egui::Context::default();
