@@ -1,3 +1,5 @@
+#[path = "gateway_lab.rs"]
+mod gateway_lab;
 use super::{history, Park};
 use eframe::egui;
 use std::{
@@ -10,6 +12,7 @@ use std::{
 pub(super) struct Dialogs {
     pub open: bool,
     pub help: bool,
+    lab: Option<gateway_lab::Lab>,
     topic: usize,
     backup: Backup,
 }
@@ -71,7 +74,16 @@ sudo apt install adb scrcpy
     ),
 ];
 impl Dialogs {
+    pub(super) fn lab_open(&self) -> bool {
+        self.lab.is_some()
+    }
     pub(super) fn show(&mut self, ctx: &egui::Context, park: &mut Park, allowed: bool) {
+        if let Some(lab) = &mut self.lab {
+            if !lab.show(ctx) {
+                self.lab = None;
+            }
+            return;
+        }
         if ctx.input(|i| i.key_pressed(egui::Key::F1))
             && park.card.is_none()
             && park.wizard.is_none()
@@ -107,8 +119,9 @@ impl Dialogs {
                 });
                 ui.group(|ui|{
                     ui.set_width(ui.available_width());
-                    ui.strong("Удалённый сервер (Hub)");
+                    ui.strong("Удалённый сервер (Hub) и стенд");
                     ui.weak("Подключение к серверу DroidHub и привязка USB-телефонов к устройствам Hub.");
+                    if ui.button("Шлюз стенда…").clicked(){self.lab=Some(gateway_lab::Lab::new(2));close=true;}
                     ui.add_enabled_ui(allowed,|ui|{
                         ui.horizontal_wrapped(|ui|{
                             if ui.button("Подключение и привязки Hub…").clicked(){page=Some(5);}

@@ -54,6 +54,19 @@ const INPUTS: &[&str] = &[
     "examples",
 ];
 fn main() {
+    // eframe sets the Dock icon at runtime. Use the same artwork as Finder.
+    let icons = std::fs::read("icon.icns").unwrap();
+    let mut chunks = &icons[8..];
+    loop {
+        let len = u32::from_be_bytes(chunks[4..8].try_into().unwrap()) as usize;
+        assert!(len >= 8 && len <= chunks.len());
+        if &chunks[..4] == b"ic08" {
+            let out = env::var_os("OUT_DIR").unwrap();
+            std::fs::write(Path::new(&out).join("dock.png"), &chunks[8..len]).unwrap();
+            break;
+        }
+        chunks = &chunks[len..];
+    }
     println!(
         "cargo:rustc-env=DROIDHUB_BUILD_PROFILE={}",
         env::var("PROFILE").unwrap()

@@ -1153,6 +1153,18 @@ impl Park {
 
 #[path = "droidhub/benchmark.rs"]
 mod benchmark;
+fn app_icon() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!(concat!(env!("OUT_DIR"), "/dock.png")))
+        .expect("DroidHub application icon")
+}
+
+#[test]
+fn dock_uses_droidhub_artwork() {
+    let icon = app_icon();
+    assert_eq!((icon.width, icon.height), (256, 256));
+    assert_eq!(icon.rgba.len(), 256 * 256 * 4);
+}
+
 fn main() -> eframe::Result {
     droidhub_core::verify_package::retain_revision();
     let cli: Vec<_> = std::env::args_os().skip(1).collect();
@@ -1228,7 +1240,11 @@ fn main() -> eframe::Result {
             {
                 match file.try_lock() {
                     Ok(()) => _window_lock = Some(file),
-                    Err(std::fs::TryLockError::WouldBlock) if login_launch => return Ok(()),
+                    Err(std::fs::TryLockError::WouldBlock)
+                        if login_launch || cfg!(feature = "mac-lab") =>
+                    {
+                        return Ok(())
+                    }
                     Err(_) => {}
                 }
             }
@@ -1251,6 +1267,7 @@ fn main() -> eframe::Result {
     }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_icon(app_icon())
             .with_inner_size([1040., 620.])
             .with_min_inner_size([940., 540.]),
         ..Default::default()

@@ -144,6 +144,7 @@ impl Park {
         if matches!(self.page, 4..=7)
             && !self.settings.open
             && !self.settings.help
+            && !self.settings.lab_open()
             && !self.passport
             && !ctx.wants_keyboard_input()
             && !egui::Popup::is_any_open(ctx)
