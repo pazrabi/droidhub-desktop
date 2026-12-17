@@ -1,6 +1,6 @@
 //! Редактор зашифрованного хранилища DroidHub для нативного интерфейса.
 //!
-//! Список записей читается только по кнопке «Загрузить». Полная запись
+//! Список записей читается при открытии раздела. Полная запись
 //! открывается по выбору строки. Пароль и прокси показываются в
 //! маскированном виде, а все поля очищаются через `zeroize` при
 //! сохранении, удалении и закрытии раздела.
@@ -86,6 +86,8 @@ enum Action {
 
 #[derive(Default)]
 pub struct Editor {
+    initialized: bool,
+    editing: bool,
     entries: Vec<Entry>,
     loaded: bool,
     query: Zeroizing<String>,
@@ -124,63 +126,161 @@ impl Editor {
             });
             return;
         }
-        let mut action: Option<Action> = None;
-        ui.horizontal(|ui| {
-            if ui
-                .button("Загрузить")
-                .on_hover_text("Прочитать список записей")
-                .clicked()
-            {
-                action = Some(Action::Reload);
-            }
-            if ui.button("Новая запись").clicked() {
-                action = Some(Action::New);
-            }
-            if let Some(current) = &self.current {
-                if ui.button("Копировать ID").clicked() {
-                    action = Some(Action::CopyId(current.id.clone()));
+        if !self.initialized {
+            self.initialized = true;
+            if !self.loaded {
+                self.filter = Filter::Folder(FOLDERS.len() - 1);
+                self.folder = self.filter.default_folder();
+                if let Err(e) = self.reload(path) {
+                    self.message = Some((true, e));
                 }
             }
+        }
+        let mut action = None;
+        ui.horizontal(|ui| {
+            ui.heading("Хранилище");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Новая запись").clicked() {
+                    action = Some(Action::New);
+                }
+                if ui
+                    .button(if self.loaded {
+                        "Обновить"
+                    } else {
+                        "Повторить загрузку"
+                    })
+                    .clicked()
+                {
+                    action = Some(Action::Reload);
+                }
+            });
         });
         self.status(ui);
-        ui.separator();
-        ui.columns(2, |columns| {
-            self.list(&mut columns[0], &mut action);
-            self.form(&mut columns[1], &mut action);
+        let width = ui.available_width();
+        let height = (ui.available_height() - 25.).max(330.);
+        let panel = egui::Frame::new()
+            .fill(Color32::from_gray(36))
+            .inner_margin(10)
+            .corner_radius(8);
+        let mut filter = self.filter;
+        ui.horizontal_top(|ui| {
+            panel.show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width((width * 0.2 - 20.).clamp(128., 150.));
+                    ui.set_min_height(height);
+                    ui.strong("Папки");
+                    let counts = folder_counts(&self.entries);
+                    let proxy = FOLDERS.len() - 1;
+                    ui.selectable_value(
+                        &mut filter,
+                        Filter::Folder(proxy),
+                        format!("Прокси ({})", counts[proxy]),
+                    );
+                    ui.selectable_value(
+                        &mut filter,
+                        Filter::Accounts,
+                        format!("Аккаунты ({})", self.entries.len() - counts[proxy]),
+                    );
+                    ui.indent("account-folders", |ui| {
+                        for (i, (_, label)) in FOLDERS.iter().take(proxy).enumerate() {
+                            ui.selectable_value(
+                                &mut filter,
+                                Filter::Folder(i),
+                                format!("{label} ({})", counts[i]),
+                            );
+                        }
+                    });
+                    ui.separator();
+                    ui.selectable_value(
+                        &mut filter,
+                        Filter::All,
+                        format!("Все ({})", self.entries.len()),
+                    );
+                })
+            });
+            panel.show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width((width * 0.27 - 20.).clamp(164., 210.));
+                    ui.set_min_height(height);
+                    self.list(ui, &mut action, filter);
+                })
+            });
+            panel.show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width((ui.available_width() - 2.).max(250.));
+                    ui.set_min_height(height);
+                    if self.editing {
+                        self.form(ui, &mut action);
+                    } else if self.current.is_some() {
+                        self.details(ui, &mut action);
+                    } else {
+                        ui.heading("Выберите запись");
+                        ui.weak("Выберите запись в списке или создайте новую.");
+                    }
+                })
+            });
         });
         if let Some(action) = action {
             self.apply(action, path, ui.ctx());
         }
     }
-
-    fn list(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
-        ui.label(RichText::new("Записи").strong());
-        let mut filter = self.filter;
-        let counts = folder_counts(&self.entries);
-        ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(
-                &mut filter,
-                Filter::All,
-                format!("Все ({})", self.entries.len()),
-            );
-            let accounts = counts
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| FOLDERS[*i].0 != "proxy")
-                .map(|(_, n)| n)
-                .sum::<usize>();
-            ui.selectable_value(
-                &mut filter,
-                Filter::Accounts,
-                format!("Аккаунты ({accounts})"),
-            );
-            for (i, (_, label)) in FOLDERS.iter().enumerate() {
-                ui.selectable_value(
-                    &mut filter,
-                    Filter::Folder(i),
-                    format!("{label} ({})", counts[i]),
-                );
+    fn details(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
+        ui.heading(self.title.as_str());
+        ui.weak(FOLDERS[self.folder].1);
+        let proxy = FOLDERS[self.folder].0 == "proxy";
+        let revealed = if proxy {
+            &mut self.reveal_proxy
+        } else {
+            &mut self.reveal_password
+        };
+        if !proxy {
+            ui.label(self.login.as_str());
+        }
+        if *revealed {
+            ui.monospace(if proxy {
+                self.proxy_url.as_str()
+            } else {
+                self.password.as_str()
+            });
+        } else {
+            ui.monospace("••••••••");
+        }
+        for field in [&self.recovery_email, &self.profile_url, &self.notes] {
+            if !field.is_empty() {
+                ui.label(field.as_str());
             }
+        }
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .button(if *revealed {
+                    "Скрыть"
+                } else {
+                    "Показать"
+                })
+                .clicked()
+            {
+                *revealed = !*revealed;
+            }
+            if ui.button("Изменить").clicked() {
+                self.editing = true;
+                *revealed = false;
+                self.confirm_delete = false;
+            }
+            if let Some(current) = &self.current {
+                if ui.button("Копировать ID").clicked() {
+                    *action = Some(Action::CopyId(current.id.clone()));
+                }
+            }
+        });
+        self.delete_controls(ui, action);
+    }
+
+    fn list(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>, filter: Filter) {
+        ui.strong(match filter {
+            Filter::Folder(i) => FOLDERS[i].1,
+            Filter::Accounts => "Аккаунты",
+            Filter::All => "Записи",
         });
         let mut changed = false;
         ui.horizontal(|ui| {
@@ -189,16 +289,19 @@ impl Editor {
                     egui::TextEdit::singleline(&mut *self.query)
                         .hint_text("Поиск по названию")
                         .char_limit(100)
-                        .desired_width(200.),
+                        .desired_width((ui.available_width() - 26.).max(80.)),
                 )
                 .changed();
-            if !self.query.is_empty() && ui.small_button("Сбросить").clicked() {
+            if !self.query.is_empty() && ui.small_button("×").clicked() {
                 self.query.zeroize();
                 changed = true;
             }
         });
         changed |= filter != self.filter;
         if changed {
+            if filter != self.filter && !self.dirty {
+                self.clear_form();
+            }
             self.filter = filter;
             self.reveal_password = false;
             self.reveal_proxy = false;
@@ -208,7 +311,7 @@ impl Editor {
             }
         }
         if !self.loaded {
-            ui.weak("Нажмите «Загрузить», чтобы прочитать список.");
+            ui.weak("Список недоступен.");
             return;
         }
         let query = Zeroizing::new(self.query.trim().to_lowercase());
@@ -256,7 +359,7 @@ impl Editor {
                         {
                             *action = Some(Action::CopyId(entry.id.clone()));
                         }
-                        ui.weak(FOLDERS[entry.folder].1);
+
                         let title = egui::Button::selectable(
                             current == Some(entry.id.as_str()),
                             entry.title.as_str(),
@@ -278,6 +381,7 @@ impl Editor {
             "Новая запись"
         };
         ui.label(RichText::new(caption).strong());
+        let field_width = (ui.available_width() - 175.).clamp(120., 240.);
         egui::Grid::new(("vault-form", self.generation))
             .num_columns(2)
             .spacing([8.0, 6.0])
@@ -287,7 +391,7 @@ impl Editor {
                     ui.label(FOLDERS[self.folder].1);
                 } else {
                     egui::ComboBox::from_id_salt("vault-folder")
-                        .width(180.)
+                        .width(field_width)
                         .selected_text(FOLDERS[self.folder].1)
                         .show_ui(ui, |ui| {
                             for (i, (_, label)) in FOLDERS.iter().enumerate() {
@@ -305,7 +409,7 @@ impl Editor {
                     .add(
                         egui::TextEdit::singleline(&mut *self.title)
                             .hint_text("Название записи")
-                            .desired_width(240.),
+                            .desired_width(field_width),
                     )
                     .changed();
                 ui.end_row();
@@ -318,7 +422,7 @@ impl Editor {
                                 egui::TextEdit::singleline(&mut *self.proxy_url)
                                     .password(!self.reveal_proxy)
                                     .hint_text("host:port или ссылка")
-                                    .desired_width(190.),
+                                    .desired_width(field_width),
                             )
                             .changed();
                         ui.checkbox(&mut self.reveal_proxy, "Показать прокси");
@@ -327,7 +431,9 @@ impl Editor {
                 } else {
                     ui.label("Логин или email");
                     self.dirty |= ui
-                        .add(egui::TextEdit::singleline(&mut *self.login).desired_width(240.))
+                        .add(
+                            egui::TextEdit::singleline(&mut *self.login).desired_width(field_width),
+                        )
                         .changed();
                     ui.end_row();
                     ui.label("Пароль");
@@ -336,7 +442,7 @@ impl Editor {
                             .add(
                                 egui::TextEdit::singleline(&mut *self.password)
                                     .password(!self.reveal_password)
-                                    .desired_width(190.),
+                                    .desired_width(field_width),
                             )
                             .changed();
                         ui.checkbox(&mut self.reveal_password, "Показать пароль");
@@ -346,13 +452,16 @@ impl Editor {
                     self.dirty |= ui
                         .add(
                             egui::TextEdit::singleline(&mut *self.recovery_email)
-                                .desired_width(240.),
+                                .desired_width(field_width),
                         )
                         .changed();
                     ui.end_row();
                     ui.label("Ссылка на профиль");
                     self.dirty |= ui
-                        .add(egui::TextEdit::singleline(&mut *self.profile_url).desired_width(240.))
+                        .add(
+                            egui::TextEdit::singleline(&mut *self.profile_url)
+                                .desired_width(field_width),
+                        )
                         .changed();
                     ui.end_row();
                 }
@@ -361,7 +470,7 @@ impl Editor {
                     .add(
                         egui::TextEdit::multiline(&mut *self.notes)
                             .desired_rows(4)
-                            .desired_width(240.),
+                            .desired_width(field_width),
                     )
                     .changed();
                 ui.end_row();
@@ -380,9 +489,12 @@ impl Editor {
                 *action = Some(Action::Clear);
             }
         });
+        self.delete_controls(ui, action);
+    }
+    fn delete_controls(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
         if self.current.is_some() {
             if self.confirm_delete {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.colored_label(
                         Color32::LIGHT_RED,
                         "Удалить запись без возможности восстановления?",
@@ -413,7 +525,11 @@ impl Editor {
         if self.dirty
             && matches!(
                 action,
-                Action::New | Action::Select(_) | Action::Clear | Action::Folder(_)
+                Action::New
+                    | Action::Select(_)
+                    | Action::Clear
+                    | Action::Folder(_)
+                    | Action::Reload
             )
         {
             self.pending = Some(action);
@@ -425,6 +541,7 @@ impl Editor {
         match action {
             Action::Folder(i) => {
                 self.clear_form();
+                self.editing = true;
                 self.folder = i;
             }
             Action::Reload => match self.reload(path) {
@@ -437,6 +554,7 @@ impl Editor {
             },
             Action::New => {
                 self.clear_form();
+                self.editing = true;
                 self.message = None;
             }
             Action::Save => self.save(path),
@@ -454,6 +572,7 @@ impl Editor {
     }
 
     fn reload(&mut self, path: &Path) -> Result<(), String> {
+        self.clear_form();
         self.loaded = false;
         self.entries.clear();
         self.confirm_delete = false;
@@ -623,6 +742,7 @@ impl Editor {
 
     fn clear_form(&mut self) {
         self.current = None;
+        self.editing = false;
         self.folder = self.filter.default_folder();
         self.pending = None;
         self.dirty = false;
@@ -743,6 +863,7 @@ mod tests {
         e.reveal_password = true;
         for action in [
             Action::New,
+            Action::Reload,
             Action::Clear,
             Action::Select("other".into()),
             Action::Folder(idx("proxy")),
@@ -764,6 +885,7 @@ mod tests {
             .set_entries(&json!({"entries":[{"id":"a","folder":"Прокси","title":"Test"}]}))
             .unwrap();
         for folder in [idx("proxy"), idx("google")] {
+            editor.editing = true;
             editor.folder = folder;
             let _ = ctx.run(Default::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| editor.show(ui, Path::new("unused")));

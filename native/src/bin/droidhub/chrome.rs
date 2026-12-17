@@ -230,3 +230,90 @@ impl Park {
             });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const PAGES: [&str; 7] = [
+        "Парк",
+        "Скрипты",
+        "Сеть",
+        "Хранилище",
+        "Экран телефона",
+        "Hub",
+        "Диагностика USB",
+    ];
+    fn draw(park: &mut Park, ctx: &egui::Context, escape: bool) {
+        let mut input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(940., 540.))),
+            ..Default::default()
+        };
+        if escape {
+            input.events.push(egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            });
+        }
+        let _ = ctx.run(input, |ctx| {
+            park.navigation(ctx, &PAGES, false);
+            egui::CentralPanel::default().show(ctx, |ui| {
+                assert!(ui.available_width() > 690.);
+                park.content(ui, PAGES[park.page], false);
+            });
+        });
+    }
+    #[test]
+    fn minimum_window_renders_empty_park_scripts_and_both_network_tabs() {
+        let ctx = egui::Context::default();
+        theme(&ctx);
+        let mut park = Park {
+            demo: true,
+            updated: Some(std::time::Instant::now()),
+            organizer: Some(super::super::organizer::Organizer::new(None)),
+            ..Default::default()
+        };
+        for (page, tab) in [
+            (0, 0),
+            (1, 0),
+            (1, 1),
+            (1, 2),
+            (2, 0),
+            (2, 1),
+            (3, 0),
+            (4, 0),
+        ] {
+            park.page = page;
+            park.scripts_tab = tab;
+            park.network.cascades_tab = tab == 1;
+            draw(&mut park, &ctx, false);
+            assert_eq!(park.page, page);
+            assert!(
+                park.selected.is_empty() && park.viewer.is_none() && !park.screens.has_windows()
+            );
+        }
+    }
+    #[test]
+    fn escape_returns_to_park_without_dismissing_an_open_dialog_first() {
+        for (page, help, expected) in [
+            (4, false, 0),
+            (5, false, 0),
+            (6, false, 0),
+            (4, true, 4),
+            (1, false, 1),
+        ] {
+            let mut park = Park {
+                page,
+                demo: true,
+                updated: Some(std::time::Instant::now()),
+                organizer: Some(super::super::organizer::Organizer::new(None)),
+                ..Default::default()
+            };
+            park.settings.help = help;
+            draw(&mut park, &egui::Context::default(), true);
+            assert_eq!(park.page, expected);
+        }
+    }
+}

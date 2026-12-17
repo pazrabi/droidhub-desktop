@@ -281,7 +281,7 @@ impl History {
         actions: &mut super::actions::Actions,
         bindings: &serde_json::Value,
         allowed: bool,
-    ) {
+    ) -> bool {
         if !self.initialized {
             self.path = super::runner::path().to_string_lossy().into_owned();
             self.initialized = true;
@@ -350,13 +350,13 @@ impl History {
         }
         if !self.loaded {
             ui.weak("Укажите путь и нажмите «Загрузить», чтобы показать последние 100 запусков.");
-            return;
+            return false;
         }
         if self.runs.is_empty() {
             if self.error.is_none() {
                 ui.label("В журнале пока нет запусков.");
             }
-            return;
+            return false;
         }
 
         ui.horizontal(|ui| {
@@ -558,9 +558,10 @@ impl History {
             let result = prepare_retry(&self.path, &id, &serial, actions, bindings);
             self.error = result.err();
             if self.error.is_none() {
-                ui.label("Повтор подготовлен вверху вкладки.");
+                return true;
             }
         }
+        false
     }
 
     fn poll_active(&mut self, ctx: &egui::Context) {

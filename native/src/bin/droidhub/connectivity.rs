@@ -39,6 +39,19 @@ fn inspect(s: &str, t: &str, online: bool, lifetime: &Weak<()>) -> Result<Report
     })
 }
 impl Connectivity {
+    pub(super) fn busy(&self) -> bool {
+        self.pending.is_some() || self.browser.busy() || self.proxy.busy()
+    }
+    pub(super) fn check_all(&mut self, targets: &BTreeMap<String, String>) {
+        if targets.is_empty() || self.busy() {
+            return;
+        }
+        *self = Self {
+            scope: targets.clone(),
+            ..Self::default()
+        };
+        self.start(targets.clone(), false);
+    }
     pub(super) fn reveal_proxy(&mut self, selected: &BTreeMap<String, String>) {
         self.scope = selected.clone();
         self.proxy.reveal();

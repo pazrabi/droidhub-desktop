@@ -401,11 +401,13 @@ impl Park {
             self.thumbnails = Default::default();
         }
         if self.page != 0 {
-            if matches!(self.page, 5 | 6) && ui.button("← В Парк").clicked() {
+            if matches!(self.page, 5 | 6) && ui.button("В Парк").clicked() {
                 self.page = 0;
                 return;
             }
-            ui.heading(title);
+            if !matches!(self.page, 2 | 3) || (!allowed && self.page == 3) {
+                ui.heading(title);
+            }
             if !allowed {
                 ui.weak("Режим просмотра. Управление доступно при прямом подключении ADB.");
             }
@@ -479,7 +481,9 @@ impl Park {
                             }
                             1 => self.actions.scripts(ui, &bindings, allowed),
                             _ => {
-                                self.history.show(ui, &mut self.actions, &bindings, allowed);
+                                if self.history.show(ui, &mut self.actions, &bindings, allowed) {
+                                    self.scripts_tab = 1;
+                                }
                                 if self.history.has_selection()
                                     && ui
                                         .button("Предпросмотр ZIP-отчёта по этому запуску")
@@ -492,36 +496,36 @@ impl Park {
                         });
                 }
                 2 => {
-                    if allowed {
-                        self.connectivity.show(ui, &self.selected);
-                        if std::mem::take(&mut self.connectivity.refreshed) {
-                            self.network.refresh_main();
+                    self.network.header(ui, allowed);
+                    egui::ScrollArea::vertical().id_salt(("network",self.network.cascades_tab)).show(ui,|ui|{
+                        let path=history::storage_dir().join("network-module.sqlite3");
+                        if self.network.cascades_tab {
+                            if allowed { self.profiles.show(ui,&path); }
+                        } else if allowed {
+                            let devices:BTreeMap<String,String>=self.rows.iter().filter(|r|r["status"]=="ready").filter_map(|r|Some((r["serial"].as_str()?.into(),r["transport"].as_str()?.into()))).collect();
+                            if ui.add_enabled(!devices.is_empty() && !self.connectivity.busy(),egui::Button::new("Проверить все телефоны")).on_hover_text("Выбрать готовые USB-телефоны и проверить локальную сеть без внешнего запроса IP").clicked(){
+                                self.selected=devices.clone();
+                                self.connectivity.check_all(&devices);
+                            }
+                            if devices.is_empty(){ui.weak("Нет подключённых USB-телефонов для проверки.");}
+                            else {
+                                egui::Grid::new("network-usb-list").striped(true).show(ui,|ui|{
+                                    ui.strong("Телефон");ui.strong("Модель");ui.strong("USB");ui.end_row();
+                                    for (serial,t) in &devices{
+                                        let mut checked=self.selected.get(serial)==Some(t);
+                                        if ui.add_enabled(!self.connectivity.busy(),egui::Checkbox::new(&mut checked,serial.as_str())).changed() {
+                                            if checked {self.selected.insert(serial.clone(),t.clone());}else{self.selected.remove(serial);}
+                                        }
+                                        ui.label(self.rows.iter().find(|r|r["serial"]==serial.as_str()).and_then(|r|r["model"].as_str()).unwrap_or("—"));ui.label(t);ui.end_row();
+                                    }
+                                });
+                            }
+                            self.connectivity.show(ui,&self.selected);
+                            if std::mem::take(&mut self.connectivity.refreshed){self.network.refresh_main();}
+                            ui.collapsing("Настроить привязку…",|ui|self.binding_editor.show(ui,&path,&self.selected));
                         }
-                    }
-                    if allowed {
-                        ui.collapsing(
-                            "Привязка телефона · основная база Desktop",
-                            |ui| {
-                                self.binding_editor.show(
-                                    ui,
-                                    &history::storage_dir().join("network-module.sqlite3"),
-                                    &self.selected,
-                                )
-                            },
-                        );
-                    }
-                    if allowed {
-                        ui.collapsing(
-                            "Управление профилями  ·  основная база Desktop",
-                            |ui| {
-                                self.profiles.show(
-                                    ui,
-                                    &history::storage_dir().join("network-module.sqlite3"),
-                                )
-                            },
-                        );
-                    }
-                    self.network.show(ui, allowed);
+                        self.network.show(ui,allowed);
+                    });
                 }
                 3 => {
                     if allowed {
@@ -535,7 +539,44 @@ impl Park {
                     }
                 }
                 _ => {
-                    ui.label("Выберите готовые устройства в Парке. Перед открытием экрана приложение повторно проверит USB.");
+                    if self.selected.is_empty() && !self.screens.has_windows() {
+                        self.wall = Default::default();
+                        self.viewer = None;
+                        egui::Frame::new()
+                            .fill(Color32::from_gray(20))
+                            .corner_radius(8)
+                            .show(ui, |ui| {
+                                ui.set_min_size(ui.available_size());
+                                ui.add_space((ui.available_height() * 0.43 - 45.).max(0.));
+                                ui.vertical_centered(|ui| {
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(24., 42.),
+                                        egui::Sense::hover(),
+                                    );
+                                    let stroke =
+                                        egui::Stroke::new(1.6_f32, Color32::from_gray(154));
+                                    ui.painter().rect_stroke(
+                                        rect,
+                                        5,
+                                        stroke,
+                                        egui::StrokeKind::Inside,
+                                    );
+                                    ui.painter().line_segment(
+                                        [
+                                            rect.center_bottom() + egui::vec2(-4., -5.),
+                                            rect.center_bottom() + egui::vec2(4., -5.),
+                                        ],
+                                        stroke,
+                                    );
+                                    ui.strong("Нет активного экрана");
+                                    ui.weak("Дважды нажмите на карточку телефона в Парке.");
+                                    if ui.button("В Парк").clicked() {
+                                        self.page = 0;
+                                    }
+                                });
+                            });
+                        return;
+                    }
                     if allowed {
                         self.screens.show(ui, &self.selected, &self.tools.paths);
                         if self
@@ -677,6 +718,7 @@ impl Park {
                             .clicked()
                         {
                             self.page = 2;
+                            self.network.cascades_tab = false;
                             self.connectivity.reveal_proxy(&self.selected);
                         }
                     });

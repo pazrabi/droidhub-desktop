@@ -215,6 +215,7 @@ fn check_ui(ui: &mut egui::Ui, c: &Cascade, check: &mut Option<Check>) {
 
 #[derive(Default)]
 pub struct Network {
+    pub(super) cascades_tab: bool,
     check: Option<Check>,
     path: String,
     loaded: bool,
@@ -234,91 +235,85 @@ impl Network {
         }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, allowed: bool) {
+    pub(super) fn header(&mut self, ui: &mut egui::Ui, allowed: bool) {
         if !allowed {
             self.check = None;
         }
         if self.path.is_empty() {
             self.path = default_path().to_string_lossy().into_owned();
+            if allowed {
+                self.refresh_main();
+            }
         }
+        let mut refresh = false;
+        let active = self.snapshot.cascades.iter().find(|c| c.is_active);
+        ui.horizontal_wrapped(|ui| {
+            ui.heading("Модуль сети и каскадов");
+            ui.weak(format!(
+                "Активный каскад: {}",
+                active.map_or("не задан", |c| c.name.as_str())
+            ));
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.cascades_tab, false, "Телефоны");
+            ui.selectable_value(&mut self.cascades_tab, true, "Каскады и серверы");
+            let can_check = allowed
+                && active.is_some_and(|c| {
+                    !c.entry_host.trim().is_empty() || !c.exit_host.trim().is_empty()
+                })
+                && !self.check.as_ref().is_some_and(Check::pending);
+            if ui
+                .add_enabled(can_check, egui::Button::new("Проверить каскад"))
+                .on_hover_text("TCP-подключение к узлам активного профиля с этого компьютера")
+                .clicked()
+            {
+                if let Some(c) = active {
+                    self.cascades_tab = true;
+                    self.selected = Some(c.id.clone());
+                    self.check = Some(Check::start(c));
+                }
+            }
+            refresh = ui.button("Обновить").clicked();
+        });
+        if refresh {
+            if Path::new(&self.path) == default_path() && !default_path().is_file() {
+                self.clear_source();
+            } else {
+                self.reload();
+            }
+        }
+    }
 
-        ui.weak("Только чтение · network-module.sqlite3 · секреты не читаются");
-        ui.add_space(8.);
-
-        let width = (ui.available_width() - 220.).max(180.);
-        let mut load = false;
-        ui.horizontal(|ui| {
-            ui.label("База сети");
+    pub fn show(&mut self, ui: &mut egui::Ui, allowed: bool) {
+        if self.loaded {
+            if self.cascades_tab {
+                self.show_cascades(ui, allowed);
+            } else {
+                self.show_bindings(ui);
+            }
+        }
+        if let Some(error) = &self.error {
+            ui.colored_label(Color32::LIGHT_RED, "Не удалось прочитать базу сети");
+            ui.weak(error);
+        }
+        if Path::new(&self.path) != default_path() {
+            ui.weak("Открыта другая база для просмотра. Редактирование и проверка телефонов используют основную базу.");
+        }
+        ui.collapsing("База сети · только чтение", |ui| {
             if ui
                 .add(
                     egui::TextEdit::singleline(&mut self.path)
-                        .hint_text("Путь к network-module.sqlite3")
-                        .desired_width(width),
+                        .desired_width(ui.available_width() - 18.),
                 )
                 .changed()
             {
                 self.clear_source();
             }
-            load |= ui.button("Загрузить").clicked();
-            load |= ui
-                .add_enabled(self.loaded, egui::Button::new("Обновить"))
-                .clicked();
-        });
-        if load {
-            self.reload();
-        }
-
-        if let Some(error) = &self.error {
-            ui.add_space(6.);
-            ui.colored_label(Color32::LIGHT_RED, "Не удалось прочитать базу сети");
-            ui.weak(error);
-        }
-
-        if !self.loaded {
-            ui.add_space(10.);
-            ui.label("Укажите путь и нажмите «Загрузить».");
-            return;
-        }
-
-        ui.add_space(6.);
-        ui.horizontal_wrapped(|ui| {
-            ui.weak(format!(
-                "Каскадов: {} · привязок: {} · состояний выхода: {}",
-                self.snapshot.cascades.len(),
-                self.snapshot.bindings.len(),
-                self.snapshot.exits.len()
-            ));
-            if let Some(active) = self.snapshot.cascades.iter().find(|c| c.is_active) {
-                ui.colored_label(
-                    Color32::from_rgb(82, 211, 162),
-                    format!("Активен: {}", active.name),
-                );
-                if allowed
-                    && (!active.entry_host.trim().is_empty() || !active.exit_host.trim().is_empty())
-                    && ui
-                        .add_enabled(
-                            !self.check.as_ref().is_some_and(Check::pending),
-                            egui::Button::new("Проверить активный каскад"),
-                        )
-                        .on_hover_text(
-                            "TCP-подключение к узлам активного профиля с этого компьютера",
-                        )
-                        .clicked()
-                {
-                    self.selected = Some(active.id.clone());
-                    self.check = Some(Check::start(active));
-                }
+            if ui.button("Загрузить").clicked() {
+                self.reload();
             }
         });
-
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                self.show_cascades(ui, allowed);
-                self.show_bindings(ui);
-            });
     }
-
     fn clear_source(&mut self) {
         self.check = None;
         self.snapshot = Snapshot::default();
