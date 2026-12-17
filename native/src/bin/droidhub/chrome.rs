@@ -2,7 +2,47 @@ use super::Park;
 use eframe::egui::{self, vec2, Align2, Color32 as C, FontId, Rect, RichText, Stroke};
 const MUTED: C = C::from_gray(154);
 const TEXT: C = C::from_gray(236);
+// Use a system face for titles, retaining egui's glyph fallbacks and headless defaults.
+fn install_titles(ctx: &egui::Context) {
+    #[cfg(target_os = "macos")]
+    let paths = [
+        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+        "/System/Library/Fonts/Supplemental/Verdana Bold.ttf",
+    ];
+    #[cfg(windows)]
+    let paths = [
+        r"C:\Windows\Fonts\segoeuib.ttf",
+        r"C:\Windows\Fonts\arialbd.ttf",
+    ];
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let paths = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    ];
+    let Some(data) = paths.iter().find_map(|path| std::fs::read(path).ok()) else {
+        return;
+    };
+    let mut defs = egui::FontDefinitions::default();
+    let mut names = defs.families[&egui::FontFamily::Proportional].clone();
+    defs.font_data
+        .insert("dh-title".into(), egui::FontData::from_owned(data).into());
+    names.insert(0, "dh-title".into());
+    defs.families
+        .insert(egui::FontFamily::Name("dh-title".into()), names);
+    ctx.set_fonts(defs);
+}
+
+pub(super) fn bold(ui: &egui::Ui, size: f32) -> FontId {
+    let family = egui::FontFamily::Name("dh-title".into());
+    if ui.fonts(|f| f.families().contains(&family)) {
+        FontId::new(size, family)
+    } else {
+        FontId::proportional(size)
+    }
+}
+
 pub(super) fn theme(ctx: &egui::Context) {
+    install_titles(ctx);
     let mut v = egui::Visuals::dark();
     v.panel_fill = C::from_gray(24);
     v.window_fill = C::from_gray(36);
@@ -36,9 +76,37 @@ pub(super) fn theme(ctx: &egui::Context) {
         }
     });
 }
+pub(super) fn empty_grid(ui: &mut egui::Ui, empty: bool, height: f32) {
+    let (heading, hint) = if empty {
+        (
+            "Нет подключенных\nUSB-устройств",
+            "Подключите телефон по USB и разрешите\nотладку на его экране.",
+        )
+    } else {
+        (
+            "Нет устройств, соответствующих\nфильтру",
+            "Измените поиск, статус или группу.",
+        )
+    };
+    ui.add_space((height * 0.43 - 96.).max(0.));
+    ui.vertical_centered(|ui| {
+        let (icon, _) = ui.allocate_exact_size(vec2(22., 34.), egui::Sense::hover());
+        let blue = Stroke::new(1.7_f32, C::from_rgb(75, 139, 244));
+        ui.painter()
+            .rect_stroke(icon, 2., blue, egui::StrokeKind::Inside);
+        ui.painter().hline(
+            icon.center().x - 3. ..=icon.center().x + 3.,
+            icon.bottom() - 5.,
+            blue,
+        );
+        ui.add_space(8.);
+        ui.label(RichText::new(heading).font(bold(ui, 19.)));
+        ui.label(RichText::new(hint).size(16.).color(MUTED));
+    });
+}
 fn row(ui: &mut egui::Ui, id: usize, title: &str, active: bool, count: usize) -> bool {
     let (rect, response) = ui.allocate_exact_size(
-        vec2(ui.available_width(), if id < 5 { 30. } else { 27. }),
+        vec2(ui.available_width(), if id < 5 { 33. } else { 27. }),
         egui::Sense::click(),
     );
     response.widget_info(|| {
@@ -125,7 +193,11 @@ fn row(ui: &mut egui::Ui, id: usize, title: &str, active: bool, count: usize) ->
         rect.left_center() + vec2(36., 0.),
         Align2::LEFT_CENTER,
         title,
-        FontId::proportional(14.),
+        if active {
+            bold(ui, 15.)
+        } else {
+            FontId::proportional(16.)
+        },
         color,
     );
     if count > 0 {
@@ -192,7 +264,7 @@ fn adb_summary_counts_offline_and_network_before_usb() {
 impl Park {
     pub(super) fn footer_summary(&self) -> String {
         if self.demo {
-            return "Демонстрационные данные".into();
+            return format!("Демо · {}", adb_summary(&self.rows, 0, 0));
         }
         if self.snapshot.is_some() {
             return "Фоновый монитор".into();
@@ -239,7 +311,7 @@ impl Park {
                     .stroke(Stroke::new(1_f32, C::from_gray(43))),
             )
             .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing.y = 4.;
+                ui.spacing_mut().item_spacing.y = 5.;
                 ui.horizontal(|ui| {
                     ui.add_space(4.);
                     let logo = self.brand.get_or_insert_with(|| {
@@ -257,7 +329,7 @@ impl Park {
                         )
                     });
                     ui.image((logo.id(), vec2(26., 26.)));
-                    ui.label(RichText::new("DroidHub").strong().size(17.));
+                    ui.label(RichText::new("DroidHub").font(bold(ui, 19.)));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.menu_button("•••", |ui| {
                             if ui
@@ -340,6 +412,89 @@ mod tests {
         "Список устройств (USB)",
         "Привязки USB и Hub",
     ];
+    #[test]
+    fn marking_a_phone_keeps_grid_stationary_and_editor_closed() {
+        for width in [940., 1040.] {
+            let ctx = egui::Context::default();
+            theme(&ctx);
+            let mut park = Park {
+                demo: true,
+                updated: Some(std::time::Instant::now()),
+                organizer: Some(super::super::organizer::Organizer::new(None)),
+                rows: vec![
+                    serde_json::json!({"serial":"A","transport":"7","usb":"1","status":"ready","model":"Alpha"}),
+                ],
+                ..Default::default()
+            };
+            let render = |park: &mut Park, events: Vec<egui::Event>| {
+                let output = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 540.))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        park.navigation(ctx, &PAGES, false);
+                        egui::CentralPanel::default()
+                            .frame(
+                                egui::Frame::central_panel(&ctx.style())
+                                    .inner_margin(egui::Margin::symmetric(18, 14)),
+                            )
+                            .show(ctx, |ui| park.content(ui, PAGES[0], false));
+                    },
+                );
+                output
+                    .shapes
+                    .into_iter()
+                    .filter_map(|s| match s.shape {
+                        egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.pos)),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            render(&mut park, vec![]);
+            let before = render(&mut park, vec![]);
+            let usb = before.iter().find(|(t, _)| t.trim() == "USB").unwrap().1;
+            let pos = usb + vec2(-16., 5.);
+            for pressed in [true, false] {
+                render(
+                    &mut park,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                );
+            }
+            assert!(park.selected.contains_key("A"));
+            assert!(park.card.is_some());
+            for _ in 0..15 {
+                render(&mut park, vec![]);
+            }
+            let after = render(&mut park, vec![]);
+            let tile = |items: &[(String, egui::Pos2)]| {
+                items
+                    .iter()
+                    .find(|(t, p)| t == "Alpha" && p.x < 500.)
+                    .unwrap()
+                    .1
+            };
+            assert_eq!(tile(&before), tile(&after));
+            assert!(!after.iter().any(|(t, _)| t == "Сохранить"));
+            for label in ["Проверить", "Сеть…", "Экспорт отчёта…"] {
+                assert!(
+                    after
+                        .iter()
+                        .any(|(t, p)| t == label && p.x > width - 260. && p.y < 535.),
+                    "{label}"
+                );
+            }
+        }
+    }
     fn draw(park: &mut Park, ctx: &egui::Context, escape: bool) {
         let mut input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(940., 540.))),

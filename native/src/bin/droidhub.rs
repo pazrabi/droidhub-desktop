@@ -428,7 +428,13 @@ impl eframe::App for Park {
         if let Some(editor) = &mut self.vault {
             editor.guard_navigation(ctx, &mut self.page);
         }
-        egui::CentralPanel::default().show(ctx, |ui| self.content(ui, pages[self.page], allowed));
+        let mut panel = egui::CentralPanel::default();
+        if self.page < 2 {
+            panel = panel.frame(egui::Frame::central_panel(&ctx.style()).inner_margin(
+                egui::Margin::symmetric(if self.page == 1 { 32 } else { 18 }, 14),
+            ));
+        }
+        panel.show(ctx, |ui| self.content(ui, pages[self.page], allowed));
         self.screen_dialog(ctx, allowed);
         if let Some(mut wizard) = self.wizard.take() {
             if wizard.show(ctx, self, allowed) {
@@ -464,8 +470,7 @@ impl Park {
             }
         }
         let bindings = json!(self.selected);
-        let selected = self.selected.keys().cloned().collect::<BTreeSet<_>>();
-        ui.add_space(if self.page == 0 { 6. } else { 12. });
+        if self.page > 1 { ui.add_space(12.); }
         if !self.actions.message.is_empty() {
             ui.label(&self.actions.message);
         }
@@ -503,15 +508,17 @@ impl Park {
                 self.page = 0;
                 return;
             }
-            if (!matches!(self.page, 2 | 3) || (!allowed && self.page == 3))
+            if (!matches!(self.page, 1..=3) || (!allowed && self.page == 3))
                 && !(self.page == 4 && self.opening.has_slots())
             {
                 ui.heading(title);
             }
-            if !allowed {
+            if !allowed && self.page != 1 {
                 ui.weak("Режим просмотра. Управление доступно при прямом подключении ADB.");
             }
-            ui.add_space(8.);
+            if self.page != 1 {
+                ui.add_space(8.);
+            }
             match self.page {
                 8 => {
                     if allowed && self.hub.show_links(ui, &self.rows) {
@@ -562,11 +569,17 @@ impl Park {
                 }
                 1 => {
                     ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().button_padding = egui::vec2(12., 6.);
+                        ui.visuals_mut().selection.bg_fill = Color32::from_gray(49);
+                        ui.visuals_mut().selection.stroke.color = Color32::from_gray(236);
                         for (i, name) in ["Активные", "Каталог", "История запусков"]
                             .iter()
                             .enumerate()
                         {
-                            ui.selectable_value(&mut self.scripts_tab, i, *name);
+                            let text = RichText::new(*name).font(chrome::bold(ui, 15.)).color(
+                                Color32::from_gray(if self.scripts_tab == i { 236 } else { 154 }),
+                            );
+                            ui.selectable_value(&mut self.scripts_tab, i, text);
                         }
                         if let Some(title) = self
                             .actions
@@ -578,7 +591,7 @@ impl Park {
                             ui.selectable_value(&mut self.scripts_tab, 3, title);
                         }
                     });
-                    ui.separator();
+                    ui.add_space(11.);
                     let entering = self.displayed_scripts_tab.replace(self.scripts_tab)
                         != Some(self.scripts_tab);
                     if entering && allowed {
@@ -790,20 +803,29 @@ impl Park {
             return;
         }
         egui::SidePanel::right("park-details")
-            .exact_width(if ui.available_width() < 820. {
-                250.
-            } else {
-                276.
-            })
+            .exact_width(if ui.available_width() < 760. { 230. } else { 260. })
+            .show_separator_line(false)
+            .frame(egui::Frame::new().inner_margin(egui::Margin {
+                left: 12,
+                ..Default::default()
+            }))
             .resizable(false)
             .show_inside(ui, |ui| {
-                if let Some(mut card) = self.card.take() {
-                    if card.docked(ui, self, allowed) {
-                        self.card = Some(card);
-                    }
-                } else {
-                    ui.centered_and_justified(|ui| ui.weak("Выберите телефон в сетке"));
-                }
+                egui::Frame::new()
+                    .fill(Color32::from_gray(36))
+                    .corner_radius(12)
+                    .stroke(egui::Stroke::new(1_f32, Color32::from_gray(46)))
+                    .inner_margin(11)
+                    .show(ui, |ui| {
+                        ui.set_min_size(ui.available_size());
+                        if let Some(mut card) = self.card.take() {
+                            if card.docked(ui, self, allowed) {
+                                self.card = Some(card);
+                            }
+                        } else {
+                            ui.centered_and_justified(|ui| ui.weak("Выберите телефон в сетке"));
+                        }
+                    });
             });
         if self.page != 0 {
             return;
@@ -817,8 +839,13 @@ impl Park {
         let inventory = self.hub.inventory(self.rows.iter().chain(&missing));
         let (extra, attention) = inventory.extra_counts();
         let mut refresh = false;
+        let compact = ui.available_width() < 610.;
         ui.horizontal_wrapped(|ui| {
-            ui.heading("Парк");
+            ui.spacing_mut().interact_size.y = 31.;
+            ui.label(RichText::new("Парк").font(chrome::bold(ui, 23.)));
+            ui.spacing_mut().button_padding.x = 8.;
+            ui.visuals_mut().selection.bg_fill = Color32::from_gray(49);
+            ui.visuals_mut().selection.stroke.color = Color32::from_gray(236);
             for (filter, label, count) in [
                 (
                     ParkFilter::All,
@@ -832,32 +859,40 @@ impl Park {
                     self.rows.len() + missing.len() - ready + attention,
                 ),
             ] {
-                ui.selectable_value(&mut self.filter, filter, format!("{label} · {count}"));
+                let mut text = RichText::new(format!("{label} · {count}")).size(15.);
+                if filter == ParkFilter::Attention && count > 0 {
+                    text = text.color(Color32::from_rgb(240, 165, 82));
+                }
+                ui.selectable_value(&mut self.filter, filter, text);
             }
-            if ui
-                .add_enabled(self.pending.is_none(), egui::Button::new("Обновить"))
-                .clicked()
-            {
-                refresh = true;
-            }
-            if ui.button("Подключить телефон…").clicked() {
-                self.wizard = Some(setup::Wizard::default());
+            let mut controls = |ui: &mut egui::Ui| {
+                if ui.add_enabled(self.pending.is_none(), egui::Button::new("Обновить")).clicked() {
+                    refresh = true;
+                    if compact { ui.close(); }
+                }
+                if ui.button("Подключить телефон…").clicked() {
+                    self.wizard = Some(setup::Wizard::default());
+                    if compact { ui.close(); }
+                }
+            };
+            if compact {
+                ui.menu_button("USB…", controls);
+            } else {
+                controls(ui);
             }
         });
         let mut focus_list = false;
         ui.horizontal_wrapped(|ui| {
-            ui.label("Поиск:");
+            ui.spacing_mut().interact_size.y = 31.;
             let find = self.wizard.is_none()
                 && ui.input_mut(|i| {
                     i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)
                         || i.consume_key(egui::Modifiers::CTRL, egui::Key::F)
                 });
             let mut field = egui::TextEdit::singleline(&mut self.search)
-                .desired_width(if ui.available_width() < 740. {
-                    100.
-                } else {
-                    154.
-                })
+                .hint_text("Поиск")
+                .margin(egui::Margin::symmetric(5, 6))
+                .desired_width(142.)
                 .show(ui);
             if find {
                 field.response.request_focus();
@@ -876,6 +911,7 @@ impl Park {
             }
             org.toolbar(ui, &self.marks.all(&self.selected), &self.marks);
         });
+        ui.add_space(10.);
         let query = self.search.trim().to_lowercase();
         let visible = |row: &Value| {
             let Some(serial) = row["serial"].as_str() else {
@@ -921,6 +957,7 @@ impl Park {
             .filter(|(s, t)| park_selection::valid(&self.rows, s, t))
             .collect();
         egui::TopBottomPanel::bottom("selection")
+            .show_separator_line(false)
             .frame(
                 egui::Frame::new()
                     .fill(Color32::from_gray(36))
@@ -928,8 +965,9 @@ impl Park {
                     .inner_margin(10),
             )
             .show_inside(ui, |ui| {
+                ui.spacing_mut().interact_size.y = 30.;
                 ui.horizontal_wrapped(|ui| {
-                    ui.small(format!("Выбрано: {}", self.marks.all(&self.selected).len()))
+                    ui.weak(format!("Выбрано: {}", self.marks.all(&self.selected).len()))
                         .on_hover_text(self.marks.summary(&self.selected));
                     if ui
                         .add_enabled(
@@ -1011,9 +1049,7 @@ impl Park {
                     });
                 });
             });
-        if selected.len() == 1 {
-            org.edit_alias(ui, selected.first().unwrap(), false);
-        }
+
         if let Some(error) = &self.error {
             ui.colored_label(
                 Color32::LIGHT_RED,
@@ -1077,7 +1113,9 @@ impl Park {
                 });
             }
         }
+        let keyboard_target = focus;
         let mut candidates = viewer::Candidates::default();
+        let grid_height = ui.available_height();
         egui::ScrollArea::vertical().show(ui, |ui| {
             let mut count = 0;
             egui::Grid::new("park-tiles")
@@ -1127,7 +1165,10 @@ impl Park {
                                     let battery=self.marks.charge_value(serial,tid,hub);
                                     let title=ui.horizontal(|ui|{
                                         let width=if battery.is_some(){100.}else{148.};
-                                        let title=ui.add_sized([width,20.],egui::Label::new(RichText::new(&name).strong()).truncate().halign(egui::Align::Min).sense(egui::Sense::click())).on_hover_text(format!("{name} · {serial}"));
+                                        let color = if field("status") == "ready" { Color32::from_gray(236) } else { Color32::from_gray(158) };
+                                        let title=ui.allocate_ui_with_layout(egui::vec2(width,20.),egui::Layout::left_to_right(egui::Align::Center),|ui|{
+                                            ui.add(egui::Label::new(RichText::new(&name).font(chrome::bold(ui,15.)).color(color)).truncate().sense(egui::Sense::click()))
+                                        }).inner.on_hover_text(format!("{name} · {serial}"));
                                         if let Some((level,stale))=battery{
                                             let color=match level{_ if stale=>Color32::GRAY,0..=15=>Color32::LIGHT_RED,16..=30=>Color32::GOLD,_=>Color32::LIGHT_GRAY};
                                             ui.label(RichText::new(format!("{level}%")).small().color(color)).on_hover_text(self.marks.charge(serial,tid,hub));
@@ -1136,9 +1177,11 @@ impl Park {
                                     }).inner;
                                     let (check_changed,header)=ui.horizontal(|ui|{
                                         ui.spacing_mut().item_spacing.x=3.;
+                                        ui.visuals_mut().widgets.inactive.corner_radius=3.into();
+                                        ui.visuals_mut().widgets.inactive.bg_stroke=egui::Stroke::new(1_f32,Color32::from_gray(86));
                                         let changed=ui.add_enabled(local,egui::Checkbox::without_text(&mut checked)).changed();
                                         if row["usb"].is_string() && row["missing"]!=true{
-                                            ui.small("USB");
+                                            ui.label(RichText::new(" USB ").font(chrome::bold(ui,10.)).background_color(Color32::from_gray(50)));
                                         }
                                         inventory.linked(ui,serial);
                                         let width=ui.available_width().max(1.);
@@ -1161,7 +1204,8 @@ impl Park {
                                         egui::vec2(148., 296.),
                                         egui::Sense::hover(),
                                     );
-                                    ui.painter().rect_filled(rect, 6., Color32::from_gray(20));
+                                    ui.painter().rect_filled(rect, 0., Color32::from_gray(20));
+                                    ui.painter().rect_stroke(rect, 0., egui::Stroke::new(1_f32,Color32::from_gray(52)),egui::StrokeKind::Inside);
                                     let mut preview =
                                         ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(
                                             egui::Layout::top_down(egui::Align::Center).with_main_align(egui::Align::Center),
@@ -1175,13 +1219,13 @@ impl Park {
                                         let hint=match field("status") {
                                             "ready" => "Нет кадра",
                                             _ if row["missing"]==true => "Нет связи",
-                                            "unauthorized" => "Разблокируйте\nустройство и разрешите\nотладку по USB",
+                                            "unauthorized" => "Разблокируйте\nустройство и\nразрешите\nотладку по USB",
                                             _ => "Не готов",
                                         };
                                         let lines=hint.lines().count() as f32;
                                         for (i,line) in hint.lines().enumerate(){
                                             let point=rect.center()+egui::vec2(0.,(i as f32-(lines-1.)/2.)*15.);
-                                            ui.painter().text(point,egui::Align2::CENTER_CENTER,line,egui::FontId::proportional(12.),ui.visuals().weak_text_color());
+                                            ui.painter().text(point,egui::Align2::CENTER_CENTER,line,egui::FontId::proportional(14.),ui.visuals().weak_text_color());
                                         }
 
                                     }
@@ -1198,8 +1242,8 @@ impl Park {
                                         }
                                         ui.ctx().request_repaint();
                                     }
-                                    if focus == Some(i) {
-                                        response.scroll_to_me(None);
+                                    if keyboard_target == Some(i) {
+                                        ui.scroll_to_rect(title.rect.union(header), None);
                                     }
                                     if response.has_focus() {
                                         ui.memory_mut(|m| {
@@ -1224,7 +1268,7 @@ impl Park {
                                     let screen=response.double_clicked() || title.double_clicked() || open==Some(i);
                                     let state=source.unwrap_or(status);
                                     let color=if checked && ready {Color32::from_rgb(100,161,255)}else{color};
-                                    let font=egui::FontId::proportional(11.);
+                                    let font=egui::FontId::proportional(12.);
 
                                     let clipped=ui.painter().with_clip_rect(header.intersect(ui.clip_rect()));
                                     clipped.circle_filled(header.left_center()+egui::vec2(4.,0.),2.5,color);
@@ -1248,19 +1292,7 @@ impl Park {
             }
             if count == 0 {
                 let empty = self.rows.is_empty() && missing.is_empty() && !inventory.has_extra();
-                ui.add_space((ui.available_height() * 0.43 - 36.).max(0.));
-                ui.vertical_centered(|ui| {
-                    ui.strong(if empty {
-                        "Нет подключенных USB-устройств"
-                    } else {
-                        "Нет устройств, соответствующих фильтру"
-                    });
-                    ui.weak(if empty {
-                        "Подключите телефон по USB и разрешите отладку на его экране."
-                    } else {
-                        "Измените поиск, статус или группу."
-                    });
-                });
+                chrome::empty_grid(ui, empty, grid_height);
             }
         });
         if allowed

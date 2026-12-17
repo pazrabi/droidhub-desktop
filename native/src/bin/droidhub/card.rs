@@ -189,24 +189,28 @@ impl Card {
             ui.separator();
             egui::ScrollArea::vertical()
                 .max_height(470.)
-                .show(ui, |ui| self.content(ui, park, allowed));
+                .show(ui, |ui| self.content(ui, park, allowed, None));
             close
         });
         !modal.inner && !modal.should_close() && park.page == 0
     }
     pub(super) fn docked(&mut self, ui: &mut egui::Ui, park: &mut Park, allowed: bool) -> bool {
-        let close = ui
-            .horizontal(|ui| {
-                ui.strong("Карточка телефона");
-                ui.small_button("Закрыть").clicked()
-            })
-            .inner;
+        let mut close = false;
+        let bottom = ui.max_rect().bottom();
         egui::ScrollArea::vertical()
             .id_salt(("details", &self.serial))
-            .show(ui, |ui| self.content(ui, park, allowed));
+            .show(ui, |ui| {
+                self.content(ui, park, allowed, Some((&mut close, bottom)))
+            });
         !close && park.page == 0
     }
-    fn content(&mut self, ui: &mut egui::Ui, park: &mut Park, allowed: bool) {
+    fn content(
+        &mut self,
+        ui: &mut egui::Ui,
+        park: &mut Park,
+        allowed: bool,
+        dock: Option<(&mut bool, f32)>,
+    ) {
         let mut matches = park.rows.iter().filter(|r| r["serial"] == self.serial);
         let row = matches.next();
         let mut status = if park.error.is_some() {
@@ -264,7 +268,20 @@ impl Card {
             } else {
                 &self.serial
             };
-            ui.heading(name);
+            let width = (ui.available_width() - 148.).max(60.);
+            ui.allocate_ui_with_layout(
+                egui::vec2(width, 26.),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(name).font(super::chrome::bold(ui, 18.)),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(name);
+                },
+            );
             let (badge, color) = match self.activity {
                 _ if !allowed => ("Просмотр", egui::Color32::GRAY),
                 Activity::Idle => ("Свободен", egui::Color32::LIGHT_GREEN),
@@ -272,7 +289,7 @@ impl Card {
                 Activity::Unknown if self.checked.is_none() => ("Проверка…", egui::Color32::GRAY),
                 Activity::Unknown => ("Журнал недоступен", egui::Color32::GOLD),
             };
-            ui.colored_label(color, badge);
+
             if status != "conflict"
                 && (ui
                     .button(if self.editing {
@@ -287,8 +304,33 @@ impl Card {
                 self.editing = !self.editing;
                 focus = self.editing;
             }
+            ui.label(
+                egui::RichText::new(badge)
+                    .font(super::chrome::bold(ui, 12.))
+                    .color(color)
+                    .background_color(color.gamma_multiply(0.12)),
+            );
         });
-        ui.monospace(format!("{} · {}", self.model, self.serial));
+        let bottom = dock.as_ref().map(|(_, y)| *y);
+        ui.horizontal(|ui| {
+            if let Some((close, _)) = dock {
+                let subtitle = format!("{} · {}", self.model, self.serial);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width() - 32., 20.),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.add(egui::Label::new(egui::RichText::new(&subtitle).weak()).truncate())
+                            .on_hover_text(subtitle);
+                    },
+                );
+                *close = ui
+                    .small_button("×")
+                    .on_hover_text("Закрыть карточку")
+                    .clicked();
+            } else {
+                ui.weak(format!("{} · {}", self.model, self.serial));
+            }
+        });
         if self.editing && status != "conflict" {
             ui.push_id(("card_alias", &self.serial), |ui| {
                 org.edit_alias(ui, &self.serial, focus)
@@ -298,10 +340,10 @@ impl Card {
         ui.separator();
         egui::Grid::new("card_info")
             .num_columns(2)
-            .spacing([8., 8.])
+            .spacing([8., 5.])
             .max_col_width((ui.available_width() * 0.52).min(230.))
             .show(ui, |ui| {
-                ui.label("Группы");
+                ui.weak("Группы");
                 ui.add(
                     egui::Label::new(if groups.is_empty() {
                         "Без группы".into()
@@ -311,25 +353,40 @@ impl Card {
                     .wrap(),
                 );
                 ui.end_row();
-                ui.label("USB");
-                ui.label(match status {
-                    "ready" => "Готов · USB",
-                    "unauthorized" => "Ждёт авторизации",
-                    "offline" => "Офлайн",
-                    "conflict" => "Неоднозначная запись ADB",
-                    "missing" | "error" => "Нет связи",
-                    _ => "USB не подтверждён",
-                })
+                ui.weak("USB");
+                ui.colored_label(
+                    match status {
+                        "ready" => egui::Color32::from_rgb(82, 211, 162),
+                        "unauthorized" | "conflict" => egui::Color32::GOLD,
+                        _ => ui.visuals().weak_text_color(),
+                    },
+                    match status {
+                        "ready" => "Готов · USB",
+                        "unauthorized" => "Ждёт авторизации",
+                        "offline" => "Офлайн",
+                        "conflict" => "Неоднозначная запись ADB",
+                        "missing" | "error" => "Нет связи",
+                        _ => "USB не подтверждён",
+                    },
+                )
                 .on_hover_text(format!(
                     "{} · ID {}",
                     row.and_then(|r| r["usb"].as_str()).unwrap_or("—"),
                     tid.unwrap_or("—")
                 ));
                 ui.end_row();
-                ui.label("Hub");
-                ui.label(park.hub.card_status(&self.serial));
+                ui.weak("Hub");
+                let hub = park.hub.card_status(&self.serial);
+                ui.colored_label(
+                    if hub == "Недоступен" {
+                        egui::Color32::LIGHT_RED
+                    } else {
+                        ui.visuals().text_color()
+                    },
+                    hub,
+                );
                 ui.end_row();
-                ui.label("Заряд");
+                ui.weak("Заряд");
                 let charge = park.marks.charge_value(
                     &self.serial,
                     tid.unwrap_or_default(),
@@ -338,7 +395,7 @@ impl Card {
                 let (text, color) = charge_label(charge, ui.visuals().weak_text_color());
                 ui.colored_label(color, text);
                 ui.end_row();
-                ui.label("Инструменты");
+                ui.weak("Инструменты");
                 let found = |yes| {
                     if yes {
                         "найден"
@@ -354,7 +411,7 @@ impl Card {
                 ui.end_row();
                 let seen = park.marks.seen_at(&self.serial);
                 if seen != "—" {
-                    ui.label("Наблюдение");
+                    ui.weak("Наблюдение");
                     ui.label(seen);
                     ui.end_row();
                 }
@@ -375,24 +432,47 @@ impl Card {
                 .checked
                 .is_some_and(|t| t.elapsed() < Duration::from_secs(5));
         let enabled = allowed && idle && current && self.pending.is_none() && tid.is_some();
-        let (screen, scripts, network, export) = ui
-            .horizontal_wrapped(|ui| {
-                let screen = ui
-                    .add_enabled(enabled, egui::Button::new("Открыть экран"))
-                    .on_hover_text("S")
-                    .clicked();
+        if let Some(y) = bottom {
+            let reserve = if allowed { 152. } else { 103. };
+            ui.add_space((y - ui.cursor().top() - reserve).max(0.));
+        }
+        let width = ui.available_width();
+        let screen = ui
+            .vertical_centered(|ui| {
+                ui.add_enabled(
+                    enabled,
+                    egui::Button::new(
+                        egui::RichText::new("Открыть экран").font(super::chrome::bold(ui, 15.)),
+                    )
+                    .min_size(egui::vec2(width, 31.)),
+                )
+                .on_hover_text("S")
+                .clicked()
+            })
+            .inner;
+        let (scripts, network) = ui
+            .horizontal(|ui| {
+                let size = egui::vec2((width - ui.spacing().item_spacing.x) / 2., 30.);
                 let scripts = ui
-                    .add_enabled(enabled, egui::Button::new("Проверить"))
+                    .add_enabled(enabled, egui::Button::new("Проверить").min_size(size))
                     .on_hover_text("C")
                     .clicked();
                 let network = ui
-                    .add_enabled(enabled, egui::Button::new("Сеть…"))
+                    .add_enabled(enabled, egui::Button::new("Сеть…").min_size(size))
                     .clicked();
-                let export = ui
-                    .add_enabled(row.is_some(), egui::Button::new("Экспорт отчёта…"))
-                    .on_hover_text("D · Открыть подготовку отчёта USB")
-                    .clicked();
-                (screen, scripts, network, export)
+                (scripts, network)
+            })
+            .inner;
+        let export = ui
+            .vertical_centered(|ui| {
+                ui.add_enabled(
+                    row.is_some(),
+                    egui::Button::new("Экспорт отчёта…")
+                        .frame(false)
+                        .min_size(egui::vec2(width, 26.)),
+                )
+                .on_hover_text("D · Открыть подготовку отчёта USB")
+                .clicked()
             })
             .inner;
         if row.is_some() && (export || report) {
@@ -401,7 +481,6 @@ impl Card {
             return;
         }
         if !allowed {
-            ui.weak("Режим просмотра");
             return;
         }
         let Some(tid) = tid else { return };

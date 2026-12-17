@@ -32,8 +32,10 @@ pub(super) fn card(scenarios: &[Value], key: &'static str) -> Card {
 }
 
 pub(super) fn show(ui: &mut egui::Ui, scenarios: &[Value], restore: Option<Card>) -> Option<Card> {
-    ui.heading("Каталог сценариев");
-    ui.add_space(6.);
+    ui.add_space(8.);
+    ui.label(egui::RichText::new("Каталог сценариев").font(super::chrome::bold(ui, 23.)));
+    ui.add_space(17.);
+    ui.spacing_mut().item_spacing = egui::vec2(16., 16.);
     let columns = if ui.available_width() >= 640. { 2 } else { 1 };
     let mut opened = None;
     let mut focus = None;
@@ -47,18 +49,42 @@ pub(super) fn show(ui: &mut egui::Ui, scenarios: &[Value], restore: Option<Card>
                     Card::Archive(id) => (super::history::scenario_title(id), "Открыть архив"),
                 };
                 let card = egui::Frame::group(col.style())
+                    .corner_radius(10)
+                    .stroke(egui::Stroke::new(1_f32, egui::Color32::from_gray(46)))
                     .inner_margin(egui::Margin::symmetric(18, 16))
                     .fill(col.visuals().window_fill())
                     .show(col, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.label(egui::RichText::new(title).strong().size(16.));
-                        ui.allocate_ui(egui::vec2(ui.available_width(), 59.), |ui| {
-                            ui.label(*description);
-                        });
+                        ui.spacing_mut().item_spacing.y = 6.;
+                        ui.spacing_mut().interact_size.y = 30.;
+                        ui.label(egui::RichText::new(title).font(super::chrome::bold(ui, 19.)));
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(
+                                ui.available_width(),
+                                if columns == 2 && ui.available_width() < 300. {
+                                    94.
+                                } else if matches!(index, Card::Archive(_)) {
+                                    85.
+                                } else {
+                                    68.
+                                },
+                            ),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(*description)
+                                            .size(15.)
+                                            .color(egui::Color32::from_gray(158)),
+                                    )
+                                    .wrap(),
+                                );
+                            },
+                        );
                         ui.allocate_ui_with_layout(
                             egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
                             egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| ui.button(label),
+                            |ui| ui.button(egui::RichText::new(label).size(16.)),
                         )
                         .inner
                     });

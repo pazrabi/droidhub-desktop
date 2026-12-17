@@ -182,12 +182,11 @@ impl Organizer {
         {
             self.chosen_group = None;
         }
-        ui.horizontal(|ui| {
-            ui.label("Группа:");
+        ui.horizontal_wrapped(|ui| {
             let names: Vec<String> = self.state.groups.keys().cloned().collect();
             let mut chosen = self.filter.clone();
             egui::ComboBox::from_id_salt("organizer-filter")
-                .width(150.0)
+                .width(160.0)
                 .selected_text(self.filter.as_deref().unwrap_or(ALL_DEVICES))
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut chosen, None, ALL_DEVICES);
@@ -244,12 +243,12 @@ impl Organizer {
             .get(serial)
             .cloned()
             .unwrap_or_else(|| self.alias(serial));
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Имя:");
             let response = ui.add(
                 egui::TextEdit::singleline(&mut draft)
                     .hint_text("Название устройства")
-                    .desired_width(170.0),
+                    .desired_width((ui.available_width() - 12.).clamp(90., 170.)),
             );
             if focus {
                 response.request_focus();
