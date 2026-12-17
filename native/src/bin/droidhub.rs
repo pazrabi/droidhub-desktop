@@ -712,13 +712,13 @@ impl Park {
             {
                 refresh = true;
             }
+            if ui.button("Подключить телефон…").clicked() {
+                self.page = 6;
+            }
         });
         let mut focus_list = false;
         let org = self.organizer.as_mut().unwrap();
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Подключить телефон…").clicked() {
-                self.page = 6;
-            }
             ui.label("Поиск:");
             let find = ui.input_mut(|i| {
                 i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)
