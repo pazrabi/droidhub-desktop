@@ -1302,6 +1302,7 @@ impl History {
         let path = super::runner::path();
         if let Err(e) = prepare_retry(&path.to_string_lossy(), &id, &serial, actions, bindings) {
             actions.message = e;
+            return false;
         }
         true
     }

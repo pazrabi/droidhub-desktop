@@ -9,6 +9,8 @@ mod bindings;
 mod browser_route;
 #[path = "droidhub/card.rs"]
 mod card;
+#[path = "droidhub/catalog.rs"]
+mod catalog;
 #[path = "droidhub/chrome.rs"]
 mod chrome;
 #[path = "droidhub/connectivity.rs"]
@@ -29,6 +31,8 @@ mod login;
 mod network;
 #[path = "droidhub/organizer.rs"]
 mod organizer;
+#[path = "droidhub/picker.rs"]
+mod picker;
 #[path = "droidhub/pilot_ui.rs"]
 mod pilot_ui;
 #[path = "droidhub/preflight.rs"]
@@ -93,6 +97,8 @@ impl ParkFilter {
 #[derive(Default)]
 struct Park {
     scripts_tab: usize,
+    picker: Option<picker::Picker>,
+    workspace: picker::Workspace,
     brand: Option<egui::TextureHandle>,
     card: Option<card::Card>,
     login: login::Login,
@@ -165,6 +171,8 @@ impl Park {
         self.viewer = None;
         self.wall = Default::default();
         self.thumbnails = Default::default();
+        self.picker = None;
+        self.workspace.stale = !self.workspace.targets.is_empty();
         self.actions.invalidate_plan();
         self.error = Some("После паузы выполняется новая проверка подключений".into());
     }
@@ -209,6 +217,13 @@ impl Park {
                         && r["status"] == "ready"
                 })
             });
+        }
+        if !self.workspace.targets.is_empty()
+            && !self.workspace.stale
+            && !picker::current(&self.rows, &self.workspace.targets)
+        {
+            self.workspace.stale = true;
+            self.actions.invalidate_plan();
         }
         let interval = Duration::from_secs(2);
         if self.updated.is_none_or(|t| t.elapsed() >= interval) {
@@ -286,7 +301,8 @@ impl eframe::App for Park {
             .history
             .process_snapshot_retry(&mut self.actions, &json!(self.selected), allowed)
         {
-            self.scripts_tab = 1;
+            self.workspace.reset(&self.rows, &self.selected);
+            self.scripts_tab = 3;
             self.page = 1;
         }
         if allowed {
@@ -379,6 +395,20 @@ impl eframe::App for Park {
 impl Park {
     fn content(&mut self, ui: &mut egui::Ui, title: &str, allowed: bool) {
         let ctx = ui.ctx().clone();
+        if self.page != 1 || self.scripts_tab != 3 {
+            self.picker = None;
+        }
+        if let Some(picker) = &mut self.picker {
+            let (closed, selection) = picker.show(&ctx, &self.rows);
+            if let Some(selection) = selection {
+                self.actions.invalidate_plan();
+                self.workspace.targets = selection;
+                self.workspace.stale = false;
+            }
+            if closed {
+                self.picker = None;
+            }
+        }
         let bindings = json!(self.selected);
         let selected = self.selected.keys().cloned().collect::<BTreeSet<_>>();
         ui.add_space(12.);
@@ -458,6 +488,9 @@ impl Park {
                         {
                             ui.selectable_value(&mut self.scripts_tab, i, *name);
                         }
+                        if let Some(title) = self.actions.workspace_title() {
+                            ui.selectable_value(&mut self.scripts_tab, 3, title);
+                        }
                     });
                     ui.separator();
                     egui::ScrollArea::vertical()
@@ -479,10 +512,55 @@ impl Park {
                                     ui.weak("Нет активных запусков");
                                 }
                             }
-                            1 => self.actions.scripts(ui, &bindings, allowed),
+                            1 => {
+                                let existing = self.actions.workspace_title().is_some();
+                                if self.actions.catalog(ui) {
+                                    if !existing {
+                                        self.workspace.reset(&self.rows, &self.selected);
+                                    }
+                                    self.scripts_tab = 3;
+                                }
+                            }
+                            3 => {
+                                ui.heading(self.actions.description());
+                                let alias = |serial: &str| {
+                                    self.organizer
+                                        .as_ref()
+                                        .map(|org| org.alias(serial))
+                                        .unwrap_or_default()
+                                };
+                                ui.horizontal(|ui| {
+                                    ui.strong("Выбранные телефоны");
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui.button("Выбрать телефоны…").clicked()
+                                            {
+                                                self.picker = Some(picker::Picker::new(
+                                                    &self.rows,
+                                                    &self.workspace.targets,
+                                                    alias,
+                                                ));
+                                            }
+                                        },
+                                    );
+                                });
+                                self.workspace.table(ui, &self.rows, alias);
+                                if self.workspace.stale {
+                                    ui.label(
+                                        "USB-подключение изменилось. Выберите телефоны заново.",
+                                    );
+                                }
+                                self.actions.scripts(
+                                    ui,
+                                    &json!(self.workspace.targets),
+                                    allowed && !self.workspace.stale,
+                                );
+                            }
                             _ => {
                                 if self.history.show(ui, &mut self.actions, &bindings, allowed) {
-                                    self.scripts_tab = 1;
+                                    self.workspace.reset(&self.rows, &self.selected);
+                                    self.scripts_tab = 3;
                                 }
                                 if self.history.has_selection()
                                     && ui
@@ -710,7 +788,9 @@ impl Park {
                             .add_enabled(enabled, egui::Button::new("Запустить сценарий…"))
                             .clicked()
                         {
-                            self.scripts_tab = 1;
+                            self.actions.choose_phone_diagnostics();
+                            self.workspace.reset(&self.rows, &self.selected);
+                            self.scripts_tab = 3;
                             self.page = 1;
                         }
                         if ui
@@ -825,7 +905,8 @@ impl Park {
                                 )]);
                                 if diagnostics {
                                     self.actions.choose_phone_diagnostics();
-                                    self.scripts_tab = 1;
+                                    self.workspace.reset(&self.rows, &self.selected);
+                                    self.scripts_tab = 3;
                                     self.page = 1;
                                 } else {
                                     self.page = 4;
@@ -984,4 +1065,28 @@ fn park_filters_separate_ready_usb_from_attention() {
         assert_eq!(ParkFilter::Ready.accepts(ready), ready);
         assert_eq!(ParkFilter::Attention.accepts(ready), !ready);
     }
+}
+
+#[test]
+fn script_selection_is_separate_and_reconnect_requires_confirmation() {
+    let mut park = Park {
+        rows: vec![json!({"serial":"A","transport":"7","status":"ready","usb":"1"})],
+        selected: BTreeMap::from([("A".into(), "7".into())]),
+        updated: Some(Instant::now()),
+        ..Default::default()
+    };
+    park.actions.choose_phone_diagnostics();
+    park.workspace.reset(&park.rows, &park.selected);
+    park.selected.clear();
+    assert_eq!(park.workspace.targets["A"], "7");
+    assert!(!park.workspace.stale);
+    let ctx = egui::Context::default();
+    park.rows[0]["transport"] = json!("9");
+    park.poll(&ctx);
+    assert!(park.workspace.stale);
+    park.rows[0]["transport"] = json!("7");
+    park.poll(&ctx);
+    assert!(park.workspace.stale);
+    assert!(park.selected.is_empty());
+    assert!(!park.actions.busy());
 }

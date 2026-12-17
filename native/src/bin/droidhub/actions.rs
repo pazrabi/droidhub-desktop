@@ -11,6 +11,7 @@ pub struct Actions {
     retry: Option<Value>,
 
     pub(super) run: String,
+    workspace: bool,
     index: usize,
     params: Value,
     catalog: Vec<Value>,
@@ -23,7 +24,7 @@ impl Actions {
             self.preparing = false;
         }
         if self.plan.take().is_some() {
-            self.message = "После паузы повторите проверку USB.".into();
+            self.message = "Повторите проверку USB перед запуском.".into();
         }
     }
     pub(super) fn submit(&mut self, ui: &egui::Ui, req: Value) {
@@ -107,46 +108,53 @@ impl Actions {
             .iter()
             .position(|row| row["id"] == req["scenario"] && row["version"] == req["version"])
             .ok_or("Версия сценария недоступна")?;
+        self.workspace = true;
         self.index = index;
         self.params = req["params"].clone();
         self.retry = Some(req);
         self.message = "Повтор подготовлен. Проверьте USB и подтвердите запуск.".into();
         Ok(())
     }
+    pub(super) fn workspace_title(&self) -> Option<&str> {
+        self.workspace
+            .then(|| self.catalog[self.index]["title"].as_str().unwrap())
+    }
+    pub(super) fn description(&self) -> &str {
+        super::catalog::MAIN
+            .iter()
+            .find(|(key, _)| self.catalog[self.index]["id"] == *key)
+            .map(|(_, description)| *description)
+            .unwrap_or_else(|| self.workspace_title().unwrap())
+    }
+    fn choose(&mut self, index: usize) {
+        self.invalidate_plan();
+        self.workspace = true;
+        self.retry = None;
+        self.index = index;
+        self.params = Value::Null;
+        if !self.busy() {
+            self.message.clear();
+        }
+    }
+    pub(super) fn catalog(&mut self, ui: &mut egui::Ui) -> bool {
+        self.load_catalog();
+        if let Some(index) = super::catalog::show(ui, &self.catalog) {
+            self.choose(index);
+            return true;
+        }
+        false
+    }
     pub fn choose_phone_diagnostics(&mut self) {
         self.load_catalog();
-        self.retry = None;
-        self.index = self
-            .catalog
-            .iter()
-            .position(|row| row["id"] == "phone_diagnostics")
-            .expect("built-in phone diagnostics");
-        self.params = Value::Null;
-        self.plan = None;
+        self.choose(
+            self.catalog
+                .iter()
+                .position(|row| row["id"] == "full_diagnostics")
+                .unwrap(),
+        );
     }
     pub fn scripts(&mut self, ui: &mut egui::Ui, bindings: &Value, allowed: bool) {
-        self.load_catalog();
-        let old = self.index;
-        egui::ComboBox::from_id_salt("scenario")
-            .width(340.)
-            .selected_text(self.catalog[old]["title"].as_str().unwrap())
-            .show_ui(ui, |ui| {
-                for (i, s) in self.catalog.iter().enumerate() {
-                    ui.selectable_value(
-                        &mut self.index,
-                        i,
-                        format!(
-                            "{} · {}",
-                            s["title"].as_str().unwrap(),
-                            s["id"].as_str().unwrap()
-                        ),
-                    );
-                }
-            });
         let s = &self.catalog[self.index];
-        if old != self.index {
-            self.params = Value::Null;
-        }
         ui.weak(format!(
             "{}   v{}",
             s["id"].as_str().unwrap(),
@@ -225,16 +233,6 @@ impl Actions {
             self.plan = None;
         }
         ui.separator();
-        ui.label(format!(
-            "Выбраны: {}",
-            bindings
-                .as_object()
-                .unwrap()
-                .keys()
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
         if self.plan.is_some() && allowed {
             ui.label("USB проверен. Сценарий может выполнять действия на телефоне.");
             if ui
@@ -288,7 +286,7 @@ fn phone_shortcut_clears_previous_plan_without_starting() {
         ..Default::default()
     };
     actions.choose_phone_diagnostics();
-    assert_eq!(actions.catalog[actions.index]["id"], "phone_diagnostics");
+    assert_eq!(actions.catalog[actions.index]["id"], "full_diagnostics");
     assert!(actions.params.is_null() && actions.plan.is_none() && actions.pending.is_none());
 }
 

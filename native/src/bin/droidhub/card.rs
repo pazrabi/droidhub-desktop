@@ -311,7 +311,8 @@ impl Card {
                         std::collections::BTreeMap::from([(self.serial.clone(), tid.to_owned())]);
                     park.page = if scripts {
                         park.actions.choose_phone_diagnostics();
-                        park.scripts_tab = 1;
+                        park.workspace.reset(&park.rows, &park.selected);
+                        park.scripts_tab = 3;
                         1
                     } else if network {
                         2
