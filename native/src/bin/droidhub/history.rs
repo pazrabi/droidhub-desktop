@@ -1,0 +1,2428 @@
+use droidhub_core::paths::home_dir;
+pub(super) use droidhub_core::paths::storage_dir;
+use eframe::egui::{self, Color32, RichText};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension};
+use std::{collections::HashMap, path::PathBuf, time::Duration};
+
+const SCHEMA_VERSION: &str = "1";
+const RECENT_LIMIT: i64 = 100;
+const EVENTS_LIMIT: i64 = 100;
+const SQLITE_TIMEOUT: Duration = Duration::from_millis(200);
+
+#[derive(Default, Debug, Clone)]
+struct RunSummary {
+    run_id: String,
+    scenario: String,
+    status: String,
+    created_at: i64,
+    parent_run_id: Option<String>,
+    target_count: u32,
+    devices: Vec<String>,
+}
+
+#[derive(Default, Debug, Clone)]
+struct TargetInfo {
+    device_id: String,
+    status: String,
+    code: Option<String>,
+    step: Option<String>,
+    last_ok_step: Option<String>,
+    safe_retry: Option<bool>,
+    retry_allowed: bool,
+    battery: Option<u8>,
+    steps: Option<Vec<serde_json::Value>>,
+    missing_result: bool,
+    progress: Option<(String, String)>,
+}
+
+#[derive(Default, Debug, Clone)]
+struct EventInfo {
+    cursor: i64,
+    device_id: String,
+    step_id: Option<String>,
+    status: String,
+    code: Option<String>,
+    created_at: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EventPage {
+    Latest,
+    Older(i64),
+    Newer(i64),
+}
+
+#[derive(Debug)]
+struct LoadedDetail {
+    path: String,
+    run_id: String,
+    outcome: Result<RunDetail, String>,
+}
+
+#[derive(Default, Debug, Clone)]
+struct RunDetail {
+    run_id: String,
+    scenario: String,
+    status: String,
+    created_at: i64,
+    parent_run_id: Option<String>,
+    targets: Vec<TargetInfo>,
+    events: Vec<EventInfo>,
+    events_first_cursor: Option<i64>,
+    events_last_cursor: Option<i64>,
+    has_older_events: bool,
+    has_newer_events: bool,
+    excluded: Option<usize>,
+}
+
+#[derive(Default)]
+pub struct History {
+    backup: BackupUi,
+    queue: Queue,
+    path: String,
+    initialized: bool,
+    search: String,
+    runs: Vec<RunSummary>,
+    selected_run_id: Option<String>,
+    detail: Option<RunDetail>,
+    detached: Option<RunDetail>,
+    detached_native: bool,
+    detached_retry: Option<(String, String)>,
+    error: Option<String>,
+    loaded: bool,
+    more: bool,
+    followed: String,
+    next_refresh: Option<std::time::Instant>,
+    pending: Option<std::sync::mpsc::Receiver<LoadedDetail>>,
+}
+
+use droidhub_core::reports::Active;
+fn active_runs(path: &std::path::Path) -> Result<Vec<Active>, String> {
+    if !path.try_exists().map_err(|_| "Журнал недоступен")? {
+        return Ok(Vec::new());
+    }
+    let db = open_db(path.to_str().ok_or("Некорректный путь к журналу")?)?;
+    droidhub_core::reports::active(&db).map_err(|e| db_error(&e, "Не удалось прочитать очередь"))
+}
+#[derive(Default)]
+struct Queue {
+    rows: Vec<Active>,
+    error: Option<String>,
+    pending: Option<std::sync::mpsc::Receiver<Result<Vec<Active>, String>>>,
+    next: Option<std::time::Instant>,
+}
+impl Queue {
+    fn show(&mut self, ui: &mut egui::Ui, actions: &mut super::actions::Actions) -> Option<String> {
+        use std::{sync::mpsc, time::Instant};
+        if let Some(rx) = &self.pending {
+            match rx.try_recv() {
+                Ok(Ok(rows)) => {
+                    self.rows = rows;
+                    self.error = None;
+                    self.pending = None;
+                }
+                Ok(Err(e)) => {
+                    self.error = Some(e);
+                    self.pending = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.error = Some("Обновление очереди прервано".into());
+                    self.pending = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if self.pending.is_none() && self.next.is_none_or(|t| Instant::now() >= t) {
+            let ctx = ui.ctx().clone();
+            let (tx, rx) = mpsc::channel();
+            self.pending = Some(rx);
+            self.next = Some(Instant::now() + Duration::from_secs(2));
+            std::thread::spawn(move || {
+                let path = super::runner::path();
+                let result = active_runs(&path).and_then(|rows| {
+                    if rows.is_empty() {
+                        return Ok(rows);
+                    }
+                    super::runner::resume(&path)
+                        .map_err(|_| "Ошибка восстановления очереди".to_owned())?;
+                    active_runs(&path)
+                });
+                let _ = tx.send(result);
+                ctx.request_repaint();
+            });
+        }
+        if let Some(t) = self.next {
+            ui.ctx().request_repaint_after(
+                t.saturating_duration_since(Instant::now())
+                    .max(Duration::from_millis(100)),
+            );
+        }
+        if let Some(e) = &self.error {
+            ui.colored_label(Color32::LIGHT_RED, e);
+            return None;
+        }
+        if self.rows.is_empty() {
+            return None;
+        }
+        let mut selected = None;
+        ui.strong("Активные запуски · журнал Rust");
+        egui::ScrollArea::vertical()
+            .id_salt("active-runs")
+            .max_height(155.)
+            .show(ui, |ui| {
+                for row in &self.rows {
+                    ui.push_id(&row.id, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.colored_label(status_color(&row.status), status_title(&row.status));
+                            ui.label(format!(
+                                "{} · {}/{}",
+                                scenario_title(&row.scenario),
+                                row.done,
+                                row.total
+                            ));
+                            if ui
+                                .small_button(&row.id)
+                                .on_hover_text("Открыть цели и события")
+                                .clicked()
+                            {
+                                selected = Some(row.id.clone());
+                            }
+                            if row.cancelling {
+                                ui.weak("Отмена запрошена");
+                            } else if ui
+                                .add_enabled(!actions.busy(), egui::Button::new("Отменить"))
+                                .clicked()
+                            {
+                                actions
+                                    .submit(ui, serde_json::json!({"op":"cancel","run_id":row.id}));
+                                self.next = None;
+                            }
+                        });
+                    });
+                }
+            });
+        ui.separator();
+        selected
+    }
+}
+
+impl History {
+    pub(super) fn active(
+        &mut self,
+        ui: &mut egui::Ui,
+        actions: &mut super::actions::Actions,
+    ) -> bool {
+        if ui.button("Обновить").clicked() {
+            self.queue.next = None;
+        }
+        if let Some(id) = self.queue.show(ui, actions) {
+            self.initialized = true;
+            self.followed = actions.run.clone();
+            self.path = super::runner::path().to_string_lossy().into_owned();
+            self.search.clear();
+            self.load();
+            self.select_run(&id);
+            return true;
+        }
+        if self.queue.rows.is_empty() && self.queue.error.is_none() {
+            ui.weak(if self.queue.pending.is_some() {
+                "Загрузка сценариев…"
+            } else {
+                "Нет активных запусков"
+            });
+        }
+        false
+    }
+    pub fn has_selection(&self) -> bool {
+        self.detail.is_some()
+    }
+    pub fn support_run(&self) -> Option<serde_json::Value> {
+        let detail = self.detail.as_ref()?;
+        let statuses = ["queued", "running", "succeeded", "failed", "cancelled"];
+        if detail.targets.len() > 10000
+            || (!statuses.contains(&detail.status.as_str()) && detail.status != "partial")
+        {
+            return None;
+        }
+        let mut targets = Vec::new();
+        for (i, t) in detail.targets.iter().enumerate() {
+            if !statuses.contains(&t.status.as_str()) {
+                return None;
+            }
+            let mut result = serde_json::json!({"code":t.code.as_deref().filter(|v|CODES.contains(v)),
+            "step":t.step.as_deref().filter(|v|STEPS.contains(v)),
+            "last_ok_step":t.last_ok_step.as_deref().filter(|v|STEPS.contains(v)),
+            "safe_retry":t.safe_retry,"battery":t.battery});
+            if let Some(steps) = &t.steps {
+                // Keep the existing support ZIP limited to stage names, states and codes.
+                let mut minimal = steps.clone();
+                for step in &mut minimal {
+                    if let Some(fields) = step.as_object_mut() {
+                        fields.remove("summary");
+                    }
+                }
+                result["steps"] = serde_json::Value::Array(minimal);
+            }
+            if t.missing_result {
+                result = serde_json::Value::Null;
+            }
+            targets.push(serde_json::json!({"device_label":format!("Device {}",i+1),"status":t.status,"result":result}));
+        }
+        let mut run = serde_json::json!({"status":detail.status,"targets":targets});
+        if let Some(n) = detail.excluded {
+            run["scope"] = serde_json::json!({"route":"usb","excluded_count":n});
+        }
+        Some(run)
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        actions: &mut super::actions::Actions,
+        bindings: &serde_json::Value,
+        allowed: bool,
+    ) {
+        if !self.initialized {
+            self.path = super::runner::path().to_string_lossy().into_owned();
+            self.initialized = true;
+        }
+
+        if allowed && !actions.run.is_empty() && actions.run != self.followed {
+            self.queue.next = None;
+            self.followed = actions.run.clone();
+            self.path = super::runner::path().to_string_lossy().into_owned();
+            self.selected_run_id = Some(actions.run.clone());
+            self.search.clear();
+            self.load();
+        }
+        self.poll_active(ui.ctx());
+        ui.heading("История запусков");
+        ui.label(
+            "Журнал SQLite открывается только на чтение. Параметры и сырой JSON не показываются.",
+        );
+        ui.add_space(8.);
+
+        let mut load_clicked = false;
+        ui.horizontal(|ui| {
+            for (title, p) in [
+                ("Журнал Rust", super::runner::path()),
+                ("Журнал Desktop 1.0.60", default_journal_path()),
+            ] {
+                if ui.button(title).clicked() {
+                    self.path = p.to_string_lossy().into_owned();
+                    load_clicked = true;
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Файл журнала:");
+            let width = (ui.available_width() - 130.).max(240.);
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut self.path)
+                    .hint_text("Путь к script-runs.sqlite3")
+                    .desired_width(width),
+            );
+            if response.changed() {
+                self.loaded = false;
+                self.pending = None;
+                self.next_refresh = None;
+                self.selected_run_id = None;
+                self.detail = None;
+                self.runs.clear();
+                self.error = None;
+            }
+            if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                load_clicked = true;
+            }
+            if ui.button("Загрузить").clicked() {
+                load_clicked = true;
+            }
+        });
+        if load_clicked {
+            self.load();
+        }
+        self.backup.show(ui, expand_home(self.path.trim()));
+
+        ui.add_space(6.);
+        if let Some(error) = &self.error {
+            ui.colored_label(Color32::LIGHT_RED, format!("Ошибка: {error}"));
+            ui.add_space(6.);
+        }
+        if !self.loaded {
+            ui.weak("Укажите путь и нажмите «Загрузить», чтобы показать последние 100 запусков.");
+            return;
+        }
+        if self.runs.is_empty() {
+            if self.error.is_none() {
+                ui.label("В журнале пока нет запусков.");
+            }
+            return;
+        }
+
+        ui.horizontal(|ui| {
+            ui.label("Поиск:");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.search)
+                    .hint_text("Сценарий, статус, ID запуска или телефон")
+                    .desired_width(320.),
+            );
+            if !self.search.is_empty() && ui.button("Очистить").clicked() {
+                self.search.clear();
+            }
+            ui.weak(format!("Загружено: {}", self.runs.len()));
+        });
+        ui.add_space(6.);
+
+        if self.more && ui.button("Загрузить ещё 100").clicked() {
+            self.load_more();
+        }
+        let query = self.search.trim().to_string();
+        let visible: Vec<usize> = self
+            .runs
+            .iter()
+            .enumerate()
+            .filter(|(_, run)| matches_search(run, &query))
+            .map(|(index, _)| index)
+            .collect();
+
+        if visible.is_empty() {
+            ui.label("Нет совпадений.");
+        } else {
+            let mut clicked_id: Option<String> = None;
+            egui::ScrollArea::vertical()
+                .id_salt("history_runs")
+                .max_height(220.)
+                .show(ui, |ui| {
+                    for &index in &visible {
+                        let run = &self.runs[index];
+                        let selected = self.selected_run_id.as_deref() == Some(run.run_id.as_str());
+                        let text = format!(
+                            "{}  ·  {}  ·  {}  ·  целей: {}\n{}",
+                            status_title(&run.status),
+                            scenario_title(&run.scenario),
+                            format_time(run.created_at),
+                            run.target_count,
+                            run.run_id
+                        );
+                        let response = ui.selectable_label(
+                            selected,
+                            RichText::new(text).color(if selected {
+                                Color32::WHITE
+                            } else {
+                                status_color(&run.status)
+                            }),
+                        );
+                        if response.clicked() {
+                            clicked_id = Some(run.run_id.clone());
+                        }
+                    }
+                });
+            if let Some(id) = clicked_id {
+                self.select_run(&id);
+            }
+        }
+
+        ui.separator();
+        let mut retry = None;
+        let mut event_page = None;
+        let native = allowed && std::path::Path::new(&self.path) == super::runner::path();
+        if let Some(detail) = &self.detail {
+            if matches!(detail.status.as_str(), "queued" | "running") {
+                let done = detail
+                    .targets
+                    .iter()
+                    .filter(|t| !matches!(t.status.as_str(), "queued" | "running"))
+                    .count();
+                ui.label(format!(
+                    "Выполнено {done} из {} · обновление каждую секунду",
+                    detail.targets.len()
+                ));
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(summary(detail));
+                if ui.button("Открыть снимок отчёта").clicked() {
+                    self.detached = Some(detail.clone());
+                    self.detached_native = native;
+                    ui.ctx().request_repaint();
+                }
+            });
+            manual_note(ui, detail);
+            egui::ScrollArea::vertical()
+                .id_salt("history_detail")
+                .min_scrolled_height(300.)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.heading(scenario_title(&detail.scenario));
+                        ui.colored_label(
+                            status_color(&detail.status),
+                            status_title(&detail.status),
+                        );
+                    });
+                    ui.monospace(format!("ID: {}", detail.run_id));
+                    ui.monospace(format!("Время: {}", format_time(detail.created_at)));
+                    ui.monospace(format!("Сценарий: {}", detail.scenario));
+                    if let Some(parent) = &detail.parent_run_id {
+                        ui.monospace(format!("Повтор запуска: {parent}"));
+                    }
+
+                    ui.add_space(8.);
+                    ui.strong(format!("Цели ({})", detail.targets.len()));
+                    if detail.targets.is_empty() {
+                        ui.weak("Целей нет.");
+                    }
+                    for target in &detail.targets {
+                        if target_header(ui, detail, target, native) {
+                            retry = Some((detail.run_id.clone(), target.device_id.clone()));
+                        }
+                        if let Some(steps) = target.steps.as_ref().filter(|v| !v.is_empty()) {
+                            ui.push_id((&detail.run_id, &target.device_id), |ui| {
+                                egui::CollapsingHeader::new(format!(
+                                    "Этапы проверки · {}",
+                                    steps.len()
+                                ))
+                                .id_salt("measurements")
+                                .default_open(detail.targets.len() == 1)
+                                .show(ui, |ui| show_measurements(ui, target));
+                            });
+                        } else if target.progress.is_some() {
+                            show_measurements(ui, target);
+                        }
+                    }
+
+                    ui.add_space(8.);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong(format!("События ({})", detail.events.len()));
+                        if let (Some(first), Some(last)) =
+                            (detail.events_first_cursor, detail.events_last_cursor)
+                        {
+                            ui.monospace(format!("курсоры: {first}–{last}"));
+                        }
+                        if ui
+                            .add_enabled(
+                                detail.has_older_events && detail.events_first_cursor.is_some(),
+                                egui::Button::new("Раньше"),
+                            )
+                            .clicked()
+                        {
+                            if let Some(first) = detail.events_first_cursor {
+                                event_page = Some(EventPage::Older(first));
+                            }
+                        }
+                        if ui
+                            .add_enabled(
+                                detail.has_newer_events && detail.events_last_cursor.is_some(),
+                                egui::Button::new("Позже"),
+                            )
+                            .clicked()
+                        {
+                            if let Some(last) = detail.events_last_cursor {
+                                event_page = Some(EventPage::Newer(last));
+                            }
+                        }
+                        if ui
+                            .add_enabled(detail.has_newer_events, egui::Button::new("Последние"))
+                            .clicked()
+                        {
+                            event_page = Some(EventPage::Latest);
+                        }
+                    });
+                    if detail.events.is_empty() {
+                        ui.weak("Событий нет.");
+                    }
+                    for event in &detail.events {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.monospace(format_time(event.created_at));
+                            ui.colored_label(
+                                status_color(&event.status),
+                                status_title(&event.status),
+                            );
+                            ui.monospace(&event.device_id);
+                            if let Some(step) = &event.step_id {
+                                ui.label(format!("шаг: {step}"));
+                            }
+                            if let Some(code) = &event.code {
+                                ui.monospace(format!("код: {code}"));
+                            }
+                        });
+                    }
+                });
+        } else if self.selected_run_id.is_some() {
+            ui.weak("Не удалось показать подробности выбранного запуска.");
+        } else {
+            ui.weak("Выберите запуск в списке, чтобы увидеть цели и события.");
+        }
+        if let Some(page) = event_page {
+            self.load_events_page(page);
+        }
+        if let Some((id, serial)) = retry {
+            let result = prepare_retry(&self.path, &id, &serial, actions, bindings);
+            self.error = result.err();
+            if self.error.is_none() {
+                ui.label("Повтор подготовлен вверху вкладки.");
+            }
+        }
+    }
+
+    fn poll_active(&mut self, ctx: &egui::Context) {
+        use std::{sync::mpsc, time::Instant};
+        let received: Option<Result<LoadedDetail, ()>> = match self.pending.as_ref() {
+            None => None,
+            Some(rx) => match rx.try_recv() {
+                Ok(v) => Some(Ok(v)),
+                Err(mpsc::TryRecvError::Disconnected) => Some(Err(())),
+                Err(mpsc::TryRecvError::Empty) => return,
+            },
+        };
+        if let Some(received) = received {
+            self.pending = None;
+            match received {
+                Ok(loaded) => {
+                    let current_is_latest = loaded.path == self.path
+                        && self.selected_run_id.as_deref() == Some(loaded.run_id.as_str())
+                        && self.detail.as_ref().is_some_and(|detail| {
+                            detail.run_id == loaded.run_id && !detail.has_newer_events
+                        });
+                    if current_is_latest {
+                        match loaded.outcome {
+                            Ok(detail) => {
+                                if let Some(row) =
+                                    self.runs.iter_mut().find(|r| r.run_id == detail.run_id)
+                                {
+                                    row.status = detail.status.clone();
+                                }
+                                self.detail = Some(detail);
+                                self.error = None;
+                            }
+                            Err(e) => self.error = Some(e),
+                        }
+                    }
+                }
+                Err(()) => self.error = Some("Обновление журнала прервано".into()),
+            }
+        }
+        let Some(detail) = self
+            .detail
+            .as_ref()
+            .filter(|d| matches!(d.status.as_str(), "running" | "queued") && !d.has_newer_events)
+        else {
+            return;
+        };
+        let now = Instant::now();
+        if let Some(t) = self.next_refresh.filter(|t| *t > now) {
+            ctx.request_repaint_after(t - now);
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.pending = Some(rx);
+        self.next_refresh = Some(now + Duration::from_secs(1));
+        let path = self.path.clone();
+        let id = detail.run_id.clone();
+        let ctx = ctx.clone();
+        let request_path = path.clone();
+        let request_run_id = id.clone();
+        std::thread::spawn(move || {
+            let outcome = load_detail(&path, &id);
+            let _ = tx.send(LoadedDetail {
+                path: request_path,
+                run_id: request_run_id,
+                outcome,
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    fn load_events_page(&mut self, page: EventPage) {
+        let run_id = match self.detail.as_ref() {
+            Some(detail) => {
+                if matches!(page, EventPage::Older(_)) && !detail.has_older_events {
+                    return;
+                }
+                if matches!(page, EventPage::Newer(_)) && !detail.has_newer_events {
+                    return;
+                }
+                detail.run_id.clone()
+            }
+            None => return,
+        };
+        self.pending = None;
+        self.next_refresh = None;
+        self.error = None;
+        match load_detail_page(&self.path, &run_id, page) {
+            Ok(detail) => self.detail = Some(detail),
+            Err(message) => self.error = Some(message),
+        }
+    }
+
+    fn load_more(&mut self) {
+        let Some(last) = self.runs.last().filter(|_| self.more) else {
+            return;
+        };
+        match load_page(&self.path, Some((last.created_at, &last.run_id))) {
+            Ok((rows, more)) => {
+                self.runs.extend(rows);
+                self.more = more;
+                self.error = None;
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    fn load(&mut self) {
+        let previous = self.selected_run_id.clone();
+        self.loaded = true;
+        self.error = None;
+        self.runs.clear();
+        self.detail = None;
+        self.selected_run_id = None;
+
+        self.pending = None;
+        self.next_refresh = None;
+        self.more = false;
+        match load_page(&self.path, None) {
+            Ok((runs, more)) => {
+                self.more = more;
+                self.runs = runs;
+                if let Some(previous) = previous {
+                    if self.runs.iter().any(|run| run.run_id == previous) {
+                        self.select_run(&previous);
+                    }
+                }
+            }
+            Err(message) => self.error = Some(message),
+        }
+    }
+
+    fn select_run(&mut self, run_id: &str) {
+        self.pending = None;
+        self.next_refresh = None;
+        self.selected_run_id = Some(run_id.to_string());
+        self.error = None;
+        match load_detail(&self.path, run_id) {
+            Ok(detail) => self.detail = Some(detail),
+            Err(message) => {
+                self.detail = None;
+                self.error = Some(message);
+            }
+        }
+    }
+}
+
+fn default_journal_path() -> PathBuf {
+    storage_dir().join("script-runs.sqlite3")
+}
+
+fn expand_home(raw: &str) -> PathBuf {
+    if raw == "~" {
+        return home_dir();
+    }
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        return home_dir().join(rest);
+    }
+    PathBuf::from(raw)
+}
+
+fn db_error(err: &rusqlite::Error, fallback: &str) -> String {
+    match err.sqlite_error_code() {
+        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => {
+            "Журнал запусков занят другим процессом. Повторите попытку.".to_string()
+        }
+        Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => {
+            "Файл журнала запусков повреждён или не является базой данных SQLite.".to_string()
+        }
+        _ => fallback.to_string(),
+    }
+}
+
+pub(super) fn open_db(path: &str) -> Result<Connection, String> {
+    let raw = path.trim();
+    if raw.is_empty() {
+        return Err("Укажите путь к журналу запусков.".to_string());
+    }
+    let expanded = expand_home(raw);
+    if !expanded.exists() {
+        return Err("Файл журнала запусков не найден.".to_string());
+    }
+    let conn = Connection::open_with_flags(
+        &expanded,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|err| {
+        db_error(
+            &err,
+            "Не удалось открыть журнал запусков только для чтения.",
+        )
+    })?;
+    conn.busy_timeout(SQLITE_TIMEOUT)
+        .map_err(|_| "Не удалось настроить ожидание журнала запусков.".to_string())?;
+
+    let version: Option<String> = conn
+        .query_row(
+            "SELECT value FROM schema_meta WHERE key = 'schema_version'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|err| {
+            if err.to_string().contains("no such table") {
+                "Файл не является журналом DroidHub или повреждён.".to_string()
+            } else {
+                db_error(&err, "Не удалось прочитать сведения о журнале запусков.")
+            }
+        })?;
+
+    match version.as_deref() {
+        Some(SCHEMA_VERSION) => Ok(conn),
+        Some(_) => Err("Версия журнала запусков не поддерживается.".to_string()),
+        None => Err("Журнал запусков не содержит сведений о версии схемы.".to_string()),
+    }
+}
+
+fn load_page(path: &str, before: Option<(i64, &str)>) -> Result<(Vec<RunSummary>, bool), String> {
+    let mut db = open_db(path)?;
+    let conn = db
+        .transaction()
+        .map_err(|err| db_error(&err, "Журнал недоступен"))?;
+    let time = before.map(|v| v.0);
+    let id = before.map(|v| v.1);
+    let mut runs = {
+        let mut statement = conn
+            .prepare(
+                "SELECT r.run_id, r.scenario, r.status, r.created_at, r.parent_run_id,
+                        (SELECT COUNT(*) FROM run_targets WHERE run_id = r.run_id)
+                 FROM runs r
+                 WHERE ?2 IS NULL OR (r.created_at,r.run_id)<(?2,?3)
+                 ORDER BY r.created_at DESC, r.run_id DESC
+                 LIMIT ?1",
+            )
+            .map_err(|err| db_error(&err, "Не удалось подготовить чтение журнала запусков."))?;
+        let rows = statement
+            .query_map(rusqlite::params![RECENT_LIMIT + 1, time, id], |row| {
+                Ok(RunSummary {
+                    run_id: row.get(0)?,
+                    scenario: row.get(1)?,
+                    status: row.get(2)?,
+                    created_at: row.get(3)?,
+                    parent_run_id: row.get(4)?,
+                    target_count: row.get::<_, i64>(5)?.max(0) as u32,
+                    devices: Vec::new(),
+                })
+            })
+            .map_err(|err| db_error(&err, "Не удалось прочитать список запусков."))?;
+        let mut collected = Vec::new();
+        for row in rows {
+            collected
+                .push(row.map_err(|err| db_error(&err, "Не удалось прочитать список запусков."))?);
+        }
+        collected
+    };
+
+    if !runs.is_empty() {
+        let mut index: HashMap<String, usize> = HashMap::new();
+        for (position, run) in runs.iter().enumerate() {
+            index.insert(run.run_id.clone(), position);
+        }
+        let mut statement = conn
+            .prepare(
+                "SELECT t.run_id, t.device_id
+                 FROM run_targets t
+                 JOIN (
+                     SELECT run_id FROM runs
+                     WHERE ?2 IS NULL OR (created_at,run_id)<(?2,?3)
+                     ORDER BY created_at DESC, run_id DESC
+                     LIMIT ?1
+                 ) recent ON recent.run_id = t.run_id
+                 ORDER BY t.run_id, t.ord",
+            )
+            .map_err(|err| db_error(&err, "Не удалось прочитать устройства запусков."))?;
+        let rows = statement
+            .query_map(rusqlite::params![RECENT_LIMIT + 1, time, id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|err| db_error(&err, "Не удалось прочитать устройства запусков."))?;
+        for row in rows {
+            let (run_id, device_id) =
+                row.map_err(|err| db_error(&err, "Не удалось прочитать устройства запусков."))?;
+            if let Some(&position) = index.get(&run_id) {
+                runs[position].devices.push(device_id);
+            }
+        }
+    }
+
+    let more = runs.len() > RECENT_LIMIT as usize;
+    runs.truncate(RECENT_LIMIT as usize);
+    Ok((runs, more))
+}
+
+fn bounded_text(value: Option<&str>) -> Option<String> {
+    value.map(|text| {
+        let cleaned: String = text.chars().filter(|c| !c.is_control()).take(120).collect();
+        if cleaned.is_empty() {
+            "—".to_string()
+        } else {
+            cleaned
+        }
+    })
+}
+
+use droidhub_core::reports::{clean_steps, CODES, STEPS};
+#[cfg(test)]
+fn extract_result(result: Option<&str>) -> TargetInfo {
+    extract_target(result, "", "")
+}
+fn extract_target(result: Option<&str>, serial: &str, status: &str) -> TargetInfo {
+    let Some(value) = result
+        .and_then(|v| serde_json::from_str::<serde_json::Value>(v).ok())
+        .filter(|v| v.is_object())
+    else {
+        return TargetInfo {
+            missing_result: true,
+            ..Default::default()
+        };
+    };
+    let retry_allowed = droidhub_core::journal::retry_allowed(&value, serial, status);
+    TargetInfo {
+        code: bounded_text(value["code"].as_str()),
+        step: bounded_text(value["step"].as_str()),
+        last_ok_step: bounded_text(value["last_ok_step"].as_str()),
+        safe_retry: value["safe_retry"].as_bool().map(|flag| {
+            if matches!(status, "failed" | "cancelled") {
+                retry_allowed
+            } else {
+                flag
+            }
+        }),
+        retry_allowed,
+        battery: value["battery"]
+            .as_u64()
+            .filter(|v| *v <= 100)
+            .map(|v| v as u8),
+        steps: clean_steps(&value["steps"]),
+        ..Default::default()
+    }
+}
+fn event_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<EventInfo> {
+    Ok(EventInfo {
+        cursor: row.get(0)?,
+        device_id: row.get(1)?,
+        step_id: bounded_text(row.get::<_, Option<String>>(2)?.as_deref()),
+        status: row.get(3)?,
+        code: bounded_text(row.get::<_, Option<String>>(4)?.as_deref()),
+        created_at: row.get(5)?,
+    })
+}
+
+fn load_detail(path: &str, run_id: &str) -> Result<RunDetail, String> {
+    load_detail_page(path, run_id, EventPage::Latest)
+}
+
+fn load_detail_page(path: &str, run_id: &str, page: EventPage) -> Result<RunDetail, String> {
+    let mut database = open_db(path)?;
+    let conn = database
+        .transaction()
+        .map_err(|e| db_error(&e, "Журнал недоступен"))?;
+    let mut detail = conn
+        .query_row(
+            "SELECT run_id, scenario, status, created_at, parent_run_id
+             FROM runs WHERE run_id = ?1",
+            [run_id],
+            |row| {
+                Ok(RunDetail {
+                    run_id: row.get(0)?,
+                    scenario: row.get(1)?,
+                    status: row.get(2)?,
+                    created_at: row.get(3)?,
+                    parent_run_id: row.get(4)?,
+                    targets: Vec::new(),
+                    events: Vec::new(),
+                    events_first_cursor: None,
+                    events_last_cursor: None,
+                    has_older_events: false,
+                    has_newer_events: false,
+                    excluded: None,
+                })
+            },
+        )
+        .optional()
+        .map_err(|err| db_error(&err, "Не удалось прочитать данные запуска."))?
+        .ok_or_else(|| "Выбранный запуск не найден в журнале.".to_string())?;
+
+    if conn
+        .table_exists(None, "run_execution_plans")
+        .unwrap_or(false)
+    {
+        detail.excluded = conn
+            .query_row(
+                "SELECT json_array_length(execution_plan,'$.excluded') FROM run_execution_plans
+             WHERE run_id=?1 AND json_extract(execution_plan,'$.route')='usb'
+             AND json_type(execution_plan,'$.excluded')='array'",
+                [run_id],
+                |row| row.get::<_, usize>(0),
+            )
+            .ok()
+            .filter(|n| *n <= 10000);
+    }
+    {
+        let mut statement = conn
+            .prepare(
+                "SELECT device_id, status, result
+                 FROM run_targets WHERE run_id = ?1 ORDER BY ord",
+            )
+            .map_err(|err| db_error(&err, "Не удалось прочитать цели запуска."))?;
+        let rows = statement
+            .query_map([run_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })
+            .map_err(|err| db_error(&err, "Не удалось прочитать цели запуска."))?;
+        for row in rows {
+            let (device_id, status, result) =
+                row.map_err(|err| db_error(&err, "Не удалось прочитать цели запуска."))?;
+            let info = extract_target(result.as_deref(), &device_id, &status);
+            detail.targets.push(TargetInfo {
+                device_id,
+                status,
+                ..info
+            });
+        }
+    }
+
+    let read_error = |err| db_error(&err, "Не удалось прочитать события запуска.");
+    if conn.table_exists(None, "run_events").map_err(read_error)? {
+        // Paging the event log must not hide a slower phone's latest step.
+        if detail.targets.iter().any(|t| t.status == "running") {
+            let mut query=conn.prepare(
+                "SELECT device_id,step_id,status FROM run_events WHERE cursor IN
+                 (SELECT MAX(cursor) FROM run_events WHERE run_id=?1 AND step_id IS NOT NULL GROUP BY device_id)"
+            ).map_err(read_error)?;
+            let mut latest = HashMap::new();
+            let mut rows = query.query([run_id]).map_err(read_error)?;
+            while let Some(row) = rows.next().map_err(read_error)? {
+                let step: String = row.get(1).map_err(read_error)?;
+                let status: String = row.get(2).map_err(read_error)?;
+                if STEPS.contains(&step.as_str())
+                    && matches!(status.as_str(), "succeeded" | "failed" | "skipped")
+                {
+                    latest.insert(row.get::<_, String>(0).map_err(read_error)?, (step, status));
+                }
+            }
+            for target in &mut detail.targets {
+                if target.status == "running" {
+                    target.progress = latest.remove(&target.device_id);
+                }
+            }
+        }
+        let (clause, cursor, latest_first) = match page {
+            EventPage::Latest => ("", None, true),
+            EventPage::Older(n) => ("AND cursor < ?2", Some(n), true),
+            EventPage::Newer(n) => ("AND cursor > ?2", Some(n), false),
+        };
+        let order = if latest_first { "DESC" } else { "ASC" };
+        let sql = format!(
+            "SELECT cursor,device_id,step_id,status,code,created_at FROM run_events
+            WHERE run_id=?1 {clause} ORDER BY cursor {order} LIMIT ?3"
+        );
+        let mut stmt = conn.prepare(&sql).map_err(read_error)?;
+        let mut rows = stmt
+            .query(rusqlite::params![run_id, cursor, EVENTS_LIMIT + 1])
+            .map_err(read_error)?;
+        while detail.events.len() < EVENTS_LIMIT as usize {
+            let Some(row) = rows.next().map_err(read_error)? else {
+                break;
+            };
+            detail.events.push(event_from_row(row).map_err(read_error)?);
+        }
+        let more = rows.next().map_err(read_error)?.is_some();
+        if latest_first {
+            detail.events.reverse();
+            detail.has_older_events = more;
+            detail.has_newer_events = cursor.is_some();
+        } else {
+            detail.has_older_events = true;
+            detail.has_newer_events = more;
+        }
+        if let (Some(first), Some(last)) = (detail.events.first(), detail.events.last()) {
+            detail.events_first_cursor = Some(first.cursor);
+            detail.events_last_cursor = Some(last.cursor);
+        }
+    }
+
+    Ok(detail)
+}
+
+fn matches_search(run: &RunSummary, query: &str) -> bool {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return true;
+    }
+    let mut haystack = format!(
+        "{} {} {} {} {} {}",
+        run.run_id,
+        run.scenario,
+        scenario_title(&run.scenario),
+        run.status,
+        status_title(&run.status),
+        format_time(run.created_at)
+    )
+    .to_lowercase();
+    if let Some(parent) = &run.parent_run_id {
+        haystack.push(' ');
+        haystack.push_str(&parent.to_lowercase());
+    }
+    for device in &run.devices {
+        haystack.push(' ');
+        haystack.push_str(&device.to_lowercase());
+    }
+    haystack.contains(&query)
+}
+
+fn scenario_title(id: &str) -> &str {
+    match id {
+        "readiness" => "Проверка готовности",
+        "usb_diagnostics" => "Диагностика USB",
+        "phone_diagnostics" => "Диагностика телефона",
+        "full_diagnostics" => "Полная диагностика телефона",
+        "package_check" => "Проверка приложения",
+        "settings_check" => "Проверка экрана настроек",
+        "account_warmup" => "Прогрев аккаунтов",
+        "google_warmup" => "Прогрев Google-аккаунта",
+        "phone_geo_setup" => "Настройка гео телефона",
+        "smoke" => "Дымовой тест",
+        "diagnostics" => "Сбор диагностики",
+        other => other,
+    }
+}
+
+fn step_title(id: &str) -> &str {
+    match id {
+        "network_preflight" => "Страна внешнего IP",
+        "env_setup" => "Настройка региона Android",
+        "transport" => "Подключение USB",
+        "android_version" => "Версия ОС",
+        "battery" => "Батарея",
+        "check_threshold" => "Порог заряда",
+        "frame" => "Снимок экрана",
+        "boot" => "Загрузка Android",
+        "storage" => "Накопитель",
+        "memory" => "Оперативная память",
+        "network" => "Сеть",
+        "hardware" => "Оборудование",
+        "installed_app" => "Наличие приложения",
+        "control" => "Подключение перед управлением",
+        "settings_screen" => "Состояние экрана",
+        "settings_intent" => "Запись команды в журнал",
+        "settings_open" => "Открытие настроек",
+        "settings_reconciled" => "Сверка открытого окна без повторной команды",
+        other => other,
+    }
+}
+
+fn summary(detail: &RunDetail) -> String {
+    let count = |state: &str| detail.targets.iter().filter(|t| t.status == state).count();
+    let (ok, failed, cancelled) = (count("succeeded"), count("failed"), count("cancelled"));
+    let total = detail.targets.len();
+    let title = if matches!(detail.status.as_str(), "queued" | "running") {
+        "Ход проверки"
+    } else if detail.status == "partial" || ok > 0 && failed + cancelled > 0 {
+        "Частичный итог"
+    } else {
+        "Итог проверки"
+    };
+    format!("{title} · успешно {ok} · сбоев {failed} · отменено {cancelled} · всего {total}")
+}
+
+fn explanation(code: &str) -> &'static str {
+    match code {
+        "USB_DISCONNECTED" => "Телефон отключён. Проверьте кабель и питание хаба.",
+        "USB_SESSION_CHANGED" => {
+            "USB-подключение изменилось. Обновите парк и подтвердите телефон заново."
+        }
+        "ADB_UNAUTHORIZED" => "Разрешите отладку по USB на разблокированном телефоне.",
+        "TIMEOUT" => "Телефон не ответил за отведённое время.",
+        "PROBE_FAILED" => "Не удалось получить данные с телефона.",
+        "BATTERY_LOW" => "Заряд ниже порога проверки.",
+        "INVALID_FRAME" => "Телефон вернул повреждённый или слишком большой кадр.",
+        "RUN_INTERRUPTED" => "Процесс завершился до окончания проверки.",
+        "BOOT_INCOMPLETE" => "Дождитесь загрузки Android.",
+        "BATTERY_UNHEALTHY" => "Android сообщает о проблеме с батареей.",
+        "NO_DEFAULT_NETWORK" => "На телефоне нет активной сети.",
+        "APP_NOT_INSTALLED" => "Приложение не установлено в основном профиле Android.",
+        "INPUT_NOT_SENT" => "Команда не отправлена.",
+        "INPUT_BUSY_OR_PENDING" => "Телефон занят или предыдущая команда ожидает сверки.",
+        "INPUT_JOURNAL_FAILED" => {
+            "Не удалось записать команду в журнал. Проверьте доступ к папке данных."
+        }
+        "INPUT_OUTCOME_UNKNOWN" => {
+            "Результат команды неизвестен. Сверьте экран телефона с журналом ввода."
+        }
+        "SCREEN_ASLEEP" => "Разблокируйте телефон и оставьте экран включённым.",
+        "SETTINGS_VISIBLE" => "Окно настроек Android открыто.",
+        "NETWORK_COUNTRY_MISMATCH" => "Страна внешнего IP не совпадает с выбранным регионом. Регион Android уже настроен.",
+        "NETWORK_UNVERIFIED" => "Регион Android настроен. Проверить внешний IP не удалось. Проверьте подключение и профиль на вкладке «Сеть».",
+        "ENV_MISMATCH" => "Проверьте часовой пояс, язык и формат времени на телефоне.",
+        "INVALID_REGION" => "Выбранный регион не поддерживается.",
+        "CANCELLED" => "Проверка отменена.",
+        _ => "Неизвестный код результата.",
+    }
+}
+
+fn retryable(run: &RunDetail, t: &TargetInfo) -> bool {
+    matches!(run.status.as_str(), "failed" | "partial" | "cancelled")
+        && matches!(t.status.as_str(), "failed" | "cancelled")
+        && t.retry_allowed
+}
+
+fn target_header(ui: &mut egui::Ui, detail: &RunDetail, t: &TargetInfo, native: bool) -> bool {
+    let mut clicked = false;
+    ui.horizontal_wrapped(|ui|{
+        ui.colored_label(status_color(&t.status),status_title(&t.status));
+        ui.monospace(&t.device_id);
+        if let Some(level)=t.battery{ui.label(format!("Заряд {level}%"));}
+        if retryable(detail,t){
+            if native {
+                clicked=ui.small_button("Подготовить повтор").on_hover_text("Выберите в Парке только этот телефон. Перед запуском потребуется подтверждение USB.").clicked();
+            }else{
+                ui.weak("Повтор доступен из основного журнала Rust");
+            }
+        }
+    });
+    if let Some(step) = &t.step {
+        ui.label(format!("Этап · {}", step_title(step)));
+    }
+    if matches!(t.status.as_str(), "failed" | "cancelled") {
+        if let Some(step) = &t.last_ok_step {
+            ui.weak(format!("Последний успешный этап · {}", step_title(step)));
+        }
+        if t.missing_result {
+            ui.weak("Нет сохранённого результата. Проверьте события запуска.");
+        }
+    }
+    if let Some(code) = &t.code {
+        ui.horizontal_wrapped(|ui| {
+            ui.monospace(code);
+            ui.label(explanation(code));
+        });
+        if code == "INPUT_OUTCOME_UNKNOWN"
+            && matches!(
+                t.step.as_deref(),
+                Some("settings_open" | "settings_reconciled")
+            )
+        {
+            ui.weak("Откройте настройки на телефоне и запустите «Проверка экрана настроек» для сверки. Пока команда не подтверждена, повторной отправки не будет.");
+        }
+    }
+    clicked
+}
+
+fn prepare_retry(
+    path: &str,
+    run: &str,
+    serial: &str,
+    actions: &mut super::actions::Actions,
+    bindings: &serde_json::Value,
+) -> Result<(), String> {
+    let request = open_db(path).and_then(|db| {
+        droidhub_core::journal::retry_request(&db, run, serial)
+            .map_err(|_| "Повтор этой цели недоступен. Обновите журнал.".to_owned())
+    });
+    actions.prepare_retry(request, bindings)
+}
+
+fn show_measurements(ui: &mut egui::Ui, target: &TargetInfo) {
+    if let Some((step, status)) = &target.progress {
+        ui.label(format!(
+            "Последний этап · {} · {}",
+            step_title(step),
+            status_title(status)
+        ));
+    }
+    for step in target.steps.iter().flatten() {
+        let status = step["status"].as_str().unwrap_or_default();
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(status_color(status), status_title(status));
+            ui.label(step_title(step["id"].as_str().unwrap_or_default()));
+            if let Some(text) = step["summary"].as_str() {
+                ui.strong(text);
+            }
+            if let Some(code) = step["code"].as_str() {
+                ui.monospace(code);
+                if target.code.as_deref() != Some(code) {
+                    ui.label(explanation(code));
+                }
+            }
+        });
+    }
+}
+fn manual_note(ui: &mut egui::Ui, detail: &RunDetail) {
+    if matches!(
+        detail.scenario.as_str(),
+        "phone_diagnostics" | "full_diagnostics"
+    ) {
+        ui.weak("Android сообщает о наличии оборудования. Камеру, микрофон, динамики и сенсор нужно проверить вручную.");
+    }
+}
+
+fn draw_snapshot(
+    ui: &mut egui::Ui,
+    detail: &RunDetail,
+    native: bool,
+    retry: &mut Option<(String, String)>,
+) {
+    ui.heading(scenario_title(&detail.scenario));
+    ui.label(format!(
+        "Снимок отчёта · {}",
+        format_time(detail.created_at)
+    ));
+    ui.strong(summary(detail));
+    manual_note(ui, detail);
+    for target in &detail.targets {
+        ui.separator();
+        if target_header(ui, detail, target, native) {
+            *retry = Some((detail.run_id.clone(), target.device_id.clone()));
+        }
+        show_measurements(ui, target);
+    }
+}
+impl History {
+    pub(super) fn process_snapshot_retry(
+        &mut self,
+        actions: &mut super::actions::Actions,
+        bindings: &serde_json::Value,
+        allowed: bool,
+    ) -> bool {
+        let Some((id, serial)) = self.detached_retry.take() else {
+            return false;
+        };
+        if !allowed {
+            return false;
+        }
+        let path = super::runner::path();
+        if let Err(e) = prepare_retry(&path.to_string_lossy(), &id, &serial, actions, bindings) {
+            actions.message = e;
+        }
+        true
+    }
+    pub(super) fn report_window(&mut self, ctx: &egui::Context) {
+        let Some(detail) = self.detached.as_ref() else {
+            return;
+        };
+        let native = self.detached_native;
+        let mut retry = None;
+        let title = format!("Отчёт · {}", scenario_title(&detail.scenario));
+        let mut open = true;
+        ctx.show_viewport_immediate(
+            egui::ViewportId::from_hash_of("diagnostic-report"),
+            egui::ViewportBuilder::default()
+                .with_title(&title)
+                .with_inner_size([760., 560.])
+                .with_min_inner_size([560., 400.]),
+            |child, class| {
+                if class == egui::ViewportClass::Embedded {
+                    egui::Window::new(&title)
+                        .open(&mut open)
+                        .vscroll(true)
+                        .show(child, |ui| draw_snapshot(ui, detail, native, &mut retry));
+                } else {
+                    if child.input(|i| {
+                        i.viewport().close_requested() || i.key_pressed(egui::Key::Escape)
+                    }) {
+                        open = false;
+                    }
+                    egui::CentralPanel::default().show(child, |ui| {
+                        egui::ScrollArea::vertical()
+                            .show(ui, |ui| draw_snapshot(ui, detail, native, &mut retry));
+                    });
+                }
+            },
+        );
+        if retry.is_some() && native {
+            self.detached_retry = retry;
+            open = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        if !open {
+            self.detached_native = false;
+            self.detached = None;
+        }
+    }
+}
+fn status_title(status: &str) -> &str {
+    match status {
+        "succeeded" => "Успешно",
+        "failed" => "Сбой",
+        "partial" => "Частично",
+        "skipped" => "Пропущено",
+        "cancelled" => "Отменено",
+        "running" => "Выполняется",
+        "queued" => "В очереди",
+        other => other,
+    }
+}
+
+fn status_color(status: &str) -> Color32 {
+    match status {
+        "succeeded" => Color32::from_rgb(82, 211, 162),
+        "failed" => Color32::LIGHT_RED,
+        "partial" => Color32::from_rgb(255, 193, 7),
+        "cancelled" => Color32::LIGHT_GRAY,
+        "running" => Color32::from_rgb(100, 181, 246),
+        "queued" => Color32::GRAY,
+        _ => Color32::LIGHT_GRAY,
+    }
+}
+
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    let year = year + if month <= 2 { 1 } else { 0 };
+    (year, month as u32, day as u32)
+}
+
+fn format_time(epoch_ms: i64) -> String {
+    let seconds = epoch_ms.div_euclid(1000);
+    let days = seconds.div_euclid(86_400);
+    let rem = seconds.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    let hour = rem / 3_600;
+    let minute = (rem % 3_600) / 60;
+    let second = rem % 60;
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02} UTC")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn create_fixture(path: &std::path::Path) -> Connection {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO schema_meta(key, value) VALUES('schema_version', '1');
+             CREATE TABLE runs (
+                 run_id TEXT PRIMARY KEY,
+                 scenario TEXT NOT NULL,
+                 request_id TEXT NOT NULL UNIQUE,
+                 params TEXT NOT NULL,
+                 parent_run_id TEXT,
+                 status TEXT NOT NULL DEFAULT 'queued',
+                 created_at INTEGER NOT NULL
+             );
+             CREATE TABLE run_targets (
+                 run_id TEXT NOT NULL,
+                 device_id TEXT NOT NULL,
+                 ord INTEGER NOT NULL,
+                 status TEXT NOT NULL DEFAULT 'queued',
+                 result TEXT,
+                 PRIMARY KEY (run_id, device_id)
+             );
+             CREATE TABLE run_events (
+                 cursor INTEGER PRIMARY KEY AUTOINCREMENT,
+                 run_id TEXT NOT NULL,
+                 device_id TEXT NOT NULL,
+                 step_id TEXT,
+                 status TEXT NOT NULL,
+                 code TEXT,
+                 created_at INTEGER NOT NULL
+             );",
+        )
+        .unwrap();
+        conn
+    }
+
+    fn insert_run(
+        conn: &Connection,
+        run_id: &str,
+        scenario: &str,
+        status: &str,
+        created_at: i64,
+        params: &str,
+    ) {
+        conn.execute(
+            "INSERT INTO runs(run_id, scenario, request_id, params, parent_run_id, status, created_at)
+             VALUES(?1, ?2, ?3, ?4, NULL, ?5, ?6)",
+            rusqlite::params![
+                run_id,
+                scenario,
+                format!("req-{run_id}"),
+                params,
+                status,
+                created_at
+            ],
+        )
+        .unwrap();
+    }
+
+    fn insert_event(
+        conn: &Connection,
+        cursor: i64,
+        run_id: &str,
+        device_id: &str,
+        step_id: Option<&str>,
+        status: &str,
+        code: Option<&str>,
+    ) {
+        conn.execute(
+            "INSERT INTO run_events(cursor, run_id, device_id, step_id, status, code, created_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            rusqlite::params![cursor, run_id, device_id, step_id, status, code, cursor],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn current_progress_survives_event_pagination() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("progress.db");
+        let conn = create_fixture(&path);
+        insert_run(&conn, "current", "full_diagnostics", "running", 123, "{}");
+        conn.execute_batch("INSERT INTO run_targets VALUES('current','A',0,'running',NULL),('current','B',1,'running',NULL),('current','C',2,'succeeded',NULL)").unwrap();
+        insert_event(&conn, 1, "current", "A", Some("battery"), "succeeded", None);
+        for n in 2..108 {
+            insert_event(&conn, n, "current", "B", Some("network"), "skipped", None);
+        }
+        insert_event(
+            &conn,
+            108,
+            "current",
+            "B",
+            Some("frame"),
+            "failed",
+            Some("INVALID_FRAME"),
+        );
+        for page in [EventPage::Latest, EventPage::Older(10)] {
+            let d = load_detail_page(path.to_str().unwrap(), "current", page).unwrap();
+            assert_eq!(
+                d.targets[0].progress,
+                Some(("battery".into(), "succeeded".into()))
+            );
+            assert_eq!(
+                d.targets[1].progress,
+                Some(("frame".into(), "failed".into()))
+            );
+            assert!(d.targets[2].progress.is_none());
+            assert!(summary(&d).contains("успешно 1"));
+        }
+    }
+
+    #[test]
+    fn loads_recent_100_newest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.sqlite3");
+        let conn = create_fixture(&path);
+        for i in 0..105 {
+            insert_run(
+                &conn,
+                &format!("run-{i:03}"),
+                "readiness",
+                "succeeded",
+                1_700_000_000_000 + i,
+                "{}",
+            );
+        }
+        drop(conn);
+
+        let mut history = History {
+            path: path.to_string_lossy().into_owned(),
+            ..History::default()
+        };
+        history.load();
+
+        assert!(history.error.is_none());
+        assert_eq!(history.runs.len(), 100);
+        assert_eq!(history.runs[0].run_id, "run-104");
+        assert_eq!(history.runs[99].run_id, "run-005");
+        assert!(history.more);
+        history.load_more();
+        assert_eq!(history.runs.len(), 105);
+        assert_eq!(history.runs[104].run_id, "run-000");
+        assert!(!history.more);
+    }
+
+    #[test]
+    fn cursor_handles_tied_times_and_newer_insert_between_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("runs.sqlite3");
+        let db = create_fixture(&path);
+        for i in 0..200 {
+            insert_run(
+                &db,
+                &format!("id{i:03}"),
+                "readiness",
+                "succeeded",
+                500,
+                "{}",
+            );
+        }
+        db.execute(
+            "INSERT INTO run_targets VALUES('id011','phone',0,'succeeded',NULL)",
+            [],
+        )
+        .unwrap();
+        let mut history = History {
+            path: path.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        history.load();
+        assert!(history.more);
+        insert_run(&db, "new", "readiness", "running", 501, "{}");
+        history.load_more();
+        assert!(!history.more);
+        assert_eq!(history.runs.len(), 200);
+        for (i, row) in history.runs.iter().rev().enumerate() {
+            assert_eq!(row.run_id, format!("id{i:03}"));
+        }
+        assert!(matches_search(&history.runs[188], "phone"));
+    }
+
+    #[test]
+    fn poll_updates_selected_run_and_disposes_previous_receiver() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("runs.sqlite3");
+        let db = create_fixture(&path);
+        insert_run(&db, "old", "readiness", "running", 100, "{}");
+        insert_run(&db, "new", "readiness", "running", 101, "{}");
+        let mut history = History {
+            path: path.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        history.load();
+        history.select_run("old");
+        let ctx = egui::Context::default();
+        history.poll_active(&ctx);
+        assert!(history.pending.is_some());
+        history.select_run("new");
+        assert!(history.pending.is_none());
+        db.execute("UPDATE runs SET status='failed' WHERE run_id='new'", [])
+            .unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            history.poll_active(&ctx);
+            if history.detail.as_ref().unwrap().status == "failed" {
+                break;
+            }
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(history.runs[0].status, "failed");
+        assert_eq!(history.detail.as_ref().unwrap().run_id, "new");
+        assert!(history.pending.is_none());
+    }
+    #[test]
+    fn detail_extracts_only_safe_fields_and_search_matches_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.sqlite3");
+        let conn = create_fixture(&path);
+        insert_run(
+            &conn,
+            "run-secret",
+            "phone_diagnostics",
+            "failed",
+            1_700_000_100_000,
+            r#"{"password":"SUPER_SECRET_PASSWORD","login":"secret@example.com","route":"usb"}"#,
+        );
+        insert_run(
+            &conn,
+            "run-other",
+            "readiness",
+            "succeeded",
+            1_700_000_000_000,
+            "{}",
+        );
+        conn.execute(
+            "INSERT INTO run_targets(run_id, device_id, ord, status, result)
+             VALUES('run-secret', 'SERIAL123', 0, 'failed', ?1)",
+            [r#"{"code":"AUTH_FAIL","step":"login","last_ok_step":"open","safe_retry":true,"raw_secret":"RAW_SECRET_VALUE","battery":88}"#],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO run_targets(run_id, device_id, ord, status, result)
+             VALUES('run-other', 'SERIAL999', 0, 'succeeded', NULL)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO run_events(run_id, device_id, step_id, status, code, created_at)
+             VALUES('run-secret', 'SERIAL123', 'login', 'failed', 'AUTH_TIMEOUT', 1700000100000)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let mut history = History {
+            path: path.to_string_lossy().into_owned(),
+            ..History::default()
+        };
+        history.load();
+        assert!(history.error.is_none());
+        assert_eq!(history.runs.len(), 2);
+
+        history.select_run("run-secret");
+        assert!(history.error.is_none());
+        let detail = history.detail.as_ref().unwrap();
+        assert_eq!(detail.run_id, "run-secret");
+        assert_eq!(detail.targets.len(), 1);
+        let target = &detail.targets[0];
+        assert_eq!(target.device_id, "SERIAL123");
+        assert_eq!(target.code.as_deref(), Some("AUTH_FAIL"));
+        assert_eq!(target.step.as_deref(), Some("login"));
+        assert_eq!(target.last_ok_step.as_deref(), Some("open"));
+        assert_eq!(target.safe_retry, Some(true));
+        assert_eq!(detail.events.len(), 1);
+        assert_eq!(detail.events[0].code.as_deref(), Some("AUTH_TIMEOUT"));
+        assert_eq!(detail.events[0].step_id.as_deref(), Some("login"));
+
+        let debug = format!("{detail:?}");
+        assert!(!debug.contains("SUPER_SECRET_PASSWORD"));
+        assert!(!debug.contains("secret@example.com"));
+        assert!(!debug.contains("RAW_SECRET_VALUE"));
+        assert!(!debug.contains("raw_secret"));
+        assert!(!debug.contains("\"code\""));
+
+        let first = &history.runs[0];
+        assert!(matches_search(first, "SERIAL123"));
+        assert!(matches_search(first, "Диагностика телефона"));
+        assert!(matches_search(first, "Сбой"));
+        assert!(!matches_search(first, "SERIAL999"));
+    }
+
+    #[test]
+    fn missing_and_invalid_journals_report_russian_errors_without_creating_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.sqlite3");
+        let mut history = History {
+            path: missing.to_string_lossy().into_owned(),
+            ..History::default()
+        };
+        history.load();
+        assert!(history.error.as_deref().unwrap().contains("не найден"));
+        assert!(!missing.exists());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+
+        let corrupt = dir.path().join("corrupt.sqlite3");
+        fs::write(&corrupt, b"not a sqlite database").unwrap();
+        let before = fs::read(&corrupt).unwrap();
+        history.path = corrupt.to_string_lossy().into_owned();
+        history.load();
+        assert!(history.error.is_some());
+        assert_eq!(fs::read(&corrupt).unwrap(), before);
+
+        let old = dir.path().join("old.sqlite3");
+        let conn = create_fixture(&old);
+        conn.execute(
+            "UPDATE schema_meta SET value='99' WHERE key='schema_version'",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        history.path = old.to_string_lossy().into_owned();
+        history.load();
+        assert_eq!(
+            history.error.as_deref(),
+            Some("Версия журнала запусков не поддерживается.")
+        );
+    }
+
+    #[test]
+    fn reads_do_not_modify_journal_and_busy_timeout_is_short() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.sqlite3");
+        let conn = create_fixture(&path);
+        insert_run(&conn, "run-1", "readiness", "succeeded", 10, "{}");
+        conn.execute(
+            "INSERT INTO run_targets(run_id, device_id, ord, status, result)
+             VALUES('run-1', 'D1', 0, 'succeeded', NULL)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let before = fs::read(&path).unwrap();
+        let mut history = History {
+            path: path.to_string_lossy().into_owned(),
+            ..History::default()
+        };
+        history.load();
+        history.select_run("run-1");
+        assert!(history.error.is_none());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+
+        let locker = Connection::open(&path).unwrap();
+        locker.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+        let started = std::time::Instant::now();
+        history.load();
+        let elapsed = started.elapsed();
+        drop(locker);
+        assert!(history
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("занят")));
+        assert!(
+            elapsed < Duration::from_millis(1200),
+            "elapsed: {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn event_pages_cover_235_events_with_cursor_gaps_and_foreign_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("runs.sqlite3");
+        let conn = create_fixture(&path);
+        insert_run(&conn, "run-a", "readiness", "succeeded", 1000, "{}");
+        insert_run(&conn, "run-other", "readiness", "failed", 1001, "{}");
+        let mut expected = Vec::new();
+        let mut cursor = 10i64;
+        for i in 0..235 {
+            cursor += if i % 7 == 0 { 5 } else { 2 };
+            expected.push(cursor);
+            insert_event(
+                &conn,
+                cursor,
+                "run-a",
+                "D1",
+                Some("battery"),
+                "succeeded",
+                None,
+            );
+            if i % 10 == 0 {
+                insert_event(
+                    &conn,
+                    cursor + 1,
+                    "run-other",
+                    "D2",
+                    Some("frame"),
+                    "failed",
+                    Some("TIMEOUT"),
+                );
+            }
+        }
+        insert_event(
+            &conn,
+            cursor + 100,
+            "run-other",
+            "D2",
+            None,
+            "running",
+            None,
+        );
+        drop(conn);
+
+        let mut history = History {
+            path: path.to_string_lossy().into_owned(),
+            ..History::default()
+        };
+        history.load();
+        assert!(history.error.is_none());
+        history.select_run("run-a");
+        assert!(history.error.is_none());
+
+        let detail = history.detail.as_ref().unwrap();
+        assert_eq!(detail.events.len(), 100);
+        assert_eq!(detail.events_first_cursor, Some(expected[135]));
+        assert_eq!(detail.events_last_cursor, Some(expected[234]));
+        assert!(detail.has_older_events);
+        assert!(!detail.has_newer_events);
+        let latest_cursors: Vec<i64> = detail.events.iter().map(|event| event.cursor).collect();
+        assert_eq!(latest_cursors, expected[135..].to_vec());
+        assert!(detail.events.iter().all(|event| event.device_id == "D1"));
+
+        let mut pages = Vec::new();
+        loop {
+            let detail = history.detail.as_ref().unwrap();
+            let cursors: Vec<i64> = detail.events.iter().map(|event| event.cursor).collect();
+            pages.push(cursors);
+            if !detail.has_older_events {
+                break;
+            }
+            let first = detail.events_first_cursor.unwrap();
+            history.load_events_page(EventPage::Older(first));
+        }
+        assert_eq!(
+            pages.iter().map(Vec::len).collect::<Vec<_>>(),
+            vec![100, 100, 35]
+        );
+        let mut all = Vec::new();
+        for page in pages.iter().rev() {
+            all.extend(page.iter().copied());
+        }
+        assert_eq!(all, expected);
+        assert!(!history.detail.as_ref().unwrap().has_older_events);
+        assert!(history.detail.as_ref().unwrap().has_newer_events);
+
+        let mut forward = Vec::new();
+        loop {
+            let detail = history.detail.as_ref().unwrap();
+            forward.extend(detail.events.iter().map(|event| event.cursor));
+            if !detail.has_newer_events {
+                break;
+            }
+            let last = detail.events_last_cursor.unwrap();
+            history.load_events_page(EventPage::Newer(last));
+        }
+        assert_eq!(forward, expected);
+        assert!(history.detail.as_ref().unwrap().has_older_events);
+        assert!(!history.detail.as_ref().unwrap().has_newer_events);
+
+        history.load_events_page(EventPage::Older(expected[135]));
+        assert_eq!(
+            history.detail.as_ref().unwrap().events_first_cursor,
+            Some(expected[35])
+        );
+        history.load_events_page(EventPage::Latest);
+        let detail = history.detail.as_ref().unwrap();
+        assert_eq!(detail.events_first_cursor, Some(expected[135]));
+        assert_eq!(detail.events_last_cursor, Some(expected[234]));
+        assert!(detail.has_older_events);
+        assert!(!detail.has_newer_events);
+    }
+
+    #[test]
+    fn event_page_with_exactly_100_events_has_no_neighbors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("runs.sqlite3");
+        let conn = create_fixture(&path);
+        insert_run(&conn, "run-100", "readiness", "succeeded", 1000, "{}");
+        insert_run(&conn, "run-other", "readiness", "failed", 1001, "{}");
+        let mut expected = Vec::new();
+        let mut cursor = 20i64;
+        for i in 0..100 {
+            cursor += if i % 5 == 0 { 4 } else { 3 };
+            expected.push(cursor);
+            insert_event(
+                &conn,
+                cursor,
+                "run-100",
+                "D1",
+                Some("battery"),
+                "succeeded",
+                None,
+            );
+            if i % 8 == 0 {
+                insert_event(
+                    &conn,
+                    cursor + 1,
+                    "run-other",
+                    "D2",
+                    Some("frame"),
+                    "failed",
+                    Some("TIMEOUT"),
+                );
+            }
+        }
+        insert_event(&conn, cursor + 50, "run-other", "D2", None, "running", None);
+        drop(conn);
+
+        let mut history = History {
+            path: path.to_string_lossy().into_owned(),
+            ..History::default()
+        };
+        history.load();
+        assert!(history.error.is_none());
+        history.select_run("run-100");
+        assert!(history.error.is_none());
+        let detail = history.detail.as_ref().unwrap();
+        assert_eq!(detail.events.len(), 100);
+        assert_eq!(detail.events_first_cursor, Some(expected[0]));
+        assert_eq!(detail.events_last_cursor, Some(expected[99]));
+        assert!(!detail.has_older_events);
+        assert!(!detail.has_newer_events);
+        let cursors: Vec<i64> = detail.events.iter().map(|event| event.cursor).collect();
+        assert_eq!(cursors, expected);
+        assert!(detail.events.iter().all(|event| event.device_id == "D1"));
+
+        history.load_events_page(EventPage::Latest);
+        let detail = history.detail.as_ref().unwrap();
+        assert_eq!(detail.events.len(), 100);
+        assert!(!detail.has_older_events);
+        assert!(!detail.has_newer_events);
+    }
+
+    #[test]
+    fn active_run_refreshes_latest_page_and_preserves_older_view() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("runs.sqlite3");
+        let conn = create_fixture(&path);
+        insert_run(&conn, "run-a", "readiness", "running", 1000, "{}");
+        let mut expected = Vec::new();
+        let mut cursor = 100i64;
+        for _ in 0..150 {
+            cursor += 3;
+            expected.push(cursor);
+            insert_event(&conn, cursor, "run-a", "D1", None, "running", None);
+        }
+
+        let mut history = History {
+            path: path.to_string_lossy().into_owned(),
+            ..History::default()
+        };
+        history.load();
+        history.select_run("run-a");
+        assert!(history.error.is_none());
+        {
+            let detail = history.detail.as_ref().unwrap();
+            assert_eq!(detail.status, "running");
+            assert_eq!(detail.events.len(), 100);
+            assert_eq!(detail.events_first_cursor, Some(expected[50]));
+            assert_eq!(detail.events_last_cursor, Some(expected[149]));
+            assert!(detail.has_older_events);
+            assert!(!detail.has_newer_events);
+        }
+
+        let new_cursor = expected[149] + 7;
+        insert_event(&conn, new_cursor, "run-a", "D1", None, "running", None);
+        expected.push(new_cursor);
+        let ctx = egui::Context::default();
+        history.poll_active(&ctx);
+        assert!(history.pending.is_some());
+        let until = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            history.poll_active(&ctx);
+            if history
+                .detail
+                .as_ref()
+                .is_some_and(|detail| detail.events_last_cursor == Some(new_cursor))
+            {
+                break;
+            }
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        {
+            let detail = history.detail.as_ref().unwrap();
+            assert_eq!(detail.events.len(), 100);
+            assert_eq!(detail.events_first_cursor, Some(expected[51]));
+            assert_eq!(detail.events_last_cursor, Some(new_cursor));
+            assert!(detail.has_older_events);
+            assert!(!detail.has_newer_events);
+        }
+
+        history.load_events_page(EventPage::Older(expected[51]));
+        let older_snapshot: Vec<i64> = history
+            .detail
+            .as_ref()
+            .unwrap()
+            .events
+            .iter()
+            .map(|event| event.cursor)
+            .collect();
+        assert_eq!(older_snapshot, expected[..51].to_vec());
+        assert!(!history.detail.as_ref().unwrap().has_older_events);
+        assert!(history.detail.as_ref().unwrap().has_newer_events);
+
+        let newest_cursor = new_cursor + 11;
+        insert_event(&conn, newest_cursor, "run-a", "D1", None, "running", None);
+        history.poll_active(&ctx);
+        history.poll_active(&ctx);
+        assert!(history.pending.is_none());
+        let older_after: Vec<i64> = history
+            .detail
+            .as_ref()
+            .unwrap()
+            .events
+            .iter()
+            .map(|event| event.cursor)
+            .collect();
+        assert_eq!(older_after, older_snapshot);
+
+        history.load_events_page(EventPage::Latest);
+        let detail = history.detail.as_ref().unwrap();
+        assert_eq!(detail.events.len(), 100);
+        assert_eq!(detail.events_first_cursor, Some(expected[52]));
+        assert_eq!(detail.events_last_cursor, Some(newest_cursor));
+        assert!(detail.has_older_events);
+        assert!(!detail.has_newer_events);
+    }
+
+    #[test]
+    fn legacy_journal_without_run_events_shows_targets_and_empty_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.sqlite3");
+        let conn = create_fixture(&path);
+        conn.execute_batch("DROP TABLE run_events;").unwrap();
+        insert_run(&conn, "run-old", "readiness", "failed", 500, "{}");
+        conn.execute(
+            "INSERT INTO run_targets(run_id, device_id, ord, status, result)
+             VALUES('run-old', 'SN1', 0, 'failed', ?1)",
+            [r#"{"code":"USB_DISCONNECTED"}"#],
+        )
+        .unwrap();
+        drop(conn);
+
+        let mut history = History {
+            path: path.to_string_lossy().into_owned(),
+            ..History::default()
+        };
+        history.load();
+        assert!(history.error.is_none());
+        history.select_run("run-old");
+        assert!(history.error.is_none(), "error: {:?}", history.error);
+        let detail = history.detail.as_ref().unwrap();
+        assert_eq!(detail.targets.len(), 1);
+        assert_eq!(detail.targets[0].device_id, "SN1");
+        assert_eq!(detail.targets[0].code.as_deref(), Some("USB_DISCONNECTED"));
+        assert!(detail.events.is_empty());
+        assert_eq!(detail.events_first_cursor, None);
+        assert_eq!(detail.events_last_cursor, None);
+        assert!(!detail.has_older_events);
+        assert!(!detail.has_newer_events);
+
+        history.load_events_page(EventPage::Latest);
+        assert!(history.error.is_none());
+        assert!(history.detail.as_ref().unwrap().events.is_empty());
+    }
+
+    #[test]
+    fn changing_path_discards_pending_detail_and_uses_new_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let first_path = dir.path().join("first.sqlite3");
+        let second_path = dir.path().join("second.sqlite3");
+        let first = create_fixture(&first_path);
+        insert_run(&first, "same", "readiness", "running", 1000, "{}");
+        insert_event(&first, 1, "same", "D1", None, "running", None);
+        drop(first);
+        let second = create_fixture(&second_path);
+        insert_run(&second, "same", "readiness", "succeeded", 2000, "{}");
+        insert_event(&second, 9, "same", "D9", None, "succeeded", None);
+        drop(second);
+
+        let mut history = History {
+            path: first_path.to_string_lossy().into_owned(),
+            ..History::default()
+        };
+        history.load();
+        history.select_run("same");
+        let ctx = egui::Context::default();
+        history.poll_active(&ctx);
+        assert!(history.pending.is_some());
+
+        history.path = second_path.to_string_lossy().into_owned();
+        history.load();
+        assert!(history.pending.is_none());
+        assert!(history.error.is_none());
+        let detail = history.detail.as_ref().unwrap();
+        assert_eq!(detail.status, "succeeded");
+        assert_eq!(detail.events.len(), 1);
+        assert_eq!(detail.events[0].cursor, 9);
+        assert_eq!(detail.events[0].device_id, "D9");
+        history.poll_active(&ctx);
+        let detail = history.detail.as_ref().unwrap();
+        assert_eq!(detail.status, "succeeded");
+        assert_eq!(detail.events[0].cursor, 9);
+    }
+
+    #[test]
+    fn formats_time_in_utc() {
+        assert_eq!(format_time(0), "1970-01-01 00:00:00 UTC");
+        assert_eq!(format_time(1_700_000_000_000), "2023-11-14 22:13:20 UTC");
+    }
+}
+
+#[test]
+fn report_redacts_arbitrary_database_strings() {
+    let history = History {
+        detail: Some(RunDetail {
+            run_id: "sensitive".into(),
+            status: "failed".into(),
+            targets: vec![TargetInfo {
+                device_id: "sensitive".into(),
+                code: Some("USB_SESSION_CHANGED".into()),
+                step: Some("sensitive".into()),
+                last_ok_step: Some("battery".into()),
+                status: "failed".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let out = history.support_run().unwrap();
+    assert!(!out.to_string().contains("sensitive"));
+    assert_eq!(out["targets"][0]["device_label"], "Device 1");
+    assert_eq!(out["targets"][0]["result"]["code"], "USB_SESSION_CHANGED");
+}
+
+#[test]
+fn report_keeps_only_bounded_battery_and_known_steps() {
+    let t = extract_result(Some(
+        r#"{"battery":87,"steps":[{"id":"battery","status":"failed","code":"BATTERY_LOW","summary":"private"}]}"#,
+    ));
+    assert_eq!(t.battery, Some(87));
+    assert_eq!(
+        t.steps.unwrap(),
+        vec![serde_json::json!({"id":"battery","status":"failed","code":"BATTERY_LOW"})]
+    );
+    assert!(extract_result(Some(r#"{"battery":101}"#)).battery.is_none());
+    assert!(extract_result(None).missing_result);
+    for list in [
+        r#"[{"id":"frame","status":"failed","code":"private"}]"#,
+        r#"[{"id":"frame","status":"failed"},{"id":"frame","status":"failed"}]"#,
+        r#"[{"id":"private","status":"failed"}]"#,
+        r#"[{"id":"frame","status":"private"}]"#,
+    ] {
+        assert!(clean_steps(&serde_json::from_str(list).unwrap()).is_none());
+    }
+}
+
+#[test]
+fn native_run_scope_and_missing_target_survive_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("runs.sqlite3");
+    let journal = droidhub_core::journal::Journal::open(&path).unwrap();
+    journal
+        .begin(
+            "id",
+            &serde_json::json!({"scenario":"readiness","params":{},"bindings":{"private":"1"}}),
+        )
+        .unwrap();
+    let history = History {
+        detail: Some(load_detail(path.to_str().unwrap(), "id").unwrap()),
+        ..Default::default()
+    };
+    let run = history.support_run().unwrap();
+    assert_eq!(
+        run["scope"],
+        serde_json::json!({"route":"usb","excluded_count":0})
+    );
+    assert!(run["targets"][0]["result"].is_null());
+    assert!(!run.to_string().contains("private"));
+}
+
+#[test]
+fn active_queue_orders_running_then_waiting_and_reports_cancellation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("runs.sqlite3");
+    assert!(active_runs(&path).unwrap().is_empty());
+    assert!(!path.exists());
+    let db = droidhub_core::journal::Journal::open(&path).unwrap();
+    for id in ["rust-1-1", "rust-3-3", "rust-2-2"] {
+        db.enqueue(
+            id,
+            &serde_json::json!({"scenario":"readiness","params":{},"bindings":{"A":"1","B":"2"}}),
+        )
+        .unwrap();
+    }
+    assert!(db.admit("rust-1-1").unwrap());
+    db.record("rust-1-1", "A", &serde_json::json!({"status":"succeeded"}))
+        .unwrap();
+    db.cancel("rust-1-1").unwrap();
+    let rows = active_runs(&path).unwrap();
+    assert_eq!(
+        rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+        ["rust-1-1", "rust-3-3", "rust-2-2"]
+    );
+    assert!(rows[0].cancelling);
+    assert_eq!((rows[0].done, rows[0].total), (1, 2));
+    db.cancel("rust-2-2").unwrap();
+    assert_eq!(active_runs(&path).unwrap().len(), 2);
+}
+
+#[derive(Default)]
+struct BackupUi {
+    output: String,
+    pending: Option<std::sync::mpsc::Receiver<String>>,
+    notice: String,
+}
+
+impl BackupUi {
+    fn show(&mut self, ui: &mut egui::Ui, source: std::path::PathBuf) {
+        ui.collapsing("Резервная копия журнала", |ui| {
+            ui.label("Копия содержит серийные номера и параметры запусков. Выберите защищённую локальную папку.");
+            if let Some(rx) = &self.pending {
+                use std::sync::mpsc::TryRecvError;
+                self.notice = match rx.try_recv() {
+                    Ok(msg) => msg,
+                    Err(TryRecvError::Disconnected) => "Копирование прервано".into(),
+                    Err(TryRecvError::Empty) => {
+                        ui.spinner();
+                        ui.label("Копирование и проверка журнала…");
+                        return;
+                    }
+                };
+                self.pending = None;
+            }
+            ui.label(format!("Источник — {}", source.display()));
+            if ui.add(egui::TextEdit::singleline(&mut self.output).desired_width(f32::INFINITY).hint_text("Полный путь к новому файлу .sqlite3")).changed() {
+                self.notice.clear();
+            }
+            let out = expand_home(self.output.trim());
+            let valid = !source.as_os_str().is_empty() && out.is_absolute() && out.extension().is_some_and(|s| s.eq_ignore_ascii_case("sqlite3"));
+            if ui.add_enabled(valid, egui::Button::new("Сохранить копию")).clicked() {
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.pending = Some(rx);
+                self.notice.clear();
+                let ctx = ui.ctx().clone();
+                std::thread::spawn(move || {
+                    use std::io::ErrorKind;
+                    let message = match droidhub_core::backup::snapshot(&source, &out) {
+                        Ok(v) => format!("Сохранено в {} · запусков {} · целей {}", out.display(),v["runs_count"],v["run_targets_count"]),
+                        Err(e) => match e.kind() {
+                            ErrorKind::AlreadyExists => "Файл уже существует. Выберите другое имя.",
+                            ErrorKind::NotFound => "Не найден журнал или папка назначения.",
+                            ErrorKind::TimedOut => "Журнал занят. Повторите позже.",
+                            _ => "Не удалось создать или проверить копию. Проверьте журнал, права и свободное место."
+                        }.to_owned(),
+                    };
+                    let _ = tx.send(message);
+                    ctx.request_repaint();
+                });
+            }
+            if !self.notice.is_empty() { ui.label(&self.notice); }
+        });
+    }
+}
+
+#[test]
+fn settings_steps_are_visible_without_window_data() {
+    for step in STEPS {
+        assert_ne!(step_title(step), *step);
+    }
+    let raw = serde_json::json!([{"id":"transport","status":"succeeded"},{"id":"settings_reconciled","status":"succeeded","code":"SETTINGS_VISIBLE","focus":"private"}]);
+    let steps = clean_steps(&raw).unwrap();
+    assert_eq!(steps[1]["code"], "SETTINGS_VISIBLE");
+    assert!(steps[1].get("focus").is_none());
+    assert_eq!(status_title("skipped"), "Пропущено");
+}
+
+#[test]
+fn detached_report_is_a_fixed_snapshot_and_renders_without_a_display() {
+    let detail = RunDetail {
+        scenario: "full_diagnostics".into(),
+        status: "partial".into(),
+        targets: vec![
+            TargetInfo {
+                device_id: "A".into(),
+                status: "succeeded".into(),
+                ..extract_result(Some(
+                    r#"{"steps":[{"id":"battery","level":42,"status":"succeeded","summary":"PRIVATE"}]}"#,
+                ))
+            },
+            TargetInfo {
+                device_id: "B".into(),
+                status: "failed".into(),
+                ..Default::default()
+            },
+            TargetInfo {
+                device_id: "C".into(),
+                status: "cancelled".into(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    assert_eq!(
+        summary(&detail),
+        "Частичный итог · успешно 1 · сбоев 1 · отменено 1 · всего 3"
+    );
+    let mut history = History {
+        detached: Some(detail.clone()),
+        detail: Some(detail),
+        ..Default::default()
+    };
+    assert!(!history
+        .support_run()
+        .unwrap()
+        .to_string()
+        .contains("summary"));
+    history.detail = None;
+    let ctx = egui::Context::default();
+    ctx.set_embed_viewports(true);
+    for _ in 0..2 {
+        let output = ctx.run(egui::RawInput::default(), |ctx| history.report_window(ctx));
+        assert!(!output.shapes.is_empty());
+    }
+    let snapshot = history.detached.unwrap();
+    let steps = snapshot.targets[0].steps.as_ref().unwrap();
+    assert_eq!(steps[0]["summary"], "42%");
+    assert!(!format!("{steps:?}").contains("PRIVATE"));
+}
+
+#[test]
+fn report_describes_every_public_error_and_preserves_region_steps() {
+    for code in CODES {
+        assert_ne!(explanation(code), explanation("unknown"), "{code}");
+    }
+    for (status, code) in [("failed", "ENV_MISMATCH"), ("cancelled", "CANCELLED")] {
+        let v = serde_json::json!([{"id":"env_setup","status":status,"code":code,"raw":"PRIVATE"}]);
+        let steps = clean_steps(&v).unwrap();
+        assert_eq!(steps[0]["code"], code);
+        assert_eq!(steps[0]["status"], status);
+        assert!(!format!("{steps:?}").contains("PRIVATE"));
+    }
+}
+
+#[test]
+fn snapshot_retry_rechecks_current_journal_and_never_dispatches() {
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("native-runs.sqlite3");
+    let file = path.to_str().unwrap();
+    let journal = droidhub_core::journal::Journal::open(&path).unwrap();
+    let request = json!({"scenario":"readiness","version":"1.0.0","params":{"min_battery":50},"bindings":{"a":"3","b":"4"}});
+    journal.begin("base", &request).unwrap();
+    journal.record("base","a",&json!({"status":"failed","safe_retry":true,"code":"BATTERY_LOW","step":"check_threshold","last_ok_step":"battery"})).unwrap();
+    journal
+        .record(
+            "base",
+            "b",
+            &json!({"status":"succeeded","safe_retry":true}),
+        )
+        .unwrap();
+    journal.finish("base").unwrap();
+    let snapshot = load_detail(file, "base").unwrap();
+    assert_eq!(snapshot.status, "partial");
+    assert_eq!(
+        snapshot
+            .targets
+            .iter()
+            .filter(|t| retryable(&snapshot, t))
+            .count(),
+        1
+    );
+    let mut actions = super::actions::Actions::default();
+    let bindings = json!({"a":"3"});
+    for wrong in [
+        json!({"a":"5"}),
+        json!({"b":"4"}),
+        request["bindings"].clone(),
+    ] {
+        assert!(prepare_retry(file, "base", "a", &mut actions, &wrong).is_err());
+    }
+    assert!(prepare_retry(file, "base", "b", &mut actions, &bindings).is_err());
+    assert!(prepare_retry(file, "base", "a", &mut actions, &bindings).is_ok());
+    assert!(!actions.busy() && actions.run.is_empty());
+    let db = Connection::open(&path).unwrap();
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM runs", [], |row| row
+            .get::<_, usize>(0))
+            .unwrap(),
+        1
+    );
+    db.execute("UPDATE run_targets SET result=? WHERE device_id='a'",[json!({"status":"failed","safe_retry":true,"steps":[{"id":"transport","status":"failed","code":"USB_SESSION_CHANGED"}]}).to_string()]).unwrap();
+    assert!(prepare_retry(file, "base", "a", &mut actions, &bindings).is_err());
+    let fresh = load_detail(file, "base").unwrap();
+    assert!(!fresh.targets.iter().any(|t| retryable(&fresh, t)));
+    assert_eq!(fresh.targets[0].safe_retry, Some(false));
+    assert!(snapshot.targets.iter().any(|t| retryable(&snapshot, t)));
+}
+
+#[test]
+fn detached_request_is_consumed_without_io_in_view_only_mode() {
+    let mut history = History {
+        detached_retry: Some(("base".into(), "phone".into())),
+        ..Default::default()
+    };
+    let mut actions = super::actions::Actions::default();
+    assert!(!history.process_snapshot_retry(&mut actions, &serde_json::Value::Null, false));
+    assert!(history.detached_retry.is_none());
+    assert!(!actions.busy() && actions.message.is_empty());
+}

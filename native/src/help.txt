@@ -1,0 +1,67 @@
+DroidHub Desktop · команды ядра
+
+Устройства
+  droidhub-core                                   Список устройств локального ADB
+  droidhub-core --demo                            Демо без ADB
+  droidhub-core --monitor FILE [--demo]           Фоновый монитор
+  droidhub-core --monitor-status FILE [--demo]    Проверить монитор
+  droidhub-core --stop-monitor FILE [--demo]      Остановить монитор
+  droidhub-core --snapshot FILE [--demo]          Снимок работающего монитора
+  droidhub-core --windows-service FILE            Служба Windows для SCM
+
+Диагностика и очередь
+  --scenarios                                     Каталог приложения
+  --plan --device SERIAL [--snapshot-usb]         Подготовка плана
+  --start --device SERIAL --transport SERIAL=ID --confirm SERIAL
+  --check --device SERIAL --transport SERIAL=ID --confirm SERIAL
+  --active                                        Прогресс очереди
+  --cancel RUN_ID                                 Запрос отмены
+  --history DB [--limit N] [--before TIME RUN_ID]
+  --status DB RUN_ID
+  --report DB RUN_ID                              Обезличенный отчёт по этапам
+  --events DB RUN_ID [--after CURSOR] [--limit N]
+
+Укажите --scenario readiness, usb_diagnostics, phone_diagnostics,
+full_diagnostics или package_check. По умолчанию выбран readiness.
+--min-battery N доступен для readiness и full_diagnostics, --check-frame
+для usb_diagnostics и --package NAME для package_check.
+План без --snapshot-usb не опрашивает ADB. Для группы повторите --device
+и --transport, после --confirm перечислите все серийные номера.
+--start возвращает ID, --check ждёт отчёт. Для защиты от повторного
+запуска используйте один --request-id KEY для одного и того же плана.
+
+Наблюдение и обслуживание
+  --build-info                                    Паспорт установленной сборки
+  --check-vault [или --check-vault-noninteractive] Число записей
+  --check-hub                                    Проверить сохранённое подключение
+  --check-hub-noninteractive                      Без запросов Связки ключей
+  --provision-hub                                 Токен через stdin для https://droidhub.molokohub.site
+  --check-telegram                                Подтвердить бота и чат без отправки
+  --provision-telegram                            JSON через stdin для macOS и Windows
+  --autonomy [--config FILE] [--validate] [--once] [--skip-saved-plans]
+  --check-schedule CONFIG                         Проверить расписания без USB
+  --schedule CONFIG [--once]                      Запустить планировщик
+  --background-schedule CONFIG                    Запустить расписание в отдельном процессе
+  --schedule-status                               Состояние фонового расписания
+  --stop-schedule                                 Остановить фоновое расписание
+  --check-watchdog CONFIG
+  --watchdog CONFIG STORAGE_DIR [--once]
+  --input-status STORAGE_DIR SERIAL
+  --record-pilot OUT SECONDS --demo
+  --record-pilot OUT SECONDS RUNS SERIAL [SERIAL ...]
+  --rehearse-pilot OUT COUNT
+  --soak-report JSONL [--strict] [--warmup-sec SECONDS]
+  --audit-pilot JSONL DB
+  --record-hotplug JSONL
+  --hotplug-report JSONL
+  --backup-journal DB OUT
+  --compare-journals DB DB
+  --backup-storage STORAGE_DIR OUT [ORGANIZER]
+  --restore-storage BACKUP NEW_DIR
+  --verify-package BUNDLE [--require-signature]
+  --verify-release BUNDLE COMMIT                  Проверить выпуск по полному SHA коммита
+  --install-macos APP COMMIT --signing-identity SHA1
+  --rollback-macos X.Y.Z --signing-identity SHA1
+
+DB — файл журнала SQLite. Для очереди Rust используется native-runs.sqlite3.
+Подробные примеры и ограничения приведены в README.md.

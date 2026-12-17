@@ -1,0 +1,275 @@
+use super::*;
+use serde_json::json;
+use std::io::Write;
+
+const CHANGED: &str = "Запись изменилась. Откройте её заново.";
+const WRITE: &str = "Не удалось записать хранилище.";
+struct Archive(Value);
+impl Drop for Archive {
+    fn drop(&mut self) {
+        zeroize_json(&mut self.0);
+    }
+}
+
+fn archive(path: &Path) -> Result<Archive, String> {
+    ensure_supported()?;
+    let file = match File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Archive(json!({"version":1,"entries":[]})))
+        }
+        Err(_) => return Err(ERR_READ.into()),
+    };
+    let mut raw = Vec::new();
+    file.take(MAX_BYTES as u64 + 1)
+        .read_to_end(&mut raw)
+        .map_err(|_| ERR_READ)?;
+    if raw.len() > MAX_BYTES {
+        return Err(ERR_SIZE.into());
+    }
+    let plain = Zeroizing::new(unseal(&raw)?);
+    let doc = Archive(serde_json::from_slice(&plain).map_err(|_| ERR_CORRUPT)?);
+    parse_archive_value(&doc.0)?;
+    Ok(doc)
+}
+
+pub fn get(path: &Path, id: &str) -> Result<Value, String> {
+    let doc = archive(path)?;
+    doc.0["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["id"] == id)
+        .cloned()
+        .ok_or_else(|| CHANGED.into())
+}
+
+fn modify(doc: &mut Value, row: &Value, remove: bool) -> Result<(), String> {
+    let rows = doc["entries"].as_array_mut().ok_or(ERR_CORRUPT)?;
+    if !row.is_object() {
+        return Err(ERR_CORRUPT.into());
+    }
+    if let Some(id) = row.get("id") {
+        let i = rows.iter().position(|v| v["id"] == *id).ok_or(CHANGED)?;
+        let rev = rows[i]["revision"].as_u64().ok_or(ERR_CORRUPT)?;
+        if row["revision"].as_u64() != Some(rev) {
+            return Err(CHANGED.into());
+        }
+        if remove {
+            zeroize_json(&mut rows.remove(i));
+        } else {
+            if rows[i]["folder"] != row["folder"] {
+                return Err(ERR_FOLDER_REVISION.into());
+            }
+            for (k, v) in row.as_object().unwrap() {
+                zeroize_json(&mut rows[i][k]);
+                rows[i][k] = v.clone();
+            }
+            rows[i]["revision"] = json!(rev.checked_add(1).ok_or(ERR_CORRUPT)?);
+        }
+    } else {
+        if remove || row.get("revision").is_some() {
+            return Err(CHANGED.into());
+        }
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes).map_err(|_| WRITE)?;
+        let mut new = row.clone();
+        new["id"] = json!(format!("{:032x}", u128::from_be_bytes(bytes)));
+        new["revision"] = json!(1);
+        rows.push(new);
+    }
+    parse_archive_value(doc)?;
+    Ok(())
+}
+
+fn edit(path: &Path, row: &Value, remove: bool) -> Result<(), String> {
+    ensure_supported()?;
+    let dir = path.parent().ok_or(WRITE)?;
+    std::fs::create_dir_all(dir).map_err(|_| WRITE)?;
+    let guard = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path.with_extension("lock"))
+        .map_err(|_| WRITE)?;
+    guard.try_lock().map_err(|_| "Хранилище занято")?;
+    let mut doc = archive(path)?;
+    modify(&mut doc.0, row, remove)?;
+    let plain = Zeroizing::new(serde_json::to_vec(&doc.0).map_err(|_| WRITE)?);
+    if plain.len() > MAX_BYTES {
+        return Err(ERR_SIZE.into());
+    }
+    let data = seal(&plain, !path.try_exists().map_err(|_| WRITE)?)?;
+    if data.len() > MAX_BYTES {
+        return Err(ERR_SIZE.into());
+    }
+    let check = Zeroizing::new(unseal(&data)?);
+    if *check != *plain {
+        return Err(WRITE.into());
+    }
+    let mut out = tempfile::NamedTempFile::new_in(dir).map_err(|_| WRITE)?;
+    out.write_all(&data).map_err(|_| WRITE)?;
+    out.as_file().sync_all().map_err(|_| WRITE)?;
+    out.persist(path).map_err(|_| WRITE)?;
+    Ok(())
+}
+pub fn save(path: &Path, row: &Value) -> Result<(), String> {
+    edit(path, row, false)
+}
+pub fn delete(path: &Path, id: &str, revision: u64) -> Result<(), String> {
+    edit(path, &json!({"id":id,"revision":revision}), true)
+}
+
+#[cfg(target_os = "macos")]
+fn seal(data: &[u8], create: bool) -> Result<Vec<u8>, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use security_framework::passwords::{get_generic_password, set_generic_password};
+    const SERVICE: &str = "site.molokohub.droidhub.desktop.vault";
+    const ACCOUNT: &str = "vault-master-key";
+    let key = match get_generic_password(SERVICE, ACCOUNT) {
+        Ok(bytes) => Zeroizing::new(
+            STANDARD
+                .decode(Zeroizing::new(bytes).as_slice())
+                .map_err(|_| ERR_KEY)?,
+        ),
+        Err(e) if create && e.code() == -25300 => {
+            let mut k = Zeroizing::new(vec![0u8; 32]);
+            getrandom::fill(&mut k).map_err(|_| ERR_KEY)?;
+            let encoded = Zeroizing::new(STANDARD.encode(k.as_slice()));
+            set_generic_password(SERVICE, ACCOUNT, encoded.as_bytes()).map_err(|_| ERR_KEY)?;
+            k
+        }
+        _ => return Err(ERR_KEY.into()),
+    };
+    encrypt(data, &key)
+}
+#[cfg(any(test, target_os = "macos"))]
+fn encrypt(data: &[u8], key: &[u8]) -> Result<Vec<u8>, String> {
+    use aes_gcm::{
+        aead::{Aead, KeyInit, Payload},
+        Aes256Gcm, Nonce,
+    };
+    let mut nonce = [0u8; 12];
+    getrandom::fill(&mut nonce).map_err(|_| WRITE)?;
+    let mut out = b"DHV1M".to_vec();
+    let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| WRITE)?;
+    let body = cipher
+        .encrypt(
+            Nonce::from_slice(&nonce),
+            Payload {
+                msg: data,
+                aad: &out,
+            },
+        )
+        .map_err(|_| WRITE)?;
+    out.extend_from_slice(&nonce);
+    out.extend(body);
+    Ok(out)
+}
+#[cfg(windows)]
+fn seal(data: &[u8], _: bool) -> Result<Vec<u8>, String> {
+    use windows_sys::Win32::{
+        Foundation::LocalFree,
+        Security::Cryptography::{CryptProtectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB},
+    };
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: data.len() as u32,
+        pbData: data.as_ptr().cast_mut(),
+    };
+    let mut output = CRYPT_INTEGER_BLOB::default();
+    // DPAPI reads input synchronously and allocates output with LocalAlloc.
+    let ok = unsafe {
+        CryptProtectData(
+            &input,
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut output,
+        )
+    };
+    if output.pbData.is_null() {
+        return Err(WRITE.into());
+    }
+    let mut out = b"DHV1W".to_vec();
+    if ok != 0 && output.cbData as usize <= MAX_BYTES {
+        unsafe {
+            out.extend_from_slice(std::slice::from_raw_parts(
+                output.pbData,
+                output.cbData as usize,
+            ));
+        }
+    }
+    unsafe {
+        LocalFree(output.pbData.cast());
+    }
+    if out.len() == 5 {
+        return Err(WRITE.into());
+    }
+    Ok(out)
+}
+#[cfg(not(any(windows, target_os = "macos")))]
+fn seal(_: &[u8], _: bool) -> Result<Vec<u8>, String> {
+    Err(ERR_UNSUPPORTED.into())
+}
+
+#[test]
+fn revision_guard() {
+    let mut doc = json!({"version":1,"entries":[]});
+    modify(
+        &mut doc,
+        &json!({"title":"Test","folder":"google","login":"a"}),
+        false,
+    )
+    .unwrap();
+    let row = doc["entries"][0].clone();
+    modify(&mut doc, &row, false).unwrap();
+    assert_eq!(doc["entries"][0]["revision"], 2);
+    assert!(modify(&mut doc, &row, true).is_err());
+    let current = doc["entries"][0].clone();
+    modify(&mut doc, &current, true).unwrap();
+    assert_eq!(doc["entries"], json!([]));
+}
+#[test]
+fn mac_format() {
+    use aes_gcm::{
+        aead::{Aead, KeyInit, Payload},
+        Aes256Gcm, Nonce,
+    };
+    let key = [42; 32];
+    let data = encrypt(b"test", &key).unwrap();
+    assert!(data.starts_with(b"DHV1M"));
+    let c = Aes256Gcm::new_from_slice(&key).unwrap();
+    assert_eq!(
+        c.decrypt(
+            Nonce::from_slice(&data[5..17]),
+            Payload {
+                msg: &data[17..],
+                aad: b"DHV1M"
+            }
+        )
+        .unwrap(),
+        b"test"
+    );
+}
+
+#[test]
+fn partial_ui_edit_preserves_legacy_fields() {
+    let mut doc = json!({"version":1,"entries":[]});
+    modify(
+        &mut doc,
+        &json!({"folder":"google","title":"Test","login":"a","proxy_url":"example.org:8080"}),
+        false,
+    )
+    .unwrap();
+    let mut patch = json!({"id":doc["entries"][0]["id"],"revision":1,"folder":"google","title":"New","login":"b"});
+    modify(&mut doc, &patch, false).unwrap();
+    assert_eq!(doc["entries"][0]["proxy_url"], "example.org:8080");
+    assert_eq!(doc["entries"][0]["login"], "b");
+    patch["revision"] = json!(2);
+    patch["folder"] = json!("youtube");
+    assert!(modify(&mut doc, &patch, false).is_err());
+    assert_eq!(doc["entries"][0]["folder"], "google");
+}

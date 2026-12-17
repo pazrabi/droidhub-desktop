@@ -1,0 +1,101 @@
+{
+  "US": {
+    "timezone": "America/New_York",
+    "locale": "en-US",
+    "allowed": [
+      "America/New_York",
+      "America/Chicago",
+      "America/Denver",
+      "America/Los_Angeles",
+      "America/Phoenix",
+      "US/Eastern",
+      "US/Central",
+      "US/Mountain",
+      "US/Pacific"
+    ],
+    "clock": "12"
+  },
+  "BG": {
+    "timezone": "Europe/Sofia",
+    "locale": "bg-BG",
+    "allowed": [
+      "Europe/Sofia",
+      "EET"
+    ],
+    "clock": "24"
+  },
+  "DE": {
+    "timezone": "Europe/Berlin",
+    "locale": "de-DE",
+    "allowed": [
+      "Europe/Berlin",
+      "Europe/Busingen",
+      "CET",
+      "CEST"
+    ],
+    "clock": "24"
+  },
+  "NL": {
+    "timezone": "Europe/Amsterdam",
+    "locale": "nl-NL",
+    "allowed": [
+      "Europe/Amsterdam",
+      "CET",
+      "CEST"
+    ],
+    "clock": "24"
+  },
+  "GB": {
+    "timezone": "Europe/London",
+    "locale": "en-GB",
+    "allowed": [
+      "Europe/London",
+      "GMT",
+      "BST"
+    ],
+    "clock": "24"
+  },
+  "FR": {
+    "timezone": "Europe/Paris",
+    "locale": "fr-FR",
+    "allowed": [
+      "Europe/Paris",
+      "CET",
+      "CEST"
+    ],
+    "clock": "24"
+  },
+  "PL": {
+    "timezone": "Europe/Warsaw",
+    "locale": "pl-PL",
+    "allowed": [
+      "Europe/Warsaw",
+      "CET",
+      "CEST"
+    ],
+    "clock": "24"
+  },
+  "TR": {
+    "timezone": "Europe/Istanbul",
+    "locale": "tr-TR",
+    "allowed": [
+      "Europe/Istanbul",
+      "TRT"
+    ],
+    "clock": "24"
+  },
+  "CA": {
+    "timezone": "America/Toronto",
+    "locale": "en-CA",
+    "allowed": [
+      "America/Toronto",
+      "America/Vancouver",
+      "America/Edmonton",
+      "America/Winnipeg",
+      "America/Halifax",
+      "Canada/Eastern",
+      "Canada/Pacific"
+    ],
+    "clock": "12"
+  }
+}

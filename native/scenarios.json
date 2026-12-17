@@ -1,0 +1,124 @@
+{
+  "scenarios": [
+    {
+      "id": "readiness",
+      "version": "1.0.0",
+      "title": "Проверка готовности",
+      "required_capabilities": [
+        "authorized_usb"
+      ],
+      "parameters": {
+        "min_battery": {
+          "type": "int",
+          "default": 20,
+          "minimum": 0,
+          "maximum": 100
+        }
+      }
+    },
+    {
+      "id": "usb_diagnostics",
+      "version": "1.0.0",
+      "title": "Диагностика USB",
+      "required_capabilities": [
+        "authorized_usb"
+      ],
+      "parameters": {
+        "check_frame": {
+          "type": "bool",
+          "default": false
+        }
+      }
+    },
+    {
+      "id": "phone_diagnostics",
+      "version": "1.0.0",
+      "title": "Диагностика телефона",
+      "required_capabilities": [
+        "authorized_usb"
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "full_diagnostics",
+      "version": "1.1.0",
+      "title": "Полная диагностика телефона",
+      "required_capabilities": [
+        "authorized_usb"
+      ],
+      "parameters": {
+        "min_battery": {
+          "type": "int",
+          "default": 20,
+          "minimum": 0,
+          "maximum": 100,
+          "label": "Порог заряда (%)"
+        },
+        "check_control": {
+          "type": "bool",
+          "default": false,
+          "label": "Проверить управление (откроет настройки Android)"
+        }
+      }
+    },
+    {
+      "id": "package_check",
+      "version": "1.0.0",
+      "title": "Проверка приложения",
+      "required_capabilities": [
+        "authorized_usb"
+      ],
+      "parameters": {
+        "package": {
+          "type": "str",
+          "default": "com.android.settings",
+          "pattern": "(?=.{3,225}$)(?:[A-Za-z_][A-Za-z0-9_]*\\.)+[A-Za-z_][A-Za-z0-9_]*",
+          "label": "Пакет Android"
+        }
+      }
+    },
+    {
+      "id": "settings_check",
+      "version": "1.0.0",
+      "title": "Проверка экрана настроек",
+      "required_capabilities": [
+        "authorized_usb",
+        "usb_input"
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "phone_geo_setup",
+      "version": "1.0.0",
+      "title": "Настройка гео телефона",
+      "required_capabilities": [
+        "authorized_usb",
+        "usb_input"
+      ],
+      "parameters": {
+        "region": {
+          "type": "str",
+          "default": "US",
+          "pattern": "US|BG|DE|NL|GB|FR|PL|TR|CA",
+          "choices": [
+            "US",
+            "BG",
+            "DE",
+            "NL",
+            "GB",
+            "FR",
+            "PL",
+            "TR",
+            "CA"
+          ],
+          "label": "Целевое гео"
+        },
+        "check_network": {
+          "type": "bool",
+          "default": false,
+          "label": "Проверить страну внешнего IP телефона"
+        }
+      }
+    }
+  ]
+}

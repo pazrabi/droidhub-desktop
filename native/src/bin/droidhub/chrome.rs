@@ -1,0 +1,232 @@
+use super::Park;
+use eframe::egui::{self, vec2, Align2, Color32 as C, FontId, Rect, RichText, Stroke};
+const MUTED: C = C::from_gray(154);
+const TEXT: C = C::from_gray(236);
+pub(super) fn theme(ctx: &egui::Context) {
+    let mut v = egui::Visuals::dark();
+    v.panel_fill = C::from_gray(24);
+    v.window_fill = C::from_gray(36);
+    v.extreme_bg_color = C::from_gray(20);
+    v.selection.bg_fill = C::from_rgb(29, 44, 68);
+    v.selection.stroke = Stroke::new(1_f32, C::from_rgb(75, 139, 244));
+    v.widgets.noninteractive.fg_stroke.color = TEXT;
+    v.widgets.noninteractive.bg_stroke.color = C::from_gray(43);
+    for (w, gray) in [
+        (&mut v.widgets.inactive, 44),
+        (&mut v.widgets.hovered, 49),
+        (&mut v.widgets.active, 52),
+    ] {
+        w.bg_fill = C::from_gray(gray);
+        w.weak_bg_fill = w.bg_fill;
+        w.fg_stroke.color = TEXT;
+        w.corner_radius = 6.into();
+    }
+    ctx.set_visuals(v);
+    ctx.style_mut(|s| {
+        s.spacing.item_spacing = vec2(6., 6.);
+        s.spacing.button_padding = vec2(9., 5.);
+        s.spacing.interact_size.y = 26.;
+        for (style, size) in [
+            (egui::TextStyle::Body, 14.),
+            (egui::TextStyle::Button, 14.),
+            (egui::TextStyle::Heading, 20.),
+            (egui::TextStyle::Small, 12.),
+        ] {
+            s.text_styles.insert(style, FontId::proportional(size));
+        }
+    });
+}
+fn row(ui: &mut egui::Ui, id: usize, title: &str, active: bool, count: usize) -> bool {
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), 34.), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, title)
+    });
+    let p = ui.painter();
+    let color = if active || response.hovered() {
+        TEXT
+    } else {
+        MUTED
+    };
+    if active || response.hovered() {
+        p.rect_filled(rect, 7, C::from_gray(if active { 52 } else { 44 }));
+    }
+    let at = |x, y| rect.left_center() + vec2(10. + x, y - 8.);
+    let stroke = Stroke::new(1.35_f32, color);
+    let box_at = |x, y, w, h| {
+        p.rect_stroke(
+            Rect::from_min_size(at(x, y), vec2(w, h)),
+            1.5,
+            stroke,
+            egui::StrokeKind::Middle,
+        )
+    };
+    match id {
+        0 => {
+            for x in [2., 9.] {
+                for y in [2., 9.] {
+                    box_at(x, y, 5., 5.);
+                }
+            }
+        }
+        1 => {
+            p.add(egui::Shape::closed_line(
+                vec![at(4., 2.), at(13., 8.), at(4., 14.)],
+                stroke,
+            ));
+        }
+        2 => {
+            p.circle_stroke(at(8., 8.), 6., stroke);
+            p.add(egui::Shape::ellipse_stroke(
+                at(8., 8.),
+                vec2(2.5, 6.),
+                stroke,
+            ));
+            p.line_segment([at(2., 8.), at(14., 8.)], stroke);
+        }
+        3 => {
+            box_at(3., 7., 10., 7.);
+            p.add(egui::Shape::line(
+                (0..=12)
+                    .map(|i| {
+                        let a = i as f32 * std::f32::consts::PI / 12.;
+                        at(8. + 3. * a.cos(), 7. - 4. * a.sin())
+                    })
+                    .collect(),
+                stroke,
+            ));
+        }
+        4 => {
+            box_at(4., 1.5, 8., 13.);
+            p.line_segment([at(7., 12.), at(9., 12.)], stroke);
+        }
+        5 => {
+            p.circle_stroke(at(8., 8.), 4.5, stroke);
+            p.circle_stroke(at(8., 8.), 1.5, stroke);
+            for i in 0..8 {
+                let d = egui::Vec2::angled(i as f32 * std::f32::consts::FRAC_PI_4);
+                p.line_segment([at(8., 8.) + 4.5 * d, at(8., 8.) + 7. * d], stroke);
+            }
+        }
+        _ => {
+            p.circle_stroke(at(8., 8.), 6., stroke);
+            p.text(
+                at(8., 8.),
+                Align2::CENTER_CENTER,
+                "i",
+                FontId::proportional(12.),
+                color,
+            );
+        }
+    }
+    p.text(
+        rect.left_center() + vec2(36., 0.),
+        Align2::LEFT_CENTER,
+        title,
+        FontId::proportional(14.),
+        color,
+    );
+    if count > 0 {
+        p.text(
+            rect.right_center() - vec2(10., 0.),
+            Align2::RIGHT_CENTER,
+            count.to_string(),
+            FontId::proportional(12.),
+            MUTED,
+        );
+    }
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+impl Park {
+    pub(super) fn navigation(&mut self, ctx: &egui::Context, pages: &[&str], allowed: bool) {
+        if matches!(self.page, 4..=6)
+            && !self.settings.open
+            && !self.settings.help
+            && !self.passport
+            && !ctx.wants_keyboard_input()
+            && !egui::Popup::is_any_open(ctx)
+            && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            self.page = 0;
+        }
+        egui::SidePanel::left("navigation")
+            .exact_width(216.)
+            .resizable(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(C::from_gray(31))
+                    .inner_margin(egui::Margin::symmetric(10, 12))
+                    .stroke(Stroke::new(1_f32, C::from_gray(43))),
+            )
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 4.;
+                ui.horizontal(|ui| {
+                    ui.add_space(4.);
+                    let logo = self.brand.get_or_insert_with(|| {
+                        let img =
+                            image::load_from_memory(include_bytes!("../../../brand_mark.png"))
+                                .expect("brand")
+                                .to_rgba8();
+                        ctx.load_texture(
+                            "brand",
+                            egui::ColorImage::from_rgba_unmultiplied(
+                                [img.width() as usize, img.height() as usize],
+                                &img,
+                            ),
+                            Default::default(),
+                        )
+                    });
+                    ui.image((logo.id(), vec2(26., 26.)));
+                    ui.label(RichText::new("DroidHub").strong().size(17.));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.menu_button("•••", |ui| {
+                            for (label, page) in [
+                                ("Пути к утилитам…", 7),
+                                ("Настройка USB…", 6),
+                                ("Справка", 8),
+                                ("Удалённый сервер и привязки Hub…", 5),
+                            ] {
+                                if ui
+                                    .add_enabled(allowed || page != 5, egui::Button::new(label))
+                                    .clicked()
+                                {
+                                    match page {
+                                        7 => self.settings.open = true,
+                                        8 => self.settings.help = true,
+                                        _ => self.page = page,
+                                    }
+                                    ui.close();
+                                }
+                            }
+                        });
+                    });
+                });
+                ui.add_space(12.);
+                for (id, title) in pages.iter().take(5).enumerate() {
+                    let count = match id {
+                        0 => self.rows.iter().filter(|r| r["status"] == "ready").count(),
+                        4 => {
+                            self.screens.running_count()
+                                + self.wall.slot_count()
+                                + usize::from(self.viewer.as_ref().is_some_and(|v| v.running()))
+                        }
+                        _ => 0,
+                    };
+                    if row(ui, id, title, self.page == id, count) {
+                        self.page = id;
+                    }
+                }
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                    if row(ui, 6, "Справка", self.settings.help, 0) {
+                        self.settings.help = true;
+                    }
+                    if row(ui, 5, "Настройки", self.settings.open, 0) {
+                        self.settings.open = true;
+                    }
+                    ui.separator();
+                });
+            });
+    }
+}

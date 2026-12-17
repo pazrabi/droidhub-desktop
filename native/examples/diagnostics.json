@@ -1,0 +1,24 @@
+{
+  "timezone": "Europe/Moscow",
+  "poll_seconds": 30,
+  "watchdog": { "min_battery": 15, "max_temperature": 45 },
+  "schedules": [
+    {
+      "id": "morning",
+      "serial": "SERIAL_A",
+      "scenario": "readiness",
+      "params": { "min_battery": 25 },
+      "at": ["09:00", "18:00"],
+      "retries": 2
+    },
+    {
+      "id": "night",
+      "serial": "SERIAL_B",
+      "scenario": "usb_diagnostics",
+      "params": { "check_frame": false },
+      "window": ["22:00", "06:00"],
+      "every_seconds": 3600,
+      "requires_network": false
+    }
+  ]
+}
