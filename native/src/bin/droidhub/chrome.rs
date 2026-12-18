@@ -91,9 +91,10 @@ pub(super) fn empty_grid(ui: &mut egui::Ui, empty: bool, height: f32) {
     ui.add_space((height * 0.43 - 96.).max(0.));
     ui.vertical_centered(|ui| {
         phone_icon(ui);
-        ui.add_space(8.);
+        ui.add_space(13.);
         ui.label(RichText::new(heading).font(bold(ui, 19.)));
-        ui.label(RichText::new(hint).size(16.).color(MUTED));
+        ui.add_space(5.);
+        ui.label(RichText::new(hint).size(17.).color(MUTED));
     });
 }
 fn row(ui: &mut egui::Ui, id: usize, title: &str, active: bool, count: usize) -> bool {
@@ -446,6 +447,19 @@ mod tests {
             };
             render(&mut park, vec![]);
             let before = render(&mut park, vec![]);
+            // The active Python PreviewGrid keeps the four actions on a single line.
+            // Table-only controls and the demo storage notice must not displace them.
+            assert!(!before.iter().any(|(t, p)| (t == "В памяти" || t == "Экран телефона") && p.x > 216.));
+            if width >= 1040. {
+                let mut last_x = 216.;
+                let mut line = None;
+                for name in ["Закрыть окна", "Прокси…", "Запустить сценарий…", "Открыть экраны"] {
+                    let pos = before.iter().find(|(t, _)| t == name).unwrap().1;
+                    assert!(pos.x > last_x && pos.x < width - 260., "{name} {pos:?}");
+                    assert!((pos.y - *line.get_or_insert(pos.y)).abs() <= 2., "{name}");
+                    last_x = pos.x;
+                }
+            }
             let usb = before.iter().find(|(t, _)| t.trim() == "USB").unwrap().1;
             let pos = usb + vec2(-16., 5.);
             for pressed in [true, false] {

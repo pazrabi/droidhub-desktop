@@ -371,13 +371,15 @@ impl eframe::App for Park {
                 }
                 let summary = self.footer_summary();
                 let width = (ui.available_width() - if allowed { 325. } else { 80. }).max(60.);
-                ui.add_sized(
-                    [width.min(545.), 20.],
-                    egui::Label::new(RichText::new(&summary).small())
-                        .truncate()
-                        .halign(egui::Align::Min),
-                )
-                .on_hover_text(&summary);
+                ui.add_space(10.);
+                ui.allocate_ui_with_layout(
+                    egui::vec2((width - 10.).min(545.), 22.),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.add(egui::Label::new(RichText::new(&summary).size(14.).weak()).truncate())
+                            .on_hover_text(&summary);
+                    },
+                );
                 if allowed && self.schedule.badge(ui) {
                     self.scripts_tab = 0;
                     self.page = 1;
@@ -829,7 +831,15 @@ impl Park {
                                 self.card = Some(card);
                             }
                         } else {
-                            ui.centered_and_justified(|ui| ui.weak("Выберите телефон в Парке"));
+                            let hint = if self.table_view {
+                                "Выберите телефон в таблице"
+                            } else {
+                                "Выберите телефон в сетке"
+                            };
+                            ui.vertical_centered(|ui| {
+                                ui.add_space((ui.available_height() * 0.45 - 8.).max(0.));
+                                ui.weak(hint);
+                            });
                         }
                     });
             });
@@ -869,7 +879,20 @@ impl Park {
                 if filter == ParkFilter::Attention && count > 0 {
                     text = text.color(Color32::from_rgb(240, 165, 82));
                 }
-                ui.selectable_value(&mut self.filter, filter, text);
+                let selected = self.filter == filter;
+                let fill = if selected { 49 } else { 37 };
+                let border = Color32::from_gray(if selected { 66 } else { 46 });
+                let pill = egui::Button::new(text)
+                    .selected(selected)
+                    .fill(Color32::from_gray(fill))
+                    .stroke(egui::Stroke::new(1_f32, border));
+                if ui.add(pill).clicked() {
+                    self.filter = filter;
+                }
+            }
+            let switch = if self.table_view { "Сетка" } else { "Таблица" };
+            if ui.button(switch).clicked() {
+                self.table_view = !self.table_view;
             }
             let mut controls = |ui: &mut egui::Ui| {
                 if ui.add_enabled(self.pending.is_none(), egui::Button::new("Обновить")).clicked() {
@@ -915,8 +938,6 @@ impl Park {
                 field.response.surrender_focus();
                 focus_list = true;
             }
-            ui.selectable_value(&mut self.table_view, false, "Сетка");
-            ui.selectable_value(&mut self.table_view, true, "Таблица");
             org.toolbar(ui, &self.marks.all(&self.selected), &self.marks);
         });
         ui.add_space(10.);
@@ -991,8 +1012,17 @@ impl Park {
             )
             .show_inside(ui, |ui| {
                 ui.spacing_mut().interact_size.y = 30.;
+                if ui.available_width() >= 500. {
+                    ui.style_mut().text_styles.insert(egui::TextStyle::Button, egui::FontId::proportional(15.));
+                }
                 ui.horizontal_wrapped(|ui| {
-                    ui.strong(self.marks.summary(&self.selected));
+                    let summary = self.marks.summary(&self.selected);
+                    if self.table_view && ui.available_width() >= 525. {
+                        ui.strong(summary);
+                    } else {
+                        ui.weak(format!("Выбрано: {}", self.marks.all(&self.selected).len()))
+                            .on_hover_text(summary);
+                    }
                     if ui
                         .add_enabled(
                             !visible_ids.is_empty(),
@@ -1017,7 +1047,7 @@ impl Park {
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
-                    if ui.available_width() < 480. {
+                    if ui.available_width() < 525. {
                         ui.spacing_mut().button_padding.x = 2.;
                     }
                     if ui
@@ -1031,7 +1061,7 @@ impl Park {
                     }
                     let enabled = fresh && !self.selected.is_empty();
                     // A press and release must belong to the same USB row.
-                    let single = ui.push_id(("open-current", self.current_row), |ui| {
+                    let single = self.table_view && ui.push_id(("open-current", self.current_row), |ui| {
                         ui.add_enabled(current_target.is_some(), egui::Button::new("Экран телефона"))
                             .on_hover_text("Открыть текущую строку без изменения отметок")
                             .clicked()
@@ -1042,45 +1072,48 @@ impl Park {
                             self.page = 4;
                         }
                     }
-                    if ui
-                        .add_enabled(
-                            fresh && self.marks.visible_count(&self.selected) > 0,
-                            egui::Button::new("Открыть экраны")
-                                .fill(Color32::from_rgb(29, 92, 194)),
-                        )
-                        .clicked()
-                    {
-                        if self.opening.request(
-                            &visible_rows,
-                            &self.selected,
-                            &self.marks,
-                            |s| org.alias(s),
-                        ) {
-                            self.page = 4;
+                    let layout = egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true);
+                    ui.with_layout(layout, |ui| {
+                        if ui
+                            .add_enabled(
+                                fresh && self.marks.visible_count(&self.selected) > 0,
+                                egui::Button::new("Открыть экраны")
+                                    .fill(Color32::from_rgb(29, 92, 194)),
+                            )
+                            .clicked()
+                        {
+                            if self.opening.request(
+                                &visible_rows,
+                                &self.selected,
+                                &self.marks,
+                                |s| org.alias(s),
+                            ) {
+                                self.page = 4;
+                            }
                         }
-                    }
-                    if ui
-                        .add_enabled(
-                            self.marks.visible_count(&self.selected) > 0,
-                            egui::Button::new("Запустить сценарий…"),
-                        )
-                        .clicked()
-                    {
-                        self.actions.choose_phone_diagnostics();
-                        self.marks
-                            .launch(&mut self.workspace, &self.rows, &self.selected);
-                        self.scripts_tab = 3;
-                        self.page = 1;
-                    }
-                    if ui
-                        .add_enabled(enabled, egui::Button::new("Прокси…"))
-                        .clicked()
-                    {
-                        self.page = 2;
-                        self.network.cascades_tab = false;
-                        self.network_selected.clone_from(&self.selected);
-                        self.connectivity.reveal_proxy(&self.network_selected);
-                    }
+                        if ui
+                            .add_enabled(
+                                self.marks.visible_count(&self.selected) > 0,
+                                egui::Button::new("Запустить сценарий…"),
+                            )
+                            .clicked()
+                        {
+                            self.actions.choose_phone_diagnostics();
+                            self.marks
+                                .launch(&mut self.workspace, &self.rows, &self.selected);
+                            self.scripts_tab = 3;
+                            self.page = 1;
+                        }
+                        if ui
+                            .add_enabled(enabled, egui::Button::new("Прокси…"))
+                            .clicked()
+                        {
+                            self.page = 2;
+                            self.network.cascades_tab = false;
+                            self.network_selected.clone_from(&self.selected);
+                            self.connectivity.reveal_proxy(&self.network_selected);
+                        }
+                    });
                 });
             });
 
@@ -1147,9 +1180,13 @@ impl Park {
         }
         let keyboard_target = focus;
         let mut candidates = viewer::Candidates::default();
+        ui.add_space(1.);
         let grid_height = ui.available_height();
         let body = |ui: &mut egui::Ui| {
-            egui::ScrollArea::vertical().id_salt(("park-content", table)).show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt(("park-content", table))
+                .max_height((ui.available_height() - 10.).max(1.))
+                .show(ui, |ui| {
             let mut count = 0;
             egui::Grid::new(("park-tiles",table))
                 .num_columns(columns)
@@ -1325,7 +1362,7 @@ impl Park {
                                             )
                                         });
                                     }
-                                    if response.has_focus() || self.current_row == Some(keys[i]) {
+                                    if response.has_focus() || (self.card.is_some() && self.current_row == Some(keys[i])) {
                                         ui.painter().rect_stroke(
                                             response.rect,
                                             4.,

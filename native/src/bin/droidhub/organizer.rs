@@ -210,18 +210,6 @@ impl Organizer {
                 let count = self.state.groups.get(&name).map_or(0, |group| group.len());
                 ui.weak(format!("{count}"));
             }
-            if self.path.is_some()
-                && self.stamp.is_none()
-                && ui.button("Импорт из 1.0.60").on_hover_text("Скопировать имена и группы из прежней версии. Исходные файлы останутся без изменений.").clicked()
-            {
-                self.message = Some(match self.import_previous(&droidhub_core::paths::desktop_import_dir()) {
-                    Ok(()) => (false, "Имена и группы скопированы".into()),
-                    Err(e) => (true, e),
-                });
-            }
-            if self.path.is_none() {
-                ui.colored_label(Color32::GOLD, "В памяти");
-            }
         });
         if let Some((error, text)) = &self.message {
             ui.label(RichText::new(text.as_str()).small().color(if *error {
@@ -550,6 +538,18 @@ impl Organizer {
         selected: &BTreeSet<String>,
         marks: &super::park_selection::Marks,
     ) {
+        if self.path.is_some()
+            && self.stamp.is_none()
+            && ui.button("Импорт из 1.0.60").on_hover_text("Скопировать имена и группы из прежней версии. Исходные файлы останутся без изменений.").clicked()
+        {
+            self.message = Some(match self.import_previous(&droidhub_core::paths::desktop_import_dir()) {
+                Ok(()) => (false, "Имена и группы скопированы".into()),
+                Err(e) => (true, e),
+            });
+        }
+        if self.path.is_none() {
+            ui.colored_label(Color32::GOLD, "В памяти");
+        }
         if let Some(error) = self.corrupt.clone() {
             ui.colored_label(Color32::LIGHT_RED, format!("Файл повреждён: {error}"));
             if ui.button("Перечитать").clicked() {
