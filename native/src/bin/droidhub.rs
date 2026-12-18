@@ -856,10 +856,10 @@ impl Park {
         let (extra, attention) = inventory.extra_counts();
         let mut refresh = false;
         let compact = ui.available_width() < 610.;
+        let narrow = ui.available_width() < 500.;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().interact_size.y = 31.;
             ui.label(RichText::new("Парк").font(chrome::bold(ui, 23.)));
-            let narrow = ui.available_width() < 440.;
             ui.spacing_mut().button_padding.x = if narrow { 3. } else { 8. };
             ui.visuals_mut().selection.bg_fill = Color32::from_gray(49);
             ui.visuals_mut().selection.stroke.color = Color32::from_gray(236);
