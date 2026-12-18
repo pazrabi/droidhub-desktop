@@ -169,17 +169,17 @@ fn timing_text(source: Option<&Value>) -> String {
 }
 fn status_label(status: &str) -> (&'static str, Color32) {
     match status {
-        "waiting" => ("Ожидает времени запуска", Color32::LIGHT_GRAY),
-        "blocked" => ("Заблокировано", Color32::GOLD),
-        "running" => ("Выполняется", Color32::LIGHT_BLUE),
-        "queued" => ("В очереди", Color32::LIGHT_BLUE),
-        "succeeded" => ("Успешно", Color32::from_rgb(82, 211, 162)),
-        "failed" => ("Ошибка", Color32::LIGHT_RED),
-        "partial" => ("Частично", Color32::GOLD),
-        "cancelled" => ("Отменено", Color32::LIGHT_GRAY),
-        "retry" => ("Повтор", Color32::GOLD),
-        "error" => ("Ошибка задания", Color32::LIGHT_RED),
-        _ => ("Неизвестный статус", Color32::LIGHT_GRAY),
+        "waiting" => ("Ожидает времени запуска", crate::chrome::colors().muted),
+        "blocked" => ("Заблокировано", crate::chrome::colors().warning),
+        "running" => ("Выполняется", crate::chrome::colors().accent),
+        "queued" => ("В очереди", crate::chrome::colors().accent),
+        "succeeded" => ("Успешно", crate::chrome::colors().good),
+        "failed" => ("Ошибка", crate::chrome::colors().error),
+        "partial" => ("Частично", crate::chrome::colors().warning),
+        "cancelled" => ("Отменено", crate::chrome::colors().muted),
+        "retry" => ("Повтор", crate::chrome::colors().warning),
+        "error" => ("Ошибка задания", crate::chrome::colors().error),
+        _ => ("Неизвестный статус", crate::chrome::colors().muted),
     }
 }
 fn job_row(latest: Option<&Value>, index: usize) -> Option<&Value> {
@@ -205,7 +205,7 @@ fn now_seconds() -> i64 {
 }
 fn job_label(row: Option<&Value>, now: i64) -> (String, Color32) {
     let Some(row) = row else {
-        return ("Нет данных опроса".into(), Color32::LIGHT_GRAY);
+        return ("Нет данных опроса".into(), crate::chrome::colors().muted);
     };
     let status = row["status"].as_str().unwrap_or("");
     let (label, color) = status_label(status);
@@ -449,7 +449,7 @@ impl Background {
         if let Some(result) = self.message {
             match result {
                 Ok(msg) => ui.label(msg),
-                Err(msg) => ui.colored_label(Color32::LIGHT_RED, msg),
+                Err(msg) => ui.colored_label(crate::chrome::colors().error, msg),
             };
         }
         if self.active() {
@@ -481,7 +481,7 @@ impl Background {
             }
         } else if self.state.is_none() {
             ui.colored_label(
-                Color32::LIGHT_RED,
+                crate::chrome::colors().error,
                 "Состояние фонового наблюдения недоступно.",
             );
         }
@@ -548,7 +548,7 @@ fn show_health(ui: &mut egui::Ui, report: &Value, config: Option<&schedule::Conf
             ui.label("Hub доступен");
         }
         Some(_) => {
-            ui.colored_label(Color32::LIGHT_RED, "Не удалось проверить Hub");
+            ui.colored_label(crate::chrome::colors().error, "Не удалось проверить Hub");
         }
         None => {}
     }
@@ -727,7 +727,7 @@ impl Panel {
         }
         ui.weak("Смена пути сбрасывает проверку и не меняет уже запущенный план.");
         if let Some(error) = self.error {
-            ui.colored_label(Color32::LIGHT_RED, error);
+            ui.colored_label(crate::chrome::colors().error, error);
         }
         let mut start_clicked = None;
         if let Some(verified) = &self.verified {
@@ -876,7 +876,7 @@ impl Panel {
                 ui.label("Наблюдение остановлено.");
             } else if latest.as_ref().is_some_and(|v| v.get("error").is_some()) {
                 ui.colored_label(
-                    Color32::LIGHT_RED,
+                    crate::chrome::colors().error,
                     "Планировщик остановлен из-за ошибки журнала.",
                 );
             } else {
@@ -893,7 +893,7 @@ impl Panel {
         let failed = latest.as_ref().is_some_and(|v| v.get("error").is_some());
         if failed {
             ui.colored_label(
-                Color32::LIGHT_RED,
+                crate::chrome::colors().error,
                 "Ошибка планировщика. Детали не содержат данных устройств.",
             );
         } else {

@@ -6,7 +6,7 @@
 //! Каждое изменение выполняется в транзакции и проверяет `updated_at`, чтобы
 //! не перезаписать профиль, изменённый в другом месте.
 
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, RichText};
 use rusqlite::{
     Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
 };
@@ -19,7 +19,6 @@ use std::{
 const BUSY_TIMEOUT: Duration = Duration::from_millis(500);
 const TABLE: &str = "cascade_profiles";
 const PROTOCOLS: [&str; 4] = ["vless_cascade", "http_proxy", "socks5_proxy", "direct"];
-const ACTIVE_COLOR: Color32 = Color32::from_rgb(82, 211, 162);
 
 /// Полная схема таблицы профилей совпадает с `desktop/network_store.py`.
 /// Создаётся только по явному действию «Сохранить» для нового профиля и
@@ -327,16 +326,7 @@ impl Profiles {
     fn content(&mut self, ui: &mut egui::Ui) {
         let mut reload = false;
         let mut create = false;
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(
-                    self.draft.is_none(),
-                    egui::Button::new("Добавить каскад…").fill(Color32::from_rgb(29, 92, 194)),
-                )
-                .clicked()
-            {
-                create = true;
-            }
+        super::chrome::toolbar(ui, |ui| {
             if let Some(row) = self
                 .rows
                 .iter()
@@ -362,7 +352,7 @@ impl Profiles {
                     self.notice = None;
                     self.error = None;
                 }
-                if ui.button("Удалить").clicked() {
+                if ui.add(super::chrome::destructive("Удалить")).clicked() {
                     self.pending = Some(Pending::Delete {
                         id: row.id.clone(),
                         name: row.name.clone(),
@@ -372,21 +362,22 @@ impl Profiles {
                     self.notice = None;
                     self.error = None;
                 }
-            } else {
-                for label in ["Редактировать…", "Сделать активным", "Удалить"]
-                {
-                    ui.add_enabled(false, egui::Button::new(label));
-                }
             }
-            if !self.loaded && ui.button("Загрузить").clicked() {
-                reload = true;
-            }
-            if ui
-                .add_enabled(self.loaded, egui::Button::new("Обновить"))
-                .clicked()
-            {
-                reload = true;
-            }
+            super::chrome::trailing(ui, |ui| {
+                create = ui
+                    .add_enabled(
+                        self.draft.is_none(),
+                        super::chrome::primary("Добавить каскад…"),
+                    )
+                    .clicked();
+                reload = ui
+                    .button(if self.loaded {
+                        "Обновить"
+                    } else {
+                        "Загрузить"
+                    })
+                    .clicked();
+            });
         });
         if reload {
             self.reload();
@@ -401,10 +392,10 @@ impl Profiles {
 
         ui.add_space(6.);
         if let Some(error) = &self.error {
-            ui.colored_label(Color32::LIGHT_RED, error);
+            ui.colored_label(crate::chrome::colors().error, error);
         }
         if let Some(notice) = &self.notice {
-            ui.colored_label(ACTIVE_COLOR, notice);
+            ui.colored_label(crate::chrome::colors().good, notice);
         }
 
         if !self.loaded && self.draft.is_none() {
@@ -437,7 +428,7 @@ impl Profiles {
                 }
                 self.draft_ui(ui);
                 if let Some(err) = &self.error {
-                    ui.colored_label(Color32::LIGHT_RED, err);
+                    ui.colored_label(crate::chrome::colors().error, err);
                 }
             });
         }
@@ -491,7 +482,10 @@ impl Profiles {
         ui.horizontal_wrapped(|ui| {
             ui.weak(format!("Профилей: {}", self.rows.len()));
             if let Some(active) = self.rows.iter().find(|row| row.is_active) {
-                ui.colored_label(ACTIVE_COLOR, format!("Активен: {}", active.name));
+                ui.colored_label(
+                    crate::chrome::colors().good,
+                    format!("Активен: {}", active.name),
+                );
             }
         });
         if let Some((id, edit)) = Self::table(ui, &self.rows, self.selected.as_deref()) {
@@ -524,7 +518,7 @@ impl Profiles {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(row.name.as_str()).strong().size(17.));
             if row.is_active {
-                ui.colored_label(ACTIVE_COLOR, "АКТИВЕН");
+                ui.colored_label(crate::chrome::colors().good, "АКТИВЕН");
             }
             ui.weak(format!("ID {}", row.id));
         });
@@ -640,11 +634,8 @@ impl Profiles {
                 });
             ui.checkbox(&mut draft.active, "Сделать активным каскадом по умолчанию");
             ui.add_space(6.);
-            ui.horizontal(|ui| {
-                if ui
-                    .add(egui::Button::new("Сохранить").fill(Color32::from_rgb(29, 92, 194)))
-                    .clicked()
-                {
+            super::chrome::trailing(ui, |ui| {
+                if ui.add(crate::chrome::primary("Сохранить")).clicked() {
                     save = true;
                 }
                 if ui.button("Отмена").clicked() {
@@ -750,12 +741,12 @@ impl Profiles {
         }
         let mut confirm = false;
         let mut cancel = false;
-        ui.horizontal(|ui| {
-            let label = match &pending {
-                Pending::Activate { .. } => "Активировать",
-                Pending::Delete { .. } => "Удалить",
+        super::chrome::trailing(ui, |ui| {
+            let button = match &pending {
+                Pending::Activate { .. } => super::chrome::primary("Активировать"),
+                Pending::Delete { .. } => super::chrome::destructive("Удалить"),
             };
-            if ui.button(label).clicked() {
+            if ui.add(button).clicked() {
                 confirm = true;
             }
             if ui.button("Отмена").clicked() {

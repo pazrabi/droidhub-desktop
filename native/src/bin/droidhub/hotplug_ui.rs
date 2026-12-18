@@ -166,7 +166,7 @@ impl Panel {
             }
         }
         if !self.error.is_empty() {
-            ui.colored_label(egui::Color32::LIGHT_RED, &self.error);
+            ui.colored_label(crate::chrome::colors().error, &self.error);
         }
         if let Some(v) = &self.result {
             if v["demo"] == true {

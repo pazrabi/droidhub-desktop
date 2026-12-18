@@ -169,7 +169,7 @@ impl Hub {
             return false;
         }
         if let Some(error) = self.error {
-            ui.colored_label(egui::Color32::LIGHT_RED, error);
+            ui.colored_label(crate::chrome::colors().error, error);
         }
         let Some(path) = self.path.as_ref() else {
             ui.label("Для работы с привязками подключите сервер DroidHub по HTTPS.");

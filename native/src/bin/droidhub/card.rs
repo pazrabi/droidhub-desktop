@@ -81,13 +81,16 @@ fn blocked(status: &str) -> Option<&'static str> {
 fn charge_label(value: Option<(u8, bool)>, muted: egui::Color32) -> (String, egui::Color32) {
     match value {
         None => ("—".into(), muted),
-        Some((level, true)) => (format!("{level}% · старые данные"), egui::Color32::GOLD),
+        Some((level, true)) => (
+            format!("{level}% · старые данные"),
+            crate::chrome::colors().warning,
+        ),
         Some((level, false)) => (
             format!("{level}%"),
             if level < 20 {
-                egui::Color32::LIGHT_RED
+                crate::chrome::colors().error
             } else {
-                egui::Color32::LIGHT_GREEN
+                crate::chrome::colors().good
             },
         ),
     }
@@ -194,6 +197,56 @@ impl Card {
         });
         !modal.inner && !modal.should_close() && park.page == 0
     }
+    pub(super) fn preview(&self, ui: &mut egui::Ui, park: &Park, allowed: bool) {
+        // The inspector reuses the grid texture, never opening a second USB stream.
+        egui::SidePanel::left("inspector-preview")
+            .exact_width(210.)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(egui::Frame::new())
+            .show_inside(ui, |ui| {
+                let rect = egui::Rect::from_center_size(
+                    ui.max_rect().center(),
+                    egui::vec2(196., ui.available_height().min(414.)),
+                );
+                ui.painter()
+                    .rect_filled(rect, 14., super::chrome::colors().inset);
+                ui.painter().rect_stroke(
+                    rect,
+                    14.,
+                    egui::Stroke::new(1_f32, super::chrome::colors().line),
+                    egui::StrokeKind::Inside,
+                );
+                let mut rows = park.rows.iter().filter(|r| r["serial"] == self.serial);
+                let row = rows.next();
+                let state = if rows.next().is_some() {
+                    "conflict"
+                } else {
+                    row.and_then(|r| r["status"].as_str()).unwrap_or("missing")
+                };
+                let tid = row
+                    .and_then(|r| r["transport"].as_str())
+                    .unwrap_or_default();
+                if allowed
+                    && park.error.is_none()
+                    && park
+                        .updated
+                        .is_some_and(|at| at.elapsed() < Duration::from_secs(5))
+                    && super::park_selection::valid(&park.rows, &self.serial, tid)
+                {
+                    if let Some(tile) = park.thumbnails.tile(&self.serial, tid) {
+                        let mut preview =
+                            ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(
+                                egui::Layout::centered_and_justified(egui::Direction::TopDown),
+                            ));
+                        preview.set_clip_rect(rect.intersect(ui.clip_rect()));
+                        tile.show(&mut preview);
+                        return;
+                    }
+                }
+                super::chrome::preview_hint(ui, rect, state, row.is_none());
+            });
+    }
     pub(super) fn docked(&mut self, ui: &mut egui::Ui, park: &mut Park, allowed: bool) -> bool {
         let mut close = false;
         let bottom = ui.max_rect().bottom();
@@ -260,7 +313,8 @@ impl Card {
         let check = hotkey(egui::Key::C);
         let screen_key = hotkey(egui::Key::S);
         let mut focus = false;
-        ui.horizontal_wrapped(|ui| {
+        let bottom = dock.as_ref().map(|(_, y)| *y);
+        ui.horizontal(|ui| {
             let name = if !alias.is_empty() {
                 &alias
             } else if self.model != "—" {
@@ -268,68 +322,70 @@ impl Card {
             } else {
                 &self.serial
             };
-            let width = (ui.available_width() - 148.).max(60.);
-            ui.allocate_ui_with_layout(
-                egui::vec2(width, 26.),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
+            crate::chrome::trailing(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 4.;
+                if let Some((close, _)) = dock {
+                    *close = ui
+                        .add_sized([26., 26.], egui::Button::new("×").frame(false))
+                        .on_hover_text("Закрыть карточку · Esc")
+                        .clicked();
+                }
+                if status != "conflict"
+                    && (ui
+                        .button(if self.editing {
+                            "Скрыть"
+                        } else {
+                            "Имя…"
+                        })
+                        .on_hover_text("Изменить имя · R")
+                        .clicked()
+                        || rename)
+                {
+                    self.editing = !self.editing;
+                    focus = self.editing;
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new(name).font(super::chrome::bold(ui, 18.)),
+                            egui::RichText::new(name).font(super::chrome::bold(ui, 16.5)),
                         )
                         .truncate(),
                     )
                     .on_hover_text(name);
-                },
-            );
+                });
+            });
+        });
+        ui.horizontal(|ui| {
             let (badge, color) = match self.activity {
-                _ if !allowed => ("Просмотр", egui::Color32::GRAY),
-                Activity::Idle => ("Свободен", egui::Color32::LIGHT_GREEN),
-                Activity::Running | Activity::Queued => ("Занят", egui::Color32::GOLD),
-                Activity::Unknown if self.checked.is_none() => ("Проверка…", egui::Color32::GRAY),
-                Activity::Unknown => ("Журнал недоступен", egui::Color32::GOLD),
+                _ if !allowed => ("Просмотр", crate::chrome::colors().muted),
+                Activity::Idle => ("Свободен", crate::chrome::colors().good),
+                Activity::Running | Activity::Queued => ("Занят", crate::chrome::colors().warning),
+                Activity::Unknown if self.checked.is_none() => {
+                    ("Проверка…", crate::chrome::colors().muted)
+                }
+                Activity::Unknown => ("Журнал недоступен", crate::chrome::colors().warning),
             };
 
-            if status != "conflict"
-                && (ui
-                    .button(if self.editing {
-                        "Скрыть"
-                    } else {
-                        "Имя…"
-                    })
-                    .on_hover_text("R")
-                    .clicked()
-                    || rename)
-            {
-                self.editing = !self.editing;
-                focus = self.editing;
-            }
-            ui.label(
-                egui::RichText::new(badge)
-                    .font(super::chrome::bold(ui, 12.))
-                    .color(color)
-                    .background_color(color.gamma_multiply(0.12)),
-            );
-        });
-        let bottom = dock.as_ref().map(|(_, y)| *y);
-        ui.horizontal(|ui| {
-            if let Some((close, _)) = dock {
-                let subtitle = format!("{} · {}", self.model, self.serial);
-                ui.allocate_ui_with_layout(
-                    egui::vec2(ui.available_width() - 32., 20.),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.add(egui::Label::new(egui::RichText::new(&subtitle).weak()).truncate())
-                            .on_hover_text(subtitle);
-                    },
+            crate::chrome::trailing(ui, |ui| {
+                crate::chrome::pill(
+                    ui,
+                    badge,
+                    color,
+                    crate::chrome::colors().control,
+                    crate::chrome::colors().line,
                 );
-                *close = ui
-                    .small_button("×")
-                    .on_hover_text("Закрыть карточку")
-                    .clicked();
-            } else {
-                ui.weak(format!("{} · {}", self.model, self.serial));
-            }
+                let subtitle = if alias.is_empty() {
+                    self.serial.clone()
+                } else {
+                    format!("{} · {}", self.model, self.serial)
+                };
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(&subtitle).small().weak()).truncate(),
+                    )
+                    .on_hover_text(subtitle);
+                });
+            });
         });
         if self.editing && status != "conflict" {
             ui.push_id(("card_alias", &self.serial), |ui| {
@@ -356,8 +412,8 @@ impl Card {
                 ui.weak("USB");
                 ui.colored_label(
                     match status {
-                        "ready" => egui::Color32::from_rgb(82, 211, 162),
-                        "unauthorized" | "conflict" => egui::Color32::GOLD,
+                        "ready" => crate::chrome::colors().good,
+                        "unauthorized" | "conflict" => crate::chrome::colors().warning,
                         _ => ui.visuals().weak_text_color(),
                     },
                     match status {
@@ -379,7 +435,7 @@ impl Card {
                 let hub = park.hub.card_status(&self.serial);
                 ui.colored_label(
                     if hub == "Недоступен" {
-                        egui::Color32::LIGHT_RED
+                        crate::chrome::colors().error
                     } else {
                         ui.visuals().text_color()
                     },
@@ -421,7 +477,7 @@ impl Card {
             Activity::Running => Some("Дождитесь завершения проверки телефона."),
             _ => None,
         }) {
-            ui.colored_label(egui::Color32::GOLD, reason);
+            ui.colored_label(crate::chrome::colors().warning, reason);
         }
         ui.separator();
         let current = park
@@ -433,20 +489,20 @@ impl Card {
                 .is_some_and(|t| t.elapsed() < Duration::from_secs(5));
         let enabled = allowed && idle && current && self.pending.is_none() && tid.is_some();
         if let Some(y) = bottom {
-            let reserve = if allowed { 152. } else { 103. };
+            let reserve = if allowed { 156. } else { 112. };
             ui.add_space((y - ui.cursor().top() - reserve).max(0.));
         }
         let width = ui.available_width();
         let screen = ui
             .vertical_centered(|ui| {
-                let mut button = egui::Button::new(
-                    egui::RichText::new("Открыть экран").font(super::chrome::bold(ui, 15.)),
+                let button = crate::chrome::primary_if(
+                    enabled,
+                    egui::RichText::new("Открыть экран").font(super::chrome::bold(ui, 14.)),
                 )
-                .min_size(egui::vec2(width, 31.));
-                if enabled {
-                    button = button.fill(egui::Color32::from_rgb(29, 92, 194));
-                }
-                ui.add_enabled(enabled, button).on_hover_text("S").clicked()
+                .min_size(egui::vec2(width, 32.));
+                ui.add_enabled(enabled, button)
+                    .on_hover_text("Открыть экран · S")
+                    .clicked()
             })
             .inner;
         let (scripts, network) = ui
@@ -454,7 +510,7 @@ impl Card {
                 let size = egui::vec2((width - ui.spacing().item_spacing.x) / 2., 30.);
                 let scripts = ui
                     .add_enabled(enabled, egui::Button::new("Проверить").min_size(size))
-                    .on_hover_text("C")
+                    .on_hover_text("Настроить проверку · C")
                     .clicked();
                 let network = ui
                     .add_enabled(enabled, egui::Button::new("Сеть…").min_size(size))
@@ -466,9 +522,7 @@ impl Card {
             .vertical_centered(|ui| {
                 ui.add_enabled(
                     row.is_some(),
-                    egui::Button::new("Экспорт отчёта…")
-                        .frame(false)
-                        .min_size(egui::vec2(width, 26.)),
+                    egui::Button::new("Экспорт отчёта…").min_size(egui::vec2(width, 28.)),
                 )
                 .on_hover_text("D · Открыть подготовку отчёта USB")
                 .clicked()
@@ -485,7 +539,7 @@ impl Card {
         let Some(tid) = tid else { return };
         if self.failed {
             ui.colored_label(
-                egui::Color32::GOLD,
+                crate::chrome::colors().warning,
                 "Не удалось обновить заряд. Проверьте подключение.",
             );
         }
@@ -555,17 +609,23 @@ mod tests {
     #[test]
     fn charge_follows_park_and_marks_old_measurements() {
         let mut park = Park::default();
-        let muted = egui::Color32::GRAY;
+        let muted = crate::chrome::colors().muted;
         park.marks.measured("A", "1", 19, Instant::now(), false);
         let display = |tid, hub| charge_label(park.marks.charge_value("A", tid, hub), muted);
-        assert_eq!(display("1", None), ("19%".into(), egui::Color32::LIGHT_RED));
+        assert_eq!(
+            display("1", None),
+            ("19%".into(), crate::chrome::colors().error)
+        );
         assert_eq!(
             display("2", None),
-            ("19% · старые данные".into(), egui::Color32::GOLD)
+            (
+                "19% · старые данные".into(),
+                crate::chrome::colors().warning
+            )
         );
         assert_eq!(
             display("2", Some(("20%", false))),
-            ("20%".into(), egui::Color32::LIGHT_GREEN)
+            ("20%".into(), crate::chrome::colors().good)
         );
         assert_eq!(charge_label(None, muted), ("—".into(), muted));
     }

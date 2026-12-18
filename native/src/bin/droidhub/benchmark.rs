@@ -201,9 +201,9 @@ fn park_with(rows: Vec<Value>) -> Park {
 fn headless_context() -> egui::Context {
     let ctx = egui::Context::default();
     let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = egui::Color32::from_rgb(24, 28, 36);
-    visuals.selection.bg_fill = egui::Color32::from_rgb(33, 82, 111);
-    visuals.widgets.noninteractive.fg_stroke.color = egui::Color32::from_rgb(223, 230, 240);
+    visuals.panel_fill = egui::Color32::from_gray(24);
+    visuals.selection.bg_fill = egui::Color32::from_gray(52);
+    visuals.widgets.noninteractive.fg_stroke.color = egui::Color32::from_gray(232);
     ctx.set_visuals(visuals);
     ctx.style_mut(|style| {
         style.spacing.item_spacing = egui::vec2(9., 7.);

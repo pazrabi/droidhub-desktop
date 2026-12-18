@@ -4,7 +4,7 @@
 //! `vless_template`, `notes`, `endpoint`, `http_proxy` и прочие поля с
 //! учётными данными в запросы не попадают.
 
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, RichText};
 use rusqlite::{Connection, OpenFlags};
 use std::{
     path::{Path, PathBuf},
@@ -204,9 +204,10 @@ fn check_ui(ui: &mut egui::Ui, c: &Cascade, check: &mut Option<Check>) {
     for node in &task.nodes {
         match node.result {
             Some(Ok(ms)) => ui.label(format!("{} · {ms} мс", node.label)),
-            Some(Err(error)) => {
-                ui.colored_label(Color32::GOLD, format!("{} · {error}", node.label))
-            }
+            Some(Err(error)) => ui.colored_label(
+                crate::chrome::colors().warning,
+                format!("{} · {error}", node.label),
+            ),
             None => ui.weak(format!("{} · подключение…", node.label)),
         };
     }
@@ -281,39 +282,14 @@ impl Network {
         let mut refresh = false;
         let active = self.snapshot.cascades.iter().find(|c| c.is_active);
         let mut scan = false;
-        super::chrome::surface().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new("Модуль сети и каскадов").font(super::chrome::bold(ui, 19.)),
-                );
-                let active_label = if allowed {
-                    active.map(|c| {
-                        let country = if c.expected_country.trim().is_empty() {
-                            "—"
-                        } else {
-                            c.expected_country.trim()
-                        };
-                        format!("{} ({country})", c.name)
-                    })
-                } else {
-                    demo_active.map(str::to_owned)
-                };
-                ui.weak(format!(
-                    "Активный каскад: {}",
-                    active_label.as_deref().unwrap_or("не выбран")
-                ));
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().interact_size.y = 31.;
+        super::chrome::toolbar(ui, |ui| {
+            ui.label(RichText::new("Сеть").font(super::chrome::bold(ui, 19.)));
+            super::chrome::trailing(ui, |ui| {
+                let can_scan_all = allowed && can_scan;
                 scan = ui
                     .add_enabled(
-                        allowed && can_scan,
-                        egui::Button::new(
-                            RichText::new("Проверить все телефоны")
-                                .font(super::chrome::bold(ui, 15.)),
-                        )
-                        .fill(Color32::from_rgb(29, 92, 194)),
+                        can_scan_all,
+                        crate::chrome::primary_if(can_scan_all, "Проверить все телефоны"),
                     )
                     .on_hover_text(
                         "Проверить сеть и внешний IP готовых USB-телефонов через api.country.is",
@@ -343,30 +319,42 @@ impl Network {
                     .clicked();
             });
         });
-        ui.add_space(7.);
-        ui.weak(if !allowed {
-            "Режим просмотра · проверка сети отключена."
-        } else if !can_scan {
-            "Нет доступных телефонов для новой проверки."
-        } else {
-            "Готово к проверке сети."
-        });
+        ui.add_space(4.);
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().button_padding = egui::vec2(13., 8.);
-            ui.visuals_mut().selection.bg_fill = Color32::from_gray(49);
-            for (tab, label) in [(false, "Телефоны"), (true, "Каскады и серверы")]
-            {
-                let color = Color32::from_gray(if self.cascades_tab == tab { 236 } else { 154 });
-                ui.selectable_value(
-                    &mut self.cascades_tab,
-                    tab,
-                    RichText::new(label)
-                        .font(super::chrome::bold(ui, 15.))
-                        .color(color),
-                );
-            }
+            let active_label = if allowed {
+                active.map(|c| {
+                    let country = if c.expected_country.trim().is_empty() {
+                        "—"
+                    } else {
+                        c.expected_country.trim()
+                    };
+                    format!("{} ({country})", c.name)
+                })
+            } else {
+                demo_active.map(str::to_owned)
+            };
+            ui.weak(format!(
+                "Активный каскад: {}",
+                active_label.as_deref().unwrap_or("не выбран")
+            ));
+            ui.separator();
+            ui.weak(if !allowed {
+                "Режим просмотра · проверка сети отключена."
+            } else if !can_scan {
+                "Нет доступных телефонов для новой проверки."
+            } else {
+                "Готово к проверке сети."
+            });
         });
-        ui.add_space(14.);
+        ui.add_space(8.);
+        ui.horizontal(|ui| {
+            super::chrome::segmented(
+                ui,
+                &mut self.cascades_tab,
+                &[(false, "Телефоны", None), (true, "Каскады и серверы", None)],
+            );
+        });
+        ui.add_space(10.);
         if refresh {
             if Path::new(&self.path) == default_path() && !default_path().is_file() {
                 self.clear_source();
@@ -389,7 +377,10 @@ impl Network {
             }
         }
         if let Some(error) = &self.error {
-            ui.colored_label(Color32::LIGHT_RED, "Не удалось прочитать базу сети");
+            ui.colored_label(
+                crate::chrome::colors().error,
+                "Не удалось прочитать базу сети",
+            );
             ui.weak(error);
         }
         if Path::new(&self.path) != default_path() {
@@ -464,7 +455,7 @@ impl Network {
                     chosen = Some(cascade.id.clone());
                 }
                 if cascade.is_active {
-                    ui.colored_label(Color32::from_rgb(82, 211, 162), "АКТИВЕН");
+                    ui.colored_label(crate::chrome::colors().good, "АКТИВЕН");
                 }
                 ui.monospace(&cascade.protocol);
                 if !cascade.expected_country.is_empty() {
@@ -576,7 +567,7 @@ impl Network {
                                     .chain(cascade.map(|c| c.updated_at.as_str()));
                                 if let Some(reason) = stale_reason(now, &state.checked_at, updates)
                                 {
-                                    ui.colored_label(Color32::GOLD, reason);
+                                    ui.colored_label(crate::chrome::colors().warning, reason);
                                 } else {
                                     ui.ctx().request_repaint_after(Duration::from_secs(1));
                                     if !expected.is_empty() && !state.country_code.is_empty() {
@@ -612,7 +603,7 @@ impl Network {
                     ui.label(country_label(state));
                     ui.weak(&state.checked_at);
                     if let Some(reason) = stale_reason(now, &state.checked_at, std::iter::empty()) {
-                        ui.colored_label(Color32::GOLD, reason);
+                        ui.colored_label(crate::chrome::colors().warning, reason);
                     } else {
                         ui.ctx().request_repaint_after(Duration::from_secs(1));
                     }
@@ -1042,8 +1033,24 @@ pub(super) fn empty_phones(ui: &mut egui::Ui, height: f32) {
                 "Интернет",
                 "Проверено",
             ]) {
-                col.weak(title);
+                col.label(
+                    RichText::new(title)
+                        .font(super::chrome::bold(col, 12.5))
+                        .color(crate::chrome::colors().muted),
+                );
             }
+        });
+        ui.add_space(4.);
+        ui.separator();
+        ui.add_space(((height - 140.) * 0.42).max(16.));
+        ui.vertical_centered(|ui| {
+            ui.label(
+                RichText::new("Нет результатов проверки")
+                    .font(super::chrome::bold(ui, 15.))
+                    .color(crate::chrome::colors().text),
+            );
+            ui.add_space(4.);
+            ui.weak("Результаты появятся после проверки подключённых телефонов.");
         });
     });
 }

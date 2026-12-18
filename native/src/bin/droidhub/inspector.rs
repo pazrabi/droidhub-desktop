@@ -113,33 +113,29 @@ impl Inspector {
         self.frames(ui, slots, names)
     }
     pub(crate) fn empty(ui: &mut egui::Ui) -> bool {
-        ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new("Экран телефона").font(super::super::chrome::bold(ui, 23.)),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_enabled(false, egui::Button::new("Закрыть экраны"));
-                ui.add_enabled(false, egui::Button::new("Отдельные окна").frame(false));
-            });
+        super::super::chrome::toolbar(ui, |ui| {
+            ui.label(egui::RichText::new("Просмотр").font(super::super::chrome::bold(ui, 19.)));
         });
-        ui.add_space(6.);
-        Self::default().panel(ui, &mut [], &[], false);
-        egui::Frame::new()
-            .fill(egui::Color32::from_gray(20))
-            .corner_radius(10)
-            .stroke(egui::Stroke::new(1_f32, egui::Color32::from_gray(45)))
+        ui.add_space(8.);
+        super::super::chrome::surface()
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
-                ui.add_space((ui.available_height() * 0.5 - 59.).max(0.));
+                ui.add_space((ui.available_height() * 0.45 - 64.).max(0.));
                 ui.vertical_centered(|ui| {
                     super::super::chrome::phone_icon(ui);
-                    ui.add_space(10.);
+                    ui.add_space(12.);
                     ui.label(
                         egui::RichText::new("Нет активного экрана")
-                            .font(super::super::chrome::bold(ui, 19.)),
+                            .font(super::super::chrome::bold(ui, 17.)),
                     );
+                    ui.add_space(4.);
                     ui.weak("Дважды нажмите на карточку телефона в Парке.");
-                    ui.button("В Парк").clicked()
+                    ui.add_space(12.);
+                    ui.add(
+                        super::super::chrome::primary("Выбрать телефон в Парке")
+                            .min_size(egui::vec2(204., 32.)),
+                    )
+                    .clicked()
                 })
                 .inner
             })
@@ -156,26 +152,30 @@ impl Inspector {
         egui::SidePanel::right("phone-actions")
             .exact_width(256.)
             .resizable(false)
+            .show_separator_line(false)
             .frame(
                 egui::Frame::new()
-                    .fill(ui.visuals().window_fill())
-                    .inner_margin(10),
+                    .fill(crate::chrome::colors().surface)
+                    .stroke(egui::Stroke::new(1_f32, crate::chrome::colors().line))
+                    .corner_radius(10)
+                    .inner_margin(12),
             )
             .show_inside(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("phone-tools")
                     .show(ui, |ui| {
-                        ui.label(
-                            egui::RichText::new(format!(
+                        crate::chrome::pill(
+                            ui,
+                            &format!(
                                 "Активное: {}",
                                 names
                                     .get(self.active)
                                     .map(String::as_str)
                                     .unwrap_or("не выбрано")
-                            ))
-                            .font(super::super::chrome::bold(ui, 13.))
-                            .color(egui::Color32::from_rgb(86, 150, 255))
-                            .background_color(egui::Color32::from_rgb(29, 44, 68)),
+                            ),
+                            crate::chrome::colors().accent,
+                            crate::chrome::colors().selected,
+                            crate::chrome::colors().line,
                         );
                         if ui
                             .add_enabled(
@@ -200,7 +200,7 @@ impl Inspector {
                             );
                             egui::Grid::new("phone-keys")
                                 .num_columns(3)
-                                .spacing([3., 4.])
+                                .spacing([5., 5.])
                                 .show(ui, |ui| {
                                     for (i, (label, k)) in [
                                         ("Назад", 4),
@@ -216,7 +216,7 @@ impl Inspector {
                                         if ui
                                             .add(
                                                 egui::Button::new(label)
-                                                    .min_size(egui::vec2(68., 26.)),
+                                                    .min_size(egui::vec2(73., 30.)),
                                             )
                                             .clicked()
                                         {
@@ -315,10 +315,10 @@ impl Inspector {
                         }
                         ui.horizontal(|ui| {
                             if v.started {
-                                if ui.button("Остановить").clicked() {
+                                if ui.add(crate::chrome::destructive("Остановить")).clicked() {
                                     v.stop();
                                 }
-                            } else if ui.button("Запустить").clicked() {
+                            } else if ui.add(crate::chrome::primary("Запустить")).clicked() {
                                 v.start();
                             }
                             ui.add_enabled_ui(!v.started, |ui| {
@@ -343,7 +343,7 @@ impl Inspector {
     ) -> Option<usize> {
         let mut closed = None;
         egui::Frame::new()
-            .fill(egui::Color32::from_gray(20))
+            .fill(crate::chrome::colors().inset)
             .inner_margin(10)
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());

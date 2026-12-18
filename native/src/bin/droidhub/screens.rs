@@ -304,7 +304,7 @@ impl Screens {
             }
         });
         if !self.message.is_empty() {
-            ui.colored_label(egui::Color32::LIGHT_RED, &self.message);
+            ui.colored_label(crate::chrome::colors().error, &self.message);
         }
         let mut retry = None;
         let mut cancel = None;
@@ -315,7 +315,7 @@ impl Screens {
                 for (serial, (tid, error)) in &self.failed {
                     ui.horizontal(|ui| {
                         ui.monospace(serial);
-                        ui.colored_label(egui::Color32::LIGHT_RED, error);
+                        ui.colored_label(crate::chrome::colors().error, error);
                         if ui.small_button("Повторить").clicked() {
                             retry = Some((serial.clone(), tid.clone()))
                         }
@@ -534,7 +534,10 @@ impl UsbTable {
         if !auto {
             ui.weak("Список на паузе. Для открытия окон включите автообновление. Контроль отключений продолжается.");
         } else if park.error.is_some() {
-            ui.colored_label(egui::Color32::GOLD, "Нет актуального списка ADB.");
+            ui.colored_label(
+                crate::chrome::colors().warning,
+                "Нет актуального списка ADB.",
+            );
         } else if rows.is_empty() {
             ui.weak("Нет подключённых устройств. Проверьте кабель и отладку по USB.");
         } else if allowed && paths.scrcpy.is_none() {

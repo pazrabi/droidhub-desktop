@@ -241,7 +241,7 @@ impl Hub {
             }
         }
         if let Some(e) = self.error {
-            ui.colored_label(egui::Color32::LIGHT_RED, e);
+            ui.colored_label(crate::chrome::colors().error, e);
         }
         let Some(last) = self.last else { return };
         ui.ctx().request_repaint_after(Duration::from_secs(1));
@@ -409,14 +409,17 @@ impl Inventory<'_> {
     }
     pub(super) fn linked(&self, ui: &mut egui::Ui, serial: &str) {
         if let Some(r) = self.merged.get(serial) {
-            ui.label(
-                egui::RichText::new("Hub")
-                    .small()
-                    .color(if r.online && !self.stale {
-                        egui::Color32::LIGHT_BLUE
-                    } else {
-                        egui::Color32::GRAY
-                    }),
+            let fg = if r.online && !self.stale {
+                crate::chrome::colors().accent
+            } else {
+                crate::chrome::colors().muted
+            };
+            crate::chrome::pill(
+                ui,
+                "Hub",
+                fg,
+                crate::chrome::colors().control,
+                crate::chrome::colors().line,
             )
             .on_hover_text(format!(
                 "{} · {} · {} · {}",

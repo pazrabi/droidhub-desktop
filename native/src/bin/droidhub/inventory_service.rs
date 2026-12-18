@@ -105,7 +105,7 @@ impl Panel {
                     Err(_)=>{ui.label("Снимок недоступен. Проверьте путь, права чтения и состояние ADB.");}
                 }
             }
-            if self.failed { ui.colored_label(egui::Color32::LIGHT_RED,"Не удалось завершить операцию."); }
+            if self.failed { ui.colored_label(crate::chrome::colors().error,"Не удалось завершить операцию."); }
         });
     }
 }

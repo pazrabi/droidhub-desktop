@@ -109,7 +109,7 @@ impl Background {
         }
         ui.ctx().request_repaint_after(Duration::from_secs(2));
         if let Some(e) = &self.error {
-            ui.colored_label(egui::Color32::LIGHT_RED, e);
+            ui.colored_label(crate::chrome::colors().error, e);
         }
         let active = match &self.state {
             Some(Ok(None)) => {
@@ -211,7 +211,7 @@ impl Background {
             }
             Some(Err(_)) => {
                 ui.colored_label(
-                    egui::Color32::LIGHT_RED,
+                    crate::chrome::colors().error,
                     "Не удалось проверить разрешение запуска монитора.",
                 );
             }

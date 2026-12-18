@@ -6,7 +6,7 @@
 //! сохранении, удалении и закрытии раздела.
 
 use droidhub_core::vault::{self, DemoVault};
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, RichText};
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::path::Path;
@@ -166,6 +166,7 @@ fn private_field(
         egui::TextEdit::singleline(value)
             .id(id)
             .password(!revealed)
+            .margin(egui::Margin::symmetric(8, 5))
             .desired_width(width),
     )
     .changed()
@@ -302,16 +303,15 @@ impl Editor {
     }
     fn browser(&mut self, ui: &mut egui::Ui, store: Option<Store<'_>>) {
         let mut action = None;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Хранилище").font(super::chrome::bold(ui, 23.)));
+        super::chrome::toolbar(ui, |ui| {
+            ui.label(RichText::new("Хранилище").font(super::chrome::bold(ui, 19.)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let can_create =
+                    store.is_some() && self.loaded && matches!(self.filter, Filter::Folder(_));
                 if ui
                     .add_enabled(
-                        store.is_some() && self.loaded && matches!(self.filter, Filter::Folder(_)),
-                        egui::Button::new(
-                            RichText::new("Новая запись").font(super::chrome::bold(ui, 15.)),
-                        )
-                        .fill(Color32::from_rgb(29, 92, 194)),
+                        can_create,
+                        crate::chrome::primary_if(can_create, "Новая запись"),
                     )
                     .clicked()
                 {
@@ -333,24 +333,24 @@ impl Editor {
         if matches!(store, Some(Store::Demo(_))) {
             ui.weak("Демо · используйте только вымышленные данные. Записи исчезнут при закрытии приложения.");
         }
-        ui.add_space(12.);
+        ui.add_space(10.);
         ui.spacing_mut().item_spacing.x = 10.;
         let width = ui.available_width();
-        let height = (ui.available_height() - 65.).max(330.);
+        let height = (ui.available_height() - 62.).max(320.);
         let panel = egui::Frame::new()
-            .fill(Color32::from_gray(36))
-            .inner_margin(10)
-            .corner_radius(8);
+            .fill(crate::chrome::colors().surface)
+            .stroke(egui::Stroke::new(1_f32, crate::chrome::colors().line))
+            .inner_margin(12)
+            .corner_radius(10);
         let mut filter = self.filter;
         ui.horizontal_top(|ui| {
             panel.show(ui, |ui| {
                 ui.vertical(|ui| {
-                    ui.set_width((width * 0.22 - 20.).clamp(128., 150.));
+                    ui.set_width((width * 0.22 - 20.).clamp(128., 156.));
                     ui.set_min_height(height);
-                    ui.label(RichText::new("Папки").font(super::chrome::bold(ui, 16.)));
-                    ui.spacing_mut().interact_size.y = 29.;
-                    ui.visuals_mut().selection.bg_fill = Color32::from_gray(49);
-                    ui.visuals_mut().selection.stroke.color = Color32::from_gray(236);
+                    ui.label(RichText::new("Папки").font(super::chrome::bold(ui, 14.5)));
+                    ui.add_space(4.);
+                    ui.spacing_mut().interact_size.y = 28.;
                     let counts = folder_counts(&self.entries);
                     let caption = |s: &str, n: usize| {
                         RichText::new(if self.loaded {
@@ -358,7 +358,7 @@ impl Editor {
                         } else {
                             s.to_owned()
                         })
-                        .size(16.)
+                        .size(13.5)
                     };
                     let proxy = FOLDERS.len() - 1;
                     ui.selectable_value(
@@ -428,22 +428,9 @@ impl Editor {
                         ui.label(
                             RichText::new("Выберите запись").font(super::chrome::bold(ui, 19.)),
                         );
-                        let (rect, _) = ui.allocate_exact_size(
-                            egui::vec2(ui.available_width(), height - 70.),
-                            egui::Sense::hover(),
-                        );
-                        ui.painter().rect_filled(rect, 7., Color32::from_gray(20));
-                        ui.horizontal_wrapped(|ui| {
-                            for label in ["Скрыть", "Изменить", "Копировать ID"]
-                            {
-                                ui.add_enabled(false, egui::Button::new(label));
-                            }
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.add_enabled(false, egui::Button::new("Удалить"));
-                                },
-                            );
+                        ui.add_space((height * 0.4 - 55.).max(0.));
+                        ui.vertical_centered(|ui| {
+                            ui.weak("Здесь появятся данные выбранной записи.");
                         });
                     }
                 })
@@ -455,20 +442,30 @@ impl Editor {
         };
         self.status(ui);
         if self.editing {
-            let modal = egui::Modal::new("vault-editor".into()).show(ui.ctx(), |ui| {
-                ui.set_width(550.);
-                if matches!(store, Store::Demo(_)) {
-                    ui.strong("Демо · не вводите настоящие пароли и адреса прокси.");
-                }
-                egui::ScrollArea::vertical()
-                    .id_salt(("vault-fields", self.generation))
-                    .max_height((ui.ctx().screen_rect().height() - 150.).max(100.))
-                    .show(ui, |ui| self.form(ui, &mut action));
-                if self.message.as_ref().is_some_and(|(error, _)| *error) {
-                    self.status(ui);
-                }
-                self.form_buttons(ui, &mut action);
-            });
+            let modal = crate::chrome::modal("vault-editor")
+                .frame(
+                    egui::Frame::window(&ui.ctx().style())
+                        .fill(crate::chrome::colors().surface)
+                        .inner_margin(18),
+                )
+                .show(ui.ctx(), |ui| {
+                    ui.set_width((ui.ctx().screen_rect().width() - 64.).clamp(420., 540.));
+                    if matches!(store, Store::Demo(_)) {
+                        ui.colored_label(
+                            crate::chrome::colors().warning,
+                            "Демо · не вводите настоящие пароли и адреса прокси.",
+                        );
+                        ui.add_space(4.);
+                    }
+                    egui::ScrollArea::vertical()
+                        .id_salt(("vault-fields", self.generation))
+                        .max_height((ui.ctx().screen_rect().height() - 150.).max(100.))
+                        .show(ui, |ui| self.form(ui, &mut action));
+                    if self.message.as_ref().is_some_and(|(error, _)| *error) {
+                        self.status(ui);
+                    }
+                    self.form_buttons(ui, &mut action);
+                });
             if modal.backdrop_response.clicked() && action.is_none() {
                 action = Some(self.cancel_action());
             }
@@ -501,7 +498,7 @@ impl Editor {
             ]
         };
         egui::Frame::new()
-            .fill(Color32::from_gray(20))
+            .fill(crate::chrome::colors().inset)
             .inner_margin(8)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -543,7 +540,7 @@ impl Editor {
             {
                 *revealed = !*revealed;
             }
-            if ui.button("Изменить").clicked() {
+            if ui.add(super::chrome::primary("Изменить")).clicked() {
                 self.editing = true;
                 self.focus_title = true;
                 *revealed = false;
@@ -561,6 +558,8 @@ impl Editor {
                 }
             }
         });
+        ui.add_space(6.);
+        ui.separator();
         self.delete_controls(ui, action);
     }
 
@@ -749,12 +748,18 @@ impl Editor {
         } else {
             "Новая запись"
         };
-        ui.heading(format!("{} · {caption}", FOLDERS[self.folder].1));
+        ui.label(
+            RichText::new(format!("{} · {caption}", FOLDERS[self.folder].1))
+                .font(super::chrome::bold(ui, 17.)),
+        );
+        ui.add_space(4.);
         ui.separator();
+        ui.add_space(6.);
         let field_width = (ui.available_width() - 175.).clamp(120., 350.);
+        let secret_width = (field_width - 84.).max(90.);
         egui::Grid::new(("vault-form", self.generation))
             .num_columns(2)
-            .spacing([8.0, 6.0])
+            .spacing([10.0, 8.0])
             .show(ui, |ui| {
                 ui.label("Папка");
                 if self.current.is_some() {
@@ -777,6 +782,7 @@ impl Editor {
                 ui.label("Название");
                 let title = ui.add(
                     egui::TextEdit::singleline(&mut *self.title)
+                        .margin(egui::Margin::symmetric(8, 5))
                         .hint_text("Название записи")
                         .desired_width(field_width),
                 );
@@ -788,35 +794,68 @@ impl Editor {
 
                 if FOLDERS[self.folder].0 == "proxy" {
                     ui.label("Ссылка или host:port");
-                    self.dirty |= private_field(
-                        ui,
-                        self.generation,
-                        &mut self.proxy_url,
-                        self.reveal_proxy,
-                        field_width,
-                    );
+                    ui.horizontal(|ui| {
+                        self.dirty |= private_field(
+                            ui,
+                            self.generation,
+                            &mut self.proxy_url,
+                            self.reveal_proxy,
+                            secret_width,
+                        );
+                        if ui
+                            .add(
+                                egui::Button::new(if self.reveal_proxy {
+                                    "Скрыть"
+                                } else {
+                                    "Показать"
+                                })
+                                .min_size(egui::vec2(76., 26.)),
+                            )
+                            .clicked()
+                        {
+                            self.reveal_proxy = !self.reveal_proxy;
+                        }
+                    });
                     ui.end_row();
                 } else {
                     ui.label("Логин или email");
                     self.dirty |= ui
                         .add(
-                            egui::TextEdit::singleline(&mut *self.login).desired_width(field_width),
+                            egui::TextEdit::singleline(&mut *self.login)
+                                .margin(egui::Margin::symmetric(8, 5))
+                                .desired_width(field_width),
                         )
                         .changed();
                     ui.end_row();
                     ui.label("Пароль");
-                    self.dirty |= private_field(
-                        ui,
-                        self.generation,
-                        &mut self.password,
-                        self.reveal_password,
-                        field_width,
-                    );
+                    ui.horizontal(|ui| {
+                        self.dirty |= private_field(
+                            ui,
+                            self.generation,
+                            &mut self.password,
+                            self.reveal_password,
+                            secret_width,
+                        );
+                        if ui
+                            .add(
+                                egui::Button::new(if self.reveal_password {
+                                    "Скрыть"
+                                } else {
+                                    "Показать"
+                                })
+                                .min_size(egui::vec2(76., 26.)),
+                            )
+                            .clicked()
+                        {
+                            self.reveal_password = !self.reveal_password;
+                        }
+                    });
                     ui.end_row();
                     ui.label("Почта для восстановления");
                     self.dirty |= ui
                         .add(
                             egui::TextEdit::singleline(&mut *self.recovery_email)
+                                .margin(egui::Margin::symmetric(8, 5))
                                 .desired_width(field_width),
                         )
                         .changed();
@@ -825,32 +864,17 @@ impl Editor {
                     self.dirty |= ui
                         .add(
                             egui::TextEdit::singleline(&mut *self.profile_url)
+                                .margin(egui::Margin::symmetric(8, 5))
                                 .desired_width(field_width),
                         )
                         .changed();
                     ui.end_row();
                 }
-                ui.label("");
-                let revealed = if FOLDERS[self.folder].0 == "proxy" {
-                    &mut self.reveal_proxy
-                } else {
-                    &mut self.reveal_password
-                };
-                if ui
-                    .button(if *revealed {
-                        "Скрыть"
-                    } else {
-                        "Показать"
-                    })
-                    .clicked()
-                {
-                    *revealed = !*revealed;
-                }
-                ui.end_row();
                 ui.label("Заметки");
                 self.dirty |= ui
                     .add(
                         egui::TextEdit::multiline(&mut *self.notes)
+                            .margin(egui::Margin::symmetric(8, 5))
                             .desired_rows(4)
                             .desired_width(field_width),
                     )
@@ -871,19 +895,18 @@ impl Editor {
     }
 
     fn form_buttons(&self, ui: &mut egui::Ui, action: &mut Option<Action>) {
-        ui.horizontal(|ui| {
-            if ui
-                .add(egui::Button::new("Сохранить").fill(Color32::from_rgb(29, 92, 194)))
-                .clicked()
-            {
-                *action = Some(Action::Save);
-            }
-            if ui.button("Отмена").clicked() {
-                *action = Some(self.cancel_action());
-            }
+        super::chrome::toolbar(ui, |ui| {
             if self.dirty {
                 ui.weak("Есть несохранённые изменения.");
             }
+            super::chrome::trailing(ui, |ui| {
+                if ui.add(crate::chrome::primary("Сохранить")).clicked() {
+                    *action = Some(Action::Save);
+                }
+                if ui.button("Отмена").clicked() {
+                    *action = Some(self.cancel_action());
+                }
+            });
         });
     }
     fn delete_controls(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
@@ -891,17 +914,23 @@ impl Editor {
             if self.confirm_delete {
                 ui.horizontal_wrapped(|ui| {
                     ui.colored_label(
-                        Color32::LIGHT_RED,
+                        crate::chrome::colors().error,
                         "Удалить запись без возможности восстановления?",
                     );
-                    if ui.button("Удалить навсегда").clicked() {
+                    if ui
+                        .add(super::chrome::destructive("Удалить навсегда"))
+                        .clicked()
+                    {
                         *action = Some(Action::Delete);
                     }
                     if ui.button("Отмена").clicked() {
                         *action = Some(Action::CancelDelete);
                     }
                 });
-            } else if ui.button("Удалить").clicked() {
+            } else if ui
+                .add(super::chrome::destructive("Удалить").frame(false))
+                .clicked()
+            {
                 self.confirm_delete = true;
             }
         }
@@ -1234,9 +1263,9 @@ impl Editor {
     fn status(&self, ui: &mut egui::Ui) {
         if let Some((error, text)) = &self.message {
             ui.label(RichText::new(text.as_str()).small().color(if *error {
-                Color32::LIGHT_RED
+                crate::chrome::colors().error
             } else {
-                Color32::LIGHT_GREEN
+                crate::chrome::colors().good
             }));
         }
     }

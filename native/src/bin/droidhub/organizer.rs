@@ -11,7 +11,7 @@
 //! содержимое сверяется со снимком, чтобы не затереть чужие правки.
 //! Повреждённый файл никогда не перезаписывается автоматически.
 
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, RichText};
 use serde_json::{Map, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -182,11 +182,13 @@ impl Organizer {
         {
             self.chosen_group = None;
         }
-        ui.horizontal_wrapped(|ui| {
+        ui.horizontal(|ui| {
             let names: Vec<String> = self.state.groups.keys().cloned().collect();
             let mut chosen = self.filter.clone();
+            let combo_w = (ui.available_width() - 96.).clamp(96., 160.);
             egui::ComboBox::from_id_salt("organizer-filter")
-                .width(160.0)
+                .width(combo_w)
+                .truncate()
                 .selected_text(self.filter.as_deref().unwrap_or(ALL_DEVICES))
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut chosen, None, ALL_DEVICES);
@@ -213,9 +215,9 @@ impl Organizer {
         });
         if let Some((error, text)) = &self.message {
             ui.label(RichText::new(text.as_str()).small().color(if *error {
-                Color32::LIGHT_RED
+                crate::chrome::colors().error
             } else {
-                Color32::LIGHT_GREEN
+                crate::chrome::colors().good
             }));
         }
         self.manage(ui.ctx(), selected, marks);
@@ -267,9 +269,9 @@ impl Organizer {
         });
         if let Some((error, text)) = &self.edit_message {
             ui.label(RichText::new(text.as_str()).small().color(if *error {
-                Color32::LIGHT_RED
+                crate::chrome::colors().error
             } else {
-                Color32::LIGHT_GREEN
+                crate::chrome::colors().good
             }));
         }
     }
@@ -548,10 +550,13 @@ impl Organizer {
             });
         }
         if self.path.is_none() {
-            ui.colored_label(Color32::GOLD, "В памяти");
+            ui.colored_label(crate::chrome::colors().warning, "В памяти");
         }
         if let Some(error) = self.corrupt.clone() {
-            ui.colored_label(Color32::LIGHT_RED, format!("Файл повреждён: {error}"));
+            ui.colored_label(
+                crate::chrome::colors().error,
+                format!("Файл повреждён: {error}"),
+            );
             if ui.button("Перечитать").clicked() {
                 self.reload();
             }
@@ -693,9 +698,9 @@ impl Organizer {
         let Some(name) = self.chosen_group.clone() else {
             if let Some((error, text)) = &self.message {
                 ui.label(RichText::new(text.as_str()).small().color(if *error {
-                    Color32::LIGHT_RED
+                    crate::chrome::colors().error
                 } else {
-                    Color32::LIGHT_GREEN
+                    crate::chrome::colors().good
                 }));
             }
             ui.weak("Выберите группу или создайте новую.");
@@ -798,8 +803,11 @@ impl Organizer {
         ui.separator();
         if self.confirm_delete.as_deref() == Some(name.as_str()) {
             ui.horizontal(|ui| {
-                ui.colored_label(Color32::LIGHT_RED, format!("Удалить группу «{name}»?"));
-                if ui.button("Удалить").clicked() {
+                ui.colored_label(
+                    crate::chrome::colors().error,
+                    format!("Удалить группу «{name}»?"),
+                );
+                if ui.add(crate::chrome::destructive("Удалить")).clicked() {
                     match self.delete_group(&name) {
                         Ok(()) => {
                             if self.filter.as_deref() == Some(name.as_str()) {
@@ -816,16 +824,19 @@ impl Organizer {
                     self.confirm_delete = None;
                 }
             });
-        } else if ui.button("Удалить группу").clicked() {
+        } else if ui
+            .add(crate::chrome::destructive("Удалить группу"))
+            .clicked()
+        {
             self.replacement = None;
             self.confirm_delete = Some(name.clone());
         }
 
         if let Some((error, text)) = &self.message {
             ui.label(RichText::new(text.as_str()).small().color(if *error {
-                Color32::LIGHT_RED
+                crate::chrome::colors().error
             } else {
-                Color32::LIGHT_GREEN
+                crate::chrome::colors().good
             }));
         }
     }
