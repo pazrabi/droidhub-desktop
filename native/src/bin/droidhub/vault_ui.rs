@@ -66,6 +66,20 @@ impl Filter {
         included && (query.is_empty() || entry.search_title.contains(query))
     }
 }
+fn row_destination(index: usize, len: usize, page: usize, key: egui::Key) -> usize {
+    use egui::Key::*;
+    let last = len.saturating_sub(1);
+    match key {
+        ArrowDown => index.saturating_add(1).min(last),
+        ArrowUp => index.saturating_sub(1),
+        PageDown => index.saturating_add(page.max(1)).min(last),
+        PageUp => index.saturating_sub(page.max(1)),
+        Home => 0,
+        End => last,
+        _ => index,
+    }
+}
+
 fn folder_counts(entries: &[Entry]) -> [usize; FOLDERS.len()] {
     let mut counts = [0; FOLDERS.len()];
     for entry in entries {
@@ -83,6 +97,7 @@ struct Current {
 enum Action {
     Reload,
     Select(String),
+    Navigate(String),
     Edit(String),
     New,
     Folder(usize),
@@ -105,6 +120,8 @@ pub struct Editor {
     accounts_collapsed: bool,
     focus_title: bool,
     scroll_to_current: bool,
+    focus_row: bool,
+    previous_selection: Option<String>,
     editing: bool,
     entries: Vec<Entry>,
     loaded: bool,
@@ -244,10 +261,7 @@ impl Editor {
             return;
         }
         if escape && self.editing {
-            let action = self
-                .current
-                .as_ref()
-                .map_or(Action::Clear, |c| Action::Select(c.id.clone()));
+            let action = self.cancel_action();
             self.apply(action, store, ui.ctx());
             return;
         }
@@ -450,11 +464,7 @@ impl Editor {
                 self.form_buttons(ui, &mut action);
             });
             if modal.backdrop_response.clicked() && action.is_none() {
-                action = Some(
-                    self.current
-                        .as_ref()
-                        .map_or(Action::Clear, |c| Action::Select(c.id.clone())),
-                );
+                action = Some(self.cancel_action());
             }
         }
         if let Some(action) = action {
@@ -651,14 +661,27 @@ impl Editor {
             .interact_size
             .y
             .max(ui.text_style_height(&egui::TextStyle::Body));
+        let pitch = height + ui.spacing().item_spacing.y;
+        let viewport = ui
+            .available_height()
+            .clamp(height, MAX_LIST_HEIGHT.max(height));
+        let page = (viewport / pitch) as usize;
         if std::mem::take(&mut self.scroll_to_current) {
             if let Some(index) = visible.iter().position(|e| Some(e.id.as_str()) == current) {
+                let id = ui.make_persistent_id(egui::Id::new("vault-entries"));
+                let offset = egui::scroll_area::State::load(ui.ctx(), id)
+                    .unwrap_or_default()
+                    .offset
+                    .y;
+                let top = index as f32 * pitch;
                 list = list
-                    .vertical_scroll_offset(index as f32 * (height + ui.spacing().item_spacing.y));
+                    .vertical_scroll_offset(offset.clamp((top + height - viewport).max(0.), top));
             }
         }
+        let focus_row = std::mem::take(&mut self.focus_row);
         list.show_rows(ui, height, visible.len(), |ui, range| {
-            for entry in &visible[range] {
+            for index in range {
+                let entry = visible[index];
                 ui.push_id(&entry.id, |ui| {
                     ui.horizontal(|ui| {
                         let title = egui::Button::selectable(
@@ -667,6 +690,36 @@ impl Editor {
                         )
                         .truncate();
                         let response = ui.add(title).on_hover_text(&entry.title);
+                        if focus_row && current == Some(entry.id.as_str()) {
+                            response.request_focus();
+                        }
+                        if response.has_focus()
+                            && !self.editing
+                            && !egui::Popup::is_any_open(ui.ctx())
+                        {
+                            ui.memory_mut(|m| {
+                                m.set_focus_lock_filter(
+                                    response.id,
+                                    egui::EventFilter {
+                                        vertical_arrows: true,
+                                        ..Default::default()
+                                    },
+                                )
+                            });
+                            let next = ui.input_mut(|input| {
+                                use egui::Key::*;
+                                [ArrowDown, ArrowUp, Home, End, PageDown, PageUp]
+                                    .into_iter()
+                                    .find(|&key| input.consume_key(egui::Modifiers::NONE, key))
+                                    .map(|key| row_destination(index, visible.len(), page, key))
+                            });
+                            if let Some(next) = next {
+                                if next != index {
+                                    *action = Some(Action::Navigate(visible[next].id.clone()));
+                                }
+                                return;
+                            }
+                        }
                         if response.double_clicked()
                             || (response.has_focus()
                                 && ui.input(|i| i.key_pressed(egui::Key::Enter)))
@@ -803,6 +856,14 @@ impl Editor {
         }
     }
 
+    fn cancel_action(&self) -> Action {
+        self.current
+            .as_ref()
+            .map(|c| &c.id)
+            .or(self.previous_selection.as_ref())
+            .map_or(Action::Clear, |id| Action::Select(id.clone()))
+    }
+
     fn form_buttons(&self, ui: &mut egui::Ui, action: &mut Option<Action>) {
         ui.horizontal(|ui| {
             if ui
@@ -812,11 +873,7 @@ impl Editor {
                 *action = Some(Action::Save);
             }
             if ui.button("Отмена").clicked() {
-                *action = Some(
-                    self.current
-                        .as_ref()
-                        .map_or(Action::Clear, |c| Action::Select(c.id.clone())),
-                );
+                *action = Some(self.cancel_action());
             }
             if self.dirty {
                 ui.weak("Есть несохранённые изменения.");
@@ -869,6 +926,7 @@ impl Editor {
                 action,
                 Action::New
                     | Action::Select(_)
+                    | Action::Navigate(_)
                     | Action::Edit(_)
                     | Action::Clear
                     | Action::Folder(_)
@@ -900,12 +958,25 @@ impl Editor {
                 }
                 Err(error) => self.message = Some((true, error)),
             },
+            Action::Navigate(id) => match self.load(store, &id) {
+                Ok(()) => {
+                    self.message = None;
+                    self.focus_row = true;
+                    self.scroll_to_current = true;
+                }
+                Err(error) => {
+                    self.mask();
+                    self.message = Some((true, error));
+                }
+            },
             Action::Select(id) => match self.load(store, &id) {
                 Ok(()) => self.message = None,
                 Err(error) => self.message = Some((true, error)),
             },
             Action::New => {
+                let previous = self.current.as_ref().map(|c| c.id.clone());
                 self.clear_form();
+                self.previous_selection = previous;
                 self.editing = true;
                 self.focus_title = true;
                 self.message = None;
@@ -1064,11 +1135,31 @@ impl Editor {
         match result {
             Ok(id) => {
                 self.filter = Filter::Folder(self.folder);
-                self.query.zeroize();
-                match self.reload(store).and_then(|_| self.load(store, &id)) {
-                    Ok(()) => {
-                        self.scroll_to_current = true;
-                        self.message = Some((false, "Запись сохранена.".into()));
+                let query = Zeroizing::new(self.query.trim().to_lowercase());
+                let result = self.reload(store).and_then(|_| {
+                    let entry = self
+                        .entries
+                        .iter()
+                        .find(|e| e.id == id)
+                        .ok_or_else(|| "Запись больше не найдена.".to_owned())?;
+                    if !self.filter.matches(entry, &query) {
+                        return Ok(false);
+                    }
+                    self.load(store, &id)?;
+                    Ok(true)
+                });
+                match result {
+                    Ok(visible) => {
+                        self.scroll_to_current = visible;
+                        self.message = Some((
+                            false,
+                            if visible {
+                                "Запись сохранена."
+                            } else {
+                                "Запись сохранена. Очистите поиск, чтобы увидеть её."
+                            }
+                            .into(),
+                        ));
                     }
                     Err(error) => {
                         self.message = Some((
@@ -1112,6 +1203,8 @@ impl Editor {
 
     fn clear_form(&mut self) {
         self.current = None;
+        self.previous_selection = None;
+        self.focus_row = false;
         self.leave = None;
         self.editing = false;
         self.focus_title = false;
@@ -1472,4 +1565,98 @@ fn demo_vault_rolls_back_invalid_and_stale_changes() {
         demo.list().unwrap(),
         json!({"entries":[{"id":id,"folder":"Google","title":"B"}]})
     );
+}
+
+#[test]
+fn filtered_save_and_cancel_restore_only_matching_details() {
+    let demo = RefCell::new(DemoVault::default());
+    let store = Store::Demo(&demo);
+    let ctx = egui::Context::default();
+    let mut e = Editor::default();
+    e.reload(store).unwrap();
+    e.filter = Filter::Folder(0);
+    e.query.push_str("  еСт ");
+    e.apply(Action::New, store, &ctx);
+    e.title.push_str("Тест");
+    e.login.push_str("test@example.invalid");
+    e.apply(Action::Save, store, &ctx);
+    let id = e.current.as_ref().unwrap().id.clone();
+    assert_eq!(e.query.as_str(), "  еСт ");
+    e.apply(Action::New, store, &ctx);
+    assert!(e.current.is_none() && e.login.is_empty());
+    e.dirty = true;
+    e.apply(e.cancel_action(), store, &ctx);
+    let action = e.pending.take().unwrap();
+    e.clear_form();
+    e.apply(action, store, &ctx);
+    assert_eq!(e.current.as_ref().unwrap().id, id);
+    assert!(!e.editing && !e.reveal_password);
+    e.apply(Action::Edit(id.clone()), store, &ctx);
+    e.title.clear();
+    e.title.push_str("Другое");
+    e.apply(Action::Save, store, &ctx);
+    assert!(e.current.is_none() && e.login.is_empty() && !e.editing);
+    assert_eq!(e.query.as_str(), "  еСт ");
+    assert_eq!(demo.borrow().get(&id).unwrap()["title"], "Другое");
+}
+
+#[test]
+fn keyboard_moves_through_search_results_and_enter_opens_selected_entry() {
+    use egui::Key::*;
+    assert_eq!(row_destination(0, 3, 10, ArrowUp), 0);
+    assert_eq!(row_destination(2, 3, 10, ArrowDown), 2);
+    assert_eq!(row_destination(0, 23, 10, PageDown), 10);
+    assert_eq!(row_destination(3, 23, 10, PageUp), 0);
+    let demo = RefCell::new(DemoVault::default());
+    let store = Store::Demo(&demo);
+    let ctx = egui::Context::default();
+    let mut e = Editor::default();
+    e.reload(store).unwrap();
+    e.filter = Filter::Folder(0);
+    for title in ["A test", "B hidden", "C test", "D test"] {
+        e.apply(Action::New, store, &ctx);
+        e.title.push_str(title);
+        e.login.push_str("test@example.invalid");
+        e.apply(Action::Save, store, &ctx);
+    }
+    e.query.push_str("test");
+    e.focus_row = true;
+    let frame = |e: &mut Editor, key: Option<egui::Key>| {
+        let events = key
+            .into_iter()
+            .map(|key| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            })
+            .collect();
+        let _ = ctx.run(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| e.show(ui, store));
+            },
+        );
+    };
+    frame(&mut e, None);
+    frame(&mut e, None);
+    for (key, title) in [
+        (Home, "A test"),
+        (ArrowDown, "C test"),
+        (End, "D test"),
+        (ArrowUp, "C test"),
+        (Enter, "C test"),
+    ] {
+        e.reveal_password = true;
+        frame(&mut e, Some(key));
+        assert_eq!(e.title.as_str(), title, "{key:?}");
+        assert!(!e.reveal_password);
+        frame(&mut e, None);
+        frame(&mut e, None);
+    }
+    assert!(e.editing);
 }
