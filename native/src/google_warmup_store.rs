@@ -1,0 +1,1427 @@
+//! Хранилище многодневных планов прогрева Google и чекпоинтов ручного подтверждения.
+
+use chrono::{DateTime, Duration, Local, SecondsFormat, TimeZone, Utc};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{Duration as StdDuration, Instant};
+
+const READ_ERROR: &str = "Не удалось прочитать сохранённые многодневные планы.";
+const FORMAT_ERROR: &str = "Формат сохранённых многодневных планов не распознан.";
+const SAVE_ERROR: &str = "Не удалось сохранить многодневный план. Повторите позже.";
+const INVALID_ERROR: &str = "Сохранённый многодневный план содержит некорректные данные.";
+const CHECKPOINT_WRITE_ERROR: &str = "Не удалось сохранить чекпоинт.";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DayWarmupRule {
+    pub day: u32,
+    pub phase: &'static str,
+    pub search_count: u32,
+    pub scroll_cycles: u32,
+    pub session_minutes: u32,
+    pub visit_news: bool,
+    pub visit_youtube: bool,
+    pub visit_maps: bool,
+    pub require_login_flow: bool,
+    pub visit_gmail: bool,
+    pub visit_play_store: bool,
+}
+
+pub fn get_day_rule(day: u32, target_days: u32) -> DayWarmupRule {
+    let clamped_day = day.clamp(1, target_days.max(1));
+    if clamped_day == 1 {
+        return DayWarmupRule {
+            day: 1,
+            phase: "day1_init",
+            search_count: 2,
+            scroll_cycles: 2,
+            session_minutes: 4,
+            visit_news: false,
+            visit_youtube: false,
+            visit_maps: false,
+            require_login_flow: true,
+            visit_gmail: false,
+            visit_play_store: false,
+        };
+    }
+    if clamped_day <= 3 {
+        return DayWarmupRule {
+            day: clamped_day,
+            phase: "search_and_news",
+            search_count: 4,
+            scroll_cycles: 4,
+            session_minutes: 7,
+            visit_news: true,
+            visit_youtube: false,
+            visit_maps: false,
+            require_login_flow: false,
+            visit_gmail: false,
+            visit_play_store: false,
+        };
+    }
+    if clamped_day <= 5 {
+        return DayWarmupRule {
+            day: clamped_day,
+            phase: "multi_service",
+            search_count: 4,
+            scroll_cycles: 5,
+            session_minutes: 10,
+            visit_news: true,
+            visit_youtube: true,
+            visit_maps: true,
+            require_login_flow: false,
+            visit_gmail: false,
+            visit_play_store: false,
+        };
+    }
+    if clamped_day <= 14 {
+        return DayWarmupRule {
+            day: clamped_day,
+            phase: "trust_building",
+            search_count: 6,
+            scroll_cycles: 6,
+            session_minutes: 12,
+            visit_news: true,
+            visit_youtube: true,
+            visit_maps: true,
+            require_login_flow: false,
+            visit_gmail: true,
+            visit_play_store: false,
+        };
+    }
+    DayWarmupRule {
+        day: clamped_day,
+        phase: "long_term_retention",
+        search_count: 6,
+        scroll_cycles: 6,
+        session_minutes: 14,
+        visit_news: true,
+        visit_youtube: true,
+        visit_maps: true,
+        require_login_flow: false,
+        visit_gmail: true,
+        visit_play_store: true,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanHistoryEntry {
+    pub day: u32,
+    pub date: String,
+    pub phase: String,
+    pub at: String,
+}
+
+fn de_err<E: serde::de::Error>(message: &str) -> E {
+    E::custom(message)
+}
+
+impl Serialize for PlanHistoryEntry {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("PlanHistoryEntry", 4)?;
+        state.serialize_field("day", &self.day)?;
+        state.serialize_field("date", &self.date)?;
+        state.serialize_field("phase", &self.phase)?;
+        state.serialize_field("at", &self.at)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for PlanHistoryEntry {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let object = value
+            .as_object()
+            .ok_or_else(|| de_err::<D::Error>("history entry must be an object"))?;
+        let day = object
+            .get("day")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|day| u32::try_from(day).ok())
+            .ok_or_else(|| de_err::<D::Error>("history day must be an unsigned integer"))?;
+        let date = required_string::<D::Error>(object, "date")?;
+        let phase = optional_string::<D::Error>(object, "phase", "")?;
+        let at = optional_string::<D::Error>(object, "at", "")?;
+        Ok(Self {
+            day,
+            date,
+            phase,
+            at,
+        })
+    }
+}
+
+fn required_string<E: serde::de::Error>(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Result<String, E> {
+    object
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| de_err(&format!("field {key} must be a string")))
+}
+
+fn optional_string<E: serde::de::Error>(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    default: &str,
+) -> Result<String, E> {
+    match object.get(key) {
+        None | Some(serde_json::Value::Null) => Ok(default.to_owned()),
+        Some(serde_json::Value::String(value)) => Ok(value.clone()),
+        Some(_) => Err(de_err(&format!("field {key} must be a string"))),
+    }
+}
+
+fn optional_bool<E: serde::de::Error>(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    default: bool,
+) -> Result<bool, E> {
+    match object.get(key) {
+        None | Some(serde_json::Value::Null) => Ok(default),
+        Some(serde_json::Value::Bool(value)) => Ok(*value),
+        Some(_) => Err(de_err(&format!("field {key} must be a boolean"))),
+    }
+}
+
+fn optional_u32<E: serde::de::Error>(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    default: u32,
+) -> Result<u32, E> {
+    match object.get(key) {
+        None | Some(serde_json::Value::Null) => Ok(default),
+        Some(value) => value
+            .as_u64()
+            .and_then(|value| u32::try_from(value).ok())
+            .ok_or_else(|| de_err(&format!("field {key} must be an unsigned integer"))),
+    }
+}
+
+fn required_u32<E: serde::de::Error>(
+    object: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Result<u32, E> {
+    object
+        .get(key)
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok())
+        .ok_or_else(|| de_err(&format!("field {key} must be an unsigned integer")))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanRecord {
+    pub account_entry_id: String,
+    pub region: String,
+    pub device_id: String,
+    pub target_days: u32,
+    pub auth_route: String,
+    pub strict_env: bool,
+    pub tg_notify: bool,
+    pub auto_continue: bool,
+    pub paused: bool,
+    pub next_session_at: String,
+    pub completed_days: u32,
+    pub last_session_date: String,
+    pub last_session_at: String,
+    pub status: String,
+    pub history: Vec<PlanHistoryEntry>,
+}
+
+impl Serialize for PlanRecord {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("PlanRecord", 15)?;
+        state.serialize_field("account_entry_id", &self.account_entry_id)?;
+        state.serialize_field("region", &self.region)?;
+        state.serialize_field("device_id", &self.device_id)?;
+        state.serialize_field("target_days", &self.target_days)?;
+        state.serialize_field("auth_route", &self.auth_route)?;
+        state.serialize_field("strict_env", &self.strict_env)?;
+        state.serialize_field("tg_notify", &self.tg_notify)?;
+        state.serialize_field("auto_continue", &self.auto_continue)?;
+        state.serialize_field("paused", &self.paused)?;
+        state.serialize_field("next_session_at", &self.next_session_at)?;
+        state.serialize_field("completed_days", &self.completed_days)?;
+        state.serialize_field("last_session_date", &self.last_session_date)?;
+        state.serialize_field("last_session_at", &self.last_session_at)?;
+        state.serialize_field("status", &self.status)?;
+        state.serialize_field("history", &self.history)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for PlanRecord {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let object = value
+            .as_object()
+            .ok_or_else(|| de_err::<D::Error>("plan must be an object"))?;
+        let history = match object.get("history") {
+            None | Some(serde_json::Value::Null) => Vec::new(),
+            Some(serde_json::Value::Array(items)) => items
+                .iter()
+                .map(|item| {
+                    PlanHistoryEntry::deserialize(item.clone())
+                        .map_err(|_| de_err::<D::Error>("invalid history entry"))
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            Some(_) => return Err(de_err::<D::Error>("history must be an array")),
+        };
+        Ok(Self {
+            account_entry_id: optional_string::<D::Error>(object, "account_entry_id", "")?,
+            region: optional_string::<D::Error>(object, "region", "")?,
+            device_id: required_string::<D::Error>(object, "device_id")?,
+            target_days: required_u32::<D::Error>(object, "target_days")?,
+            auth_route: optional_string::<D::Error>(object, "auth_route", "android_settings")?,
+            strict_env: optional_bool::<D::Error>(object, "strict_env", true)?,
+            tg_notify: optional_bool::<D::Error>(object, "tg_notify", true)?,
+            auto_continue: optional_bool::<D::Error>(object, "auto_continue", true)?,
+            paused: optional_bool::<D::Error>(object, "paused", false)?,
+            next_session_at: optional_string::<D::Error>(object, "next_session_at", "")?,
+            completed_days: optional_u32::<D::Error>(object, "completed_days", 0)?,
+            last_session_date: optional_string::<D::Error>(object, "last_session_date", "")?,
+            last_session_at: optional_string::<D::Error>(object, "last_session_at", "")?,
+            status: optional_string::<D::Error>(object, "status", "active")?,
+            history,
+        })
+    }
+}
+
+fn default_auth_route() -> String {
+    "android_settings".to_owned()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlanError {
+    Store(String),
+    Probe(&'static str),
+}
+
+impl std::fmt::Display for PlanError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PlanError::Store(message) => f.write_str(message),
+            PlanError::Probe(code) => f.write_str(code),
+        }
+    }
+}
+
+impl std::error::Error for PlanError {}
+
+pub struct PlanStore {
+    path: PathBuf,
+}
+
+fn parent_dir(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
+    if dir.exists() {
+        return Ok(());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder.create(dir)?;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir)?;
+    }
+    Ok(())
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let dir = parent_dir(path);
+    ensure_private_dir(dir).map_err(|e| e.to_string())?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    temp.write_all(bytes).map_err(|e| e.to_string())?;
+    temp.as_file().sync_all().map_err(|e| e.to_string())?;
+    temp.persist(path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn today_string() -> String {
+    Local::now().date_naive().format("%Y-%m-%d").to_string()
+}
+
+fn now_rfc3339(now: DateTime<Utc>) -> String {
+    now.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+fn random_below(bound: u32) -> u32 {
+    let mut bytes = [0u8; 4];
+    let _ = getrandom::fill(&mut bytes);
+    u32::from_le_bytes(bytes) % bound
+}
+
+fn compute_next_session_at(now_utc: DateTime<Utc>) -> String {
+    let local_now = now_utc.with_timezone(&Local);
+    let tomorrow = local_now
+        .date_naive()
+        .succ_opt()
+        .unwrap_or_else(|| local_now.date_naive());
+    let hour = 10 + random_below(7);
+    let minute = random_below(60);
+    let target_local = tomorrow
+        .and_hms_opt(hour, minute, 0)
+        .and_then(|naive| Local.from_local_datetime(&naive).earliest())
+        .unwrap_or_else(|| local_now + Duration::hours(20));
+    let min_next = local_now + Duration::hours(18);
+    let chosen = if target_local >= min_next {
+        target_local
+    } else {
+        min_next
+    };
+    chosen
+        .with_timezone(&Utc)
+        .to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+fn parse_rfc3339_utc(value: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(value.trim())
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
+}
+
+impl PlanStore {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    pub fn default_path() -> PathBuf {
+        crate::paths::storage_dir().join("google_warmup_plans.json")
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn read_all(&self) -> Result<BTreeMap<String, PlanRecord>, PlanError> {
+        let raw = match std::fs::read_to_string(&self.path) {
+            Ok(raw) => raw,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(BTreeMap::new())
+            }
+            Err(_) => return Err(PlanError::Store(READ_ERROR.to_owned())),
+        };
+        let value: serde_json::Value = serde_json::from_str(&raw)
+            .map_err(|_| PlanError::Store(READ_ERROR.to_owned()))?;
+        let object = value
+            .as_object()
+            .ok_or_else(|| PlanError::Store(FORMAT_ERROR.to_owned()))?;
+        if object.values().any(|plan| !plan.is_object()) {
+            return Err(PlanError::Store(FORMAT_ERROR.to_owned()));
+        }
+        let mut plans = BTreeMap::new();
+        for (key, value) in object {
+            let mut plan: PlanRecord = serde_json::from_value(value.clone())
+                .map_err(|_| PlanError::Store(FORMAT_ERROR.to_owned()))?;
+            if plan.account_entry_id.is_empty() {
+                plan.account_entry_id = key.clone();
+            }
+            plans.insert(key.clone(), plan);
+        }
+        Ok(plans)
+    }
+
+    fn write_all(&self, plans: &BTreeMap<String, PlanRecord>) -> Result<(), PlanError> {
+        let bytes = serde_json::to_vec_pretty(plans)
+            .map_err(|_| PlanError::Store(SAVE_ERROR.to_owned()))?;
+        write_atomic(&self.path, &bytes)
+            .map_err(|_| PlanError::Store(SAVE_ERROR.to_owned()))
+    }
+
+    fn lock(&self) -> Result<File, PlanError> {
+        let lock_path = self.path.with_extension("lock");
+        let dir = parent_dir(&lock_path);
+        ensure_private_dir(dir).map_err(|_| PlanError::Store(SAVE_ERROR.to_owned()))?;
+        let file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .map_err(|_| PlanError::Store(SAVE_ERROR.to_owned()))?;
+        let deadline = Instant::now() + StdDuration::from_secs(2);
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(_) if Instant::now() < deadline => {
+                    std::thread::sleep(StdDuration::from_millis(25));
+                }
+                Err(_) => return Err(PlanError::Store(SAVE_ERROR.to_owned())),
+            }
+        }
+    }
+
+    fn with_edit<T>(
+        &self,
+        edit: impl FnOnce(&mut BTreeMap<String, PlanRecord>) -> Result<(T, bool), PlanError>,
+    ) -> Result<T, PlanError> {
+        ensure_private_dir(parent_dir(&self.path))
+            .map_err(|_| PlanError::Store(SAVE_ERROR.to_owned()))?;
+        let _guard = self.lock()?;
+        let mut plans = self.read_all()?;
+        let (result, changed) = edit(&mut plans)?;
+        if changed {
+            self.write_all(&plans)?;
+        }
+        Ok(result)
+    }
+
+    pub fn get(&self, account_entry_id: &str) -> Result<Option<PlanRecord>, String> {
+        let plans = self.read_all().map_err(|error| error.to_string())?;
+        Ok(plans.get(account_entry_id).cloned())
+    }
+
+    pub fn unfinished(&self) -> Result<Vec<PlanRecord>, String> {
+        let plans = self.read_all().map_err(|error| error.to_string())?;
+        let mut rows = Vec::new();
+        for (account, plan) in plans {
+            if matches!(plan.status.as_str(), "completed" | "cancelled") {
+                continue;
+            }
+            if account.is_empty()
+                || plan.device_id.is_empty()
+                || plan.target_days == 0
+            {
+                return Err(INVALID_ERROR.to_owned());
+            }
+            if plan.completed_days < plan.target_days {
+                let mut row = plan;
+                row.account_entry_id = account;
+                rows.push(row);
+            }
+        }
+        Ok(rows)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_session(
+        &self,
+        account_entry_id: &str,
+        device_id: &str,
+        region: &str,
+        target_days: u32,
+        auth_route: &str,
+        strict_env: bool,
+        tg_notify: bool,
+        auto_continue: bool,
+        force_session: bool,
+        today: Option<&str>,
+    ) -> Result<(u32, DayWarmupRule, bool), PlanError> {
+        let today_str = today
+            .map(str::to_owned)
+            .unwrap_or_else(today_string);
+        self.with_edit(|plans| {
+            let needs_new = match plans.get(account_entry_id) {
+                None => true,
+                Some(plan) => plan.status == "cancelled",
+            };
+            if needs_new {
+                plans.insert(
+                    account_entry_id.to_owned(),
+                    PlanRecord {
+                        account_entry_id: account_entry_id.to_owned(),
+                        region: region.to_owned(),
+                        device_id: device_id.to_owned(),
+                        target_days,
+                        auth_route: auth_route.to_owned(),
+                        strict_env,
+                        tg_notify,
+                        auto_continue,
+                        paused: false,
+                        next_session_at: String::new(),
+                        completed_days: 0,
+                        last_session_date: String::new(),
+                        last_session_at: String::new(),
+                        status: "active".to_owned(),
+                        history: Vec::new(),
+                    },
+                );
+                return Ok(((1, get_day_rule(1, target_days), false), true));
+            }
+            let plan = plans.get(account_entry_id).expect("plan exists");
+            let completed = plan.completed_days;
+            if completed > 0 {
+                if !plan.region.is_empty() && plan.region != region {
+                    return Err(PlanError::Probe("WARMUP_REGION_LOCKED"));
+                }
+                if !plan.device_id.is_empty() && plan.device_id != device_id {
+                    return Err(PlanError::Probe("WARMUP_DEVICE_MISMATCH"));
+                }
+            }
+            if completed >= target_days {
+                return Ok((
+                    (target_days, get_day_rule(target_days, target_days), true),
+                    false,
+                ));
+            }
+            if !force_session && plan.paused {
+                return Err(PlanError::Probe("WARMUP_PLAN_PAUSED"));
+            }
+            if !force_session && plan.last_session_date == today_str {
+                return Err(PlanError::Probe("WARMUP_DAY_COOLDOWN"));
+            }
+            let plan = plans.get_mut(account_entry_id).expect("plan exists");
+            plan.auth_route = auth_route.to_owned();
+            plan.strict_env = strict_env;
+            plan.tg_notify = tg_notify;
+            let next_day = completed + 1;
+            Ok(((next_day, get_day_rule(next_day, target_days), false), true))
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_session(
+        &self,
+        account_entry_id: &str,
+        device_id: &str,
+        region: &str,
+        target_days: u32,
+        day: u32,
+        phase: &str,
+        already_completed: bool,
+        auth_route: &str,
+        strict_env: bool,
+        tg_notify: bool,
+        today: Option<&str>,
+    ) -> Result<PlanRecord, String> {
+        let today_str = today
+            .map(str::to_owned)
+            .unwrap_or_else(today_string);
+        let now_utc = Utc::now();
+        let now_iso = now_rfc3339(now_utc);
+        let mut recorded = self
+            .with_edit(|plans| {
+                let mut plan = plans.get(account_entry_id).cloned().unwrap_or(PlanRecord {
+                    account_entry_id: account_entry_id.to_owned(),
+                    region: region.to_owned(),
+                    device_id: device_id.to_owned(),
+                    target_days,
+                    auth_route: default_auth_route(),
+                    strict_env: true,
+                    tg_notify: true,
+                    auto_continue: true,
+                    paused: false,
+                    next_session_at: String::new(),
+                    completed_days: 0,
+                    last_session_date: String::new(),
+                    last_session_at: String::new(),
+                    status: "active".to_owned(),
+                    history: Vec::new(),
+                });
+                plan.account_entry_id = account_entry_id.to_owned();
+                plan.region = region.to_owned();
+                plan.device_id = device_id.to_owned();
+                plan.target_days = target_days;
+                plan.auth_route = auth_route.to_owned();
+                plan.strict_env = strict_env;
+                plan.tg_notify = tg_notify;
+                plan.paused = false;
+                if !already_completed {
+                    plan.completed_days = plan.completed_days.max(day);
+                }
+                plan.last_session_date = today_str.clone();
+                plan.last_session_at = now_iso.clone();
+                let done = plan.completed_days >= plan.target_days;
+                plan.status = if done { "completed" } else { "active" }.to_owned();
+                plan.next_session_at = if done {
+                    String::new()
+                } else {
+                    compute_next_session_at(now_utc)
+                };
+                plan.history.push(PlanHistoryEntry {
+                    day,
+                    date: today_str.clone(),
+                    phase: phase.to_owned(),
+                    at: now_iso.clone(),
+                });
+                let len = plan.history.len();
+                if len > 60 {
+                    plan.history.drain(0..len - 60);
+                }
+                plans.insert(account_entry_id.to_owned(), plan.clone());
+                Ok((plan, true))
+            })
+            .map_err(|error| error.to_string())?;
+        recorded.account_entry_id = account_entry_id.to_owned();
+        Ok(recorded)
+    }
+
+    pub fn set_paused(
+        &self,
+        account_entry_id: &str,
+        paused: bool,
+    ) -> Result<Option<PlanRecord>, String> {
+        self.with_edit(|plans| {
+            let Some(plan) = plans.get_mut(account_entry_id) else {
+                return Ok((None, false));
+            };
+            if matches!(plan.status.as_str(), "completed" | "cancelled") {
+                return Ok((None, false));
+            }
+            plan.paused = paused;
+            if !paused && plan.status == "paused" {
+                plan.status = "active".to_owned();
+            }
+            Ok((Some(plan.clone()), true))
+        })
+        .map_err(|error| error.to_string())
+    }
+
+    pub fn cancel_plan(&self, account_entry_id: &str) -> Result<Option<PlanRecord>, String> {
+        self.with_edit(|plans| {
+            let Some(plan) = plans.get_mut(account_entry_id) else {
+                return Ok((None, false));
+            };
+            plan.status = "cancelled".to_owned();
+            plan.auto_continue = false;
+            plan.paused = false;
+            plan.next_session_at.clear();
+            Ok((Some(plan.clone()), true))
+        })
+        .map_err(|error| error.to_string())
+    }
+
+    pub fn due_plans(
+        &self,
+        now_utc: Option<DateTime<Utc>>,
+        today: Option<&str>,
+    ) -> Result<Vec<PlanRecord>, String> {
+        let current = now_utc.unwrap_or_else(Utc::now);
+        let today_str = today
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                current
+                    .with_timezone(&Local)
+                    .date_naive()
+                    .format("%Y-%m-%d")
+                    .to_string()
+            });
+        let mut due = Vec::new();
+        for plan in self.unfinished()? {
+            if plan.paused || !plan.auto_continue {
+                continue;
+            }
+            if plan.last_session_date == today_str {
+                continue;
+            }
+            if !plan.next_session_at.trim().is_empty() {
+                if let Some(next_at) = parse_rfc3339_utc(&plan.next_session_at) {
+                    if current < next_at {
+                        continue;
+                    }
+                }
+            }
+            due.push(plan);
+        }
+        Ok(due)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WarmupCheckpoint {
+    pub device_id: String,
+    pub account_login: String,
+    pub reason: String,
+    pub code: String,
+    pub message: String,
+    pub resumed: bool,
+    pub created_at: String,
+}
+
+impl Serialize for WarmupCheckpoint {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("WarmupCheckpoint", 7)?;
+        state.serialize_field("device_id", &self.device_id)?;
+        state.serialize_field("account_login", &self.account_login)?;
+        state.serialize_field("reason", &self.reason)?;
+        state.serialize_field("code", &self.code)?;
+        state.serialize_field("message", &self.message)?;
+        state.serialize_field("resumed", &self.resumed)?;
+        state.serialize_field("created_at", &self.created_at)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for WarmupCheckpoint {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let object = value
+            .as_object()
+            .ok_or_else(|| de_err::<D::Error>("checkpoint must be an object"))?;
+        Ok(Self {
+            device_id: optional_string::<D::Error>(object, "device_id", "")?,
+            account_login: optional_string::<D::Error>(object, "account_login", "")?,
+            reason: optional_string::<D::Error>(object, "reason", "")?,
+            code: optional_string::<D::Error>(object, "code", "")?,
+            message: optional_string::<D::Error>(object, "message", "")?,
+            resumed: optional_bool::<D::Error>(object, "resumed", false)?,
+            created_at: optional_string::<D::Error>(object, "created_at", "")?,
+        })
+    }
+}
+
+pub fn checkpoint_path(base_dir: &Path, device_id: &str) -> PathBuf {
+    let source = if device_id.is_empty() {
+        "device"
+    } else {
+        device_id.trim()
+    };
+    let mut safe = String::new();
+    let mut in_run = false;
+    for ch in source.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-') {
+            safe.push(ch);
+            in_run = false;
+        } else if !in_run {
+            safe.push('_');
+            in_run = true;
+        }
+    }
+    let safe = if safe.is_empty() {
+        "device".to_owned()
+    } else {
+        safe
+    };
+    base_dir.join(format!("warmup_pause_{safe}.json"))
+}
+
+pub fn write_checkpoint(
+    base_dir: &Path,
+    device_id: &str,
+    account_login: &str,
+    reason: &str,
+    code: &str,
+    message: &str,
+) -> Result<(), String> {
+    let path = checkpoint_path(base_dir, device_id);
+    let checkpoint = WarmupCheckpoint {
+        device_id: device_id.to_owned(),
+        account_login: account_login.to_owned(),
+        reason: reason.to_owned(),
+        code: code.to_owned(),
+        message: message.to_owned(),
+        resumed: false,
+        created_at: now_rfc3339(Utc::now()),
+    };
+    let bytes = serde_json::to_vec(&checkpoint).map_err(|_| CHECKPOINT_WRITE_ERROR.to_owned())?;
+    write_atomic(&path, &bytes).map_err(|_| CHECKPOINT_WRITE_ERROR.to_owned())
+}
+
+pub fn get_checkpoint(base_dir: &Path, device_id: &str) -> Option<WarmupCheckpoint> {
+    let path = checkpoint_path(base_dir, device_id);
+    let raw = std::fs::read(path).ok()?;
+    serde_json::from_slice(&raw).ok()
+}
+
+pub fn mark_checkpoint_resumed(base_dir: &Path, device_id: &str) -> bool {
+    let path = checkpoint_path(base_dir, device_id);
+    let Some(mut checkpoint) = get_checkpoint(base_dir, device_id) else {
+        return false;
+    };
+    checkpoint.resumed = true;
+    let Ok(bytes) = serde_json::to_vec(&checkpoint) else {
+        return false;
+    };
+    write_atomic(&path, &bytes).is_ok()
+}
+
+pub fn consume_checkpoint_resumed(base_dir: &Path, device_id: &str) -> bool {
+    let path = checkpoint_path(base_dir, device_id);
+    let Some(mut checkpoint) = get_checkpoint(base_dir, device_id) else {
+        return false;
+    };
+    if !checkpoint.resumed {
+        return false;
+    }
+    checkpoint.resumed = false;
+    if let Ok(bytes) = serde_json::to_vec(&checkpoint) {
+        let _ = write_atomic(&path, &bytes);
+    }
+    true
+}
+
+pub fn clear_checkpoint(base_dir: &Path, device_id: &str) {
+    let path = checkpoint_path(base_dir, device_id);
+    let _ = std::fs::remove_file(path);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    #[test]
+    fn day_rules_progress_and_scale_to_30_days() {
+        let first = get_day_rule(0, 30);
+        assert_eq!(first.day, 1);
+        assert_eq!(first.phase, "day1_init");
+        assert_eq!(first.search_count, 2);
+        assert_eq!(first.scroll_cycles, 2);
+        assert_eq!(first.session_minutes, 4);
+        assert!(!first.visit_news && !first.visit_youtube && !first.visit_maps);
+        assert!(first.require_login_flow);
+        assert!(!first.visit_gmail && !first.visit_play_store);
+
+        assert_eq!(get_day_rule(1, 0).day, 1);
+        assert_eq!(get_day_rule(1, 0).phase, "day1_init");
+
+        let day2 = get_day_rule(2, 30);
+        assert_eq!(day2.phase, "search_and_news");
+        assert_eq!((day2.search_count, day2.scroll_cycles, day2.session_minutes), (4, 4, 7));
+        assert!(day2.visit_news && !day2.visit_youtube && !day2.visit_maps);
+        assert_eq!(get_day_rule(3, 30).phase, "search_and_news");
+
+        let day4 = get_day_rule(4, 30);
+        assert_eq!(day4.phase, "multi_service");
+        assert_eq!((day4.search_count, day4.scroll_cycles, day4.session_minutes), (4, 5, 10));
+        assert!(day4.visit_news && day4.visit_youtube && day4.visit_maps);
+        assert!(!day4.visit_gmail && !day4.visit_play_store);
+        assert_eq!(get_day_rule(5, 30).phase, "multi_service");
+
+        let day6 = get_day_rule(6, 30);
+        assert_eq!(day6.phase, "trust_building");
+        assert_eq!((day6.search_count, day6.scroll_cycles, day6.session_minutes), (6, 6, 12));
+        assert!(day6.visit_gmail && !day6.visit_play_store);
+        let day14 = get_day_rule(14, 30);
+        assert_eq!(day14.day, 14);
+        assert_eq!(day14.phase, "trust_building");
+
+        let day15 = get_day_rule(15, 30);
+        assert_eq!(day15.phase, "long_term_retention");
+        assert_eq!((day15.search_count, day15.scroll_cycles, day15.session_minutes), (6, 6, 14));
+        assert!(day15.visit_gmail && day15.visit_play_store);
+
+        for day in 1..=30 {
+            let rule = get_day_rule(day, 30);
+            assert_eq!(rule.day, day);
+            let expected_phase = match day {
+                1 => "day1_init",
+                2..=3 => "search_and_news",
+                4..=5 => "multi_service",
+                6..=14 => "trust_building",
+                _ => "long_term_retention",
+            };
+            assert_eq!(rule.phase, expected_phase, "day {day}");
+        }
+        let clamped = get_day_rule(99, 30);
+        assert_eq!(clamped.day, 30);
+        assert_eq!(clamped.phase, "long_term_retention");
+    }
+
+    #[test]
+    fn plan_store_enforces_cooldown_region_lock_and_device_binding() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("google_warmup_plans.json");
+        let store = PlanStore::new(&path);
+        assert_eq!(store.path(), path.as_path());
+
+        let (day, rule, already) = store
+            .prepare_session(
+                "acc-1",
+                "USB1",
+                "US",
+                7,
+                "android_settings",
+                true,
+                true,
+                true,
+                false,
+                Some("2026-12-15"),
+            )
+            .unwrap();
+        assert_eq!(day, 1);
+        assert_eq!(rule.phase, "day1_init");
+        assert!(!already);
+        assert!(path.is_file());
+        let plan = store.get("acc-1").unwrap().unwrap();
+        assert_eq!(plan.account_entry_id, "acc-1");
+        assert_eq!(plan.device_id, "USB1");
+        assert_eq!(plan.region, "US");
+        assert_eq!(plan.target_days, 7);
+        assert_eq!(plan.completed_days, 0);
+        assert_eq!(plan.status, "active");
+        assert!(!plan.paused);
+        assert!(plan.auto_continue);
+
+        let recorded = store
+            .record_session(
+                "acc-1",
+                "USB1",
+                "US",
+                7,
+                1,
+                "day1_init",
+                false,
+                "android_settings",
+                true,
+                true,
+                Some("2026-12-15"),
+            )
+            .unwrap();
+        assert_eq!(recorded.completed_days, 1);
+        assert_eq!(recorded.status, "active");
+        assert_eq!(recorded.history.len(), 1);
+        assert_eq!(recorded.history[0].day, 1);
+        let next_at = DateTime::parse_from_rfc3339(&recorded.next_session_at).unwrap();
+        assert!(next_at.with_timezone(&Utc) >= Utc::now() + Duration::hours(17));
+
+        let cooldown = store
+            .prepare_session(
+                "acc-1",
+                "USB1",
+                "US",
+                7,
+                "android_settings",
+                true,
+                true,
+                true,
+                false,
+                Some("2026-12-15"),
+            )
+            .unwrap_err();
+        assert_eq!(cooldown, PlanError::Probe("WARMUP_DAY_COOLDOWN"));
+
+        let region_locked = store
+            .prepare_session(
+                "acc-1",
+                "USB1",
+                "CA",
+                7,
+                "android_settings",
+                true,
+                true,
+                true,
+                false,
+                Some("2026-12-16"),
+            )
+            .unwrap_err();
+        assert_eq!(region_locked, PlanError::Probe("WARMUP_REGION_LOCKED"));
+
+        let device_locked = store
+            .prepare_session(
+                "acc-1",
+                "USB2",
+                "US",
+                7,
+                "android_settings",
+                true,
+                true,
+                true,
+                false,
+                Some("2026-12-16"),
+            )
+            .unwrap_err();
+        assert_eq!(device_locked, PlanError::Probe("WARMUP_DEVICE_MISMATCH"));
+
+        let (day2, rule2, already2) = store
+            .prepare_session(
+                "acc-1",
+                "USB1",
+                "US",
+                7,
+                "android_settings",
+                true,
+                true,
+                true,
+                false,
+                Some("2026-12-16"),
+            )
+            .unwrap();
+        assert_eq!(day2, 2);
+        assert_eq!(rule2.phase, "search_and_news");
+        assert!(!already2);
+    }
+
+    #[test]
+    fn plan_pause_cancel_restart_and_due_plans() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("google_warmup_plans.json");
+        let store = PlanStore::new(&path);
+
+        store
+            .prepare_session(
+                "acc-1",
+                "USB1",
+                "US",
+                5,
+                "android_settings",
+                true,
+                true,
+                true,
+                false,
+                Some("2026-12-15"),
+            )
+            .unwrap();
+        store
+            .record_session(
+                "acc-1",
+                "USB1",
+                "US",
+                5,
+                1,
+                "day1_init",
+                false,
+                "android_settings",
+                true,
+                true,
+                Some("2026-12-15"),
+            )
+            .unwrap();
+
+        let paused = store.set_paused("acc-1", true).unwrap().unwrap();
+        assert!(paused.paused);
+        let err = store
+            .prepare_session(
+                "acc-1",
+                "USB1",
+                "US",
+                5,
+                "android_settings",
+                true,
+                true,
+                true,
+                false,
+                Some("2026-12-16"),
+            )
+            .unwrap_err();
+        assert_eq!(err, PlanError::Probe("WARMUP_PLAN_PAUSED"));
+
+        let forced = store
+            .prepare_session(
+                "acc-1",
+                "USB1",
+                "US",
+                5,
+                "android_settings",
+                true,
+                true,
+                true,
+                true,
+                Some("2026-12-16"),
+            )
+            .unwrap();
+        assert_eq!(forced.0, 2);
+
+        let resumed = store.set_paused("acc-1", false).unwrap().unwrap();
+        assert!(!resumed.paused);
+
+        let cancelled = store.cancel_plan("acc-1").unwrap().unwrap();
+        assert_eq!(cancelled.status, "cancelled");
+        assert!(!cancelled.auto_continue);
+        assert!(!cancelled.paused);
+        assert!(cancelled.next_session_at.is_empty());
+        assert!(store.set_paused("acc-1", true).unwrap().is_none());
+        assert!(store.cancel_plan("missing").unwrap().is_none());
+
+        let restarted = store
+            .prepare_session(
+                "acc-1",
+                "USB1",
+                "US",
+                5,
+                "android_settings",
+                true,
+                true,
+                true,
+                false,
+                Some("2026-12-17"),
+            )
+            .unwrap();
+        assert_eq!(restarted.0, 1);
+        assert!(!restarted.2);
+        assert_eq!(store.get("acc-1").unwrap().unwrap().completed_days, 0);
+
+        let recorded = store
+            .record_session(
+                "acc-1",
+                "USB1",
+                "US",
+                5,
+                1,
+                "day1_init",
+                false,
+                "android_settings",
+                true,
+                true,
+                Some("2026-12-17"),
+            )
+            .unwrap();
+        assert_eq!(recorded.completed_days, 1);
+
+        let fixture = json!({
+            "due": {
+                "account_entry_id": "due",
+                "region": "US",
+                "device_id": "USB-DUE",
+                "target_days": 5,
+                "auth_route": "android_settings",
+                "strict_env": true,
+                "tg_notify": true,
+                "auto_continue": true,
+                "paused": false,
+                "next_session_at": "2026-12-16T10:00:00Z",
+                "completed_days": 1,
+                "last_session_date": "2026-12-15",
+                "last_session_at": "2026-12-15T10:00:00Z",
+                "status": "active",
+                "history": []
+            },
+            "future": {
+                "account_entry_id": "future",
+                "region": "US",
+                "device_id": "USB-FUTURE",
+                "target_days": 5,
+                "next_session_at": "2026-12-17T10:00:00Z",
+                "completed_days": 1,
+                "last_session_date": "2026-12-15",
+                "status": "active"
+            },
+            "paused": {
+                "account_entry_id": "paused",
+                "region": "US",
+                "device_id": "USB-PAUSED",
+                "target_days": 5,
+                "paused": true,
+                "next_session_at": "2026-12-15T10:00:00Z",
+                "completed_days": 1,
+                "last_session_date": "2026-12-14"
+            },
+            "manual": {
+                "account_entry_id": "manual",
+                "region": "US",
+                "device_id": "USB-MANUAL",
+                "target_days": 5,
+                "auto_continue": false,
+                "next_session_at": "2026-12-15T10:00:00Z",
+                "completed_days": 1,
+                "last_session_date": "2026-12-14"
+            },
+            "today": {
+                "account_entry_id": "today",
+                "region": "US",
+                "device_id": "USB-TODAY",
+                "target_days": 5,
+                "next_session_at": "2026-12-15T10:00:00Z",
+                "completed_days": 1,
+                "last_session_date": "2026-12-16"
+            },
+            "finished": {
+                "account_entry_id": "finished",
+                "region": "US",
+                "device_id": "USB-DONE",
+                "target_days": 2,
+                "completed_days": 2,
+                "last_session_date": "2026-12-14"
+            },
+            "stopped": {
+                "account_entry_id": "stopped",
+                "region": "US",
+                "device_id": "USB-STOP",
+                "target_days": 2,
+                "completed_days": 1,
+                "status": "cancelled"
+            }
+        });
+        std::fs::write(&path, serde_json::to_vec_pretty(&fixture).unwrap()).unwrap();
+        let now = DateTime::parse_from_rfc3339("2026-12-16T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let due = store.due_plans(Some(now), Some("2026-12-16")).unwrap();
+        let ids: Vec<_> = due
+            .iter()
+            .map(|plan| plan.account_entry_id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["due"]);
+        assert_eq!(due[0].device_id, "USB-DUE");
+
+        std::fs::write(&path, b"not json").unwrap();
+        assert!(store.get("due").unwrap_err().contains("прочитать"));
+        std::fs::write(&path, b"[]").unwrap();
+        assert!(store.get("due").unwrap_err().contains("Формат"));
+        std::fs::write(&path, b"{\"x\": true}").unwrap();
+        assert!(store.unfinished().unwrap_err().contains("Формат"));
+
+        let invalid = json!({
+            "": {
+                "account_entry_id": "",
+                "region": "US",
+                "device_id": "USB",
+                "target_days": 5,
+                "completed_days": 0
+            }
+        });
+        std::fs::write(&path, serde_json::to_vec(&invalid).unwrap()).unwrap();
+        assert!(store.unfinished().unwrap_err().contains("некорректные"));
+    }
+
+    #[test]
+    fn checkpoint_write_get_mark_consume_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        let device = "usb 1/2:3";
+
+        assert_eq!(
+            checkpoint_path(base, device),
+            base.join("warmup_pause_usb_1_2_3.json")
+        );
+        assert_eq!(
+            checkpoint_path(base, ""),
+            base.join("warmup_pause_device.json")
+        );
+        assert_eq!(
+            checkpoint_path(base, "   "),
+            base.join("warmup_pause_device.json")
+        );
+        assert_eq!(
+            checkpoint_path(base, "  Pixel_8.USB-1  "),
+            base.join("warmup_pause_Pixel_8.USB-1.json")
+        );
+
+        assert!(get_checkpoint(base, device).is_none());
+        assert!(!mark_checkpoint_resumed(base, device));
+        assert!(!consume_checkpoint_resumed(base, device));
+
+        let nested = base.join("nested").join("store");
+        write_checkpoint(
+            &nested,
+            device,
+            "user@example.com",
+            "captcha",
+            "WARMUP_CAPTCHA",
+            "Подтвердите вход вручную",
+        )
+        .unwrap();
+        let checkpoint = get_checkpoint(&nested, device).unwrap();
+        assert_eq!(checkpoint.device_id, device);
+        assert_eq!(checkpoint.account_login, "user@example.com");
+        assert_eq!(checkpoint.reason, "captcha");
+        assert_eq!(checkpoint.code, "WARMUP_CAPTCHA");
+        assert_eq!(checkpoint.message, "Подтвердите вход вручную");
+        assert!(!checkpoint.resumed);
+        assert!(DateTime::parse_from_rfc3339(&checkpoint.created_at).is_ok());
+
+        let raw: Value = serde_json::from_slice(
+            &std::fs::read(checkpoint_path(&nested, device)).unwrap(),
+        )
+        .unwrap();
+        for key in [
+            "device_id",
+            "account_login",
+            "reason",
+            "code",
+            "message",
+            "resumed",
+            "created_at",
+        ] {
+            assert!(raw.get(key).is_some(), "missing key {key}");
+        }
+
+        assert!(mark_checkpoint_resumed(&nested, device));
+        assert!(get_checkpoint(&nested, device).unwrap().resumed);
+        assert!(consume_checkpoint_resumed(&nested, device));
+        assert!(!get_checkpoint(&nested, device).unwrap().resumed);
+        assert!(!consume_checkpoint_resumed(&nested, device));
+
+        assert!(mark_checkpoint_resumed(&nested, device));
+        clear_checkpoint(&nested, device);
+        assert!(get_checkpoint(&nested, device).is_none());
+        clear_checkpoint(&nested, device);
+
+        let blocker = base.join("blocker");
+        std::fs::write(&blocker, b"file").unwrap();
+        assert!(write_checkpoint(&blocker, "dev", "a", "r", "c", "m").is_err());
+    }
+
+    #[test]
+    fn saved_plans_schema_compatibility() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("google_warmup_plans.json");
+        let store = PlanStore::new(&path);
+        store
+            .prepare_session(
+                "acc-entry",
+                "USB1",
+                "US",
+                4,
+                "android_settings",
+                true,
+                true,
+                false,
+                false,
+                Some("2026-12-15"),
+            )
+            .unwrap();
+        store
+            .record_session(
+                "acc-entry",
+                "USB1",
+                "US",
+                4,
+                1,
+                "day1_init",
+                false,
+                "android_settings",
+                true,
+                true,
+                Some("2026-12-15"),
+            )
+            .unwrap();
+
+        let data: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let root = data.as_object().unwrap();
+        assert_eq!(root.len(), 1);
+        let plan = root.get("acc-entry").unwrap();
+        assert!(plan.is_object());
+        assert!(plan["completed_days"].is_u64());
+        assert!(plan["target_days"].is_u64());
+        assert!(plan["device_id"].is_string());
+        assert!(plan["status"].is_string());
+        assert!(plan["paused"].is_boolean());
+        assert!(plan["auto_continue"].is_boolean());
+        assert!(plan["last_session_date"].is_string());
+        assert!(plan["last_session_at"].is_string());
+        assert!(plan["next_session_at"].is_string());
+        let history = plan["history"].as_array().unwrap();
+        assert_eq!(history.len(), 1);
+        for key in ["day", "date", "phase", "at"] {
+            assert!(history[0].get(key).is_some(), "missing history key {key}");
+        }
+        assert_eq!(history[0]["day"], 1);
+        assert_eq!(history[0]["phase"], "day1_init");
+
+        let minimal = json!({
+            "legacy": {
+                "device_id": "USB-LEGACY",
+                "completed_days": 2,
+                "target_days": 4,
+                "last_session_date": "2026-12-15",
+                "next_session_at": "2026-12-16T12:30:00Z",
+                "history": [{"day": 1, "date": "2026-12-14"}]
+            }
+        });
+        std::fs::write(&path, serde_json::to_vec(&minimal).unwrap()).unwrap();
+        let legacy = store.get("legacy").unwrap().unwrap();
+        assert_eq!(legacy.account_entry_id, "legacy");
+        assert_eq!(legacy.auth_route, "android_settings");
+        assert!(legacy.strict_env && legacy.tg_notify && legacy.auto_continue);
+        assert!(!legacy.paused);
+        assert_eq!(legacy.status, "active");
+        assert_eq!(legacy.history[0].phase, "");
+        assert_eq!(store.unfinished().unwrap().len(), 1);
+    }
+}

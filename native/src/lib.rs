@@ -384,3 +384,9 @@ pub mod run_args;
 pub mod schedule;
 #[cfg(feature = "eframe")]
 pub mod scheduler;
+#[cfg(feature = "eframe")]
+pub mod warmup_helpers;
+#[cfg(feature = "eframe")]
+pub mod google_warmup_store;
+#[cfg(feature = "eframe")]
+pub mod google_warmup;

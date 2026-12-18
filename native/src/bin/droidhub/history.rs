@@ -551,6 +551,11 @@ impl History {
             if target_card(ui, detail, target, native) {
                 self.detached_retry = Some((id.clone(), target.device_id.clone()));
             }
+            if let Err(err) =
+                show_target_warmup_actions(ui, &self.path, detail, target, rows, native)
+            {
+                self.error = Some(err);
+            }
         }
         false
     }
@@ -952,6 +957,11 @@ impl History {
                     for target in &detail.targets {
                         if target_header(ui, detail, target, native) {
                             retry = Some((detail.run_id.clone(), target.device_id.clone()));
+                        }
+                        if let Err(err) =
+                            show_target_warmup_actions(ui, &self.path, detail, target, rows, native)
+                        {
+                            self.error = Some(err);
                         }
                         if let Some(steps) = target.steps.as_ref().filter(|v| !v.is_empty()) {
                             ui.push_id((&detail.run_id, &target.device_id), |ui| {
@@ -2149,6 +2159,7 @@ fn explanation(code: &str) -> &'static str {
 "AUTH_NOT_CONFIRMED"=>"Вход не подтверждён.",
 "AUTH_2FA_REQUIRED"=>"Потребовалось двухфакторное подтверждение.",
 "AUTH_CHALLENGE_REQUIRED"=>"Потребовалась дополнительная проверка.",
+"AGE_VERIFICATION_REQUIRED"=>"Google/YouTube запросил подтверждение возраста 18+.",
 "WARMUP_PLAN_PAUSED"=>"План на паузе.",
 "ACCOUNT_MISMATCH"=>"Аккаунт не совпал с указанным в плане.",
         "USB_DISCONNECTED" => "Телефон отключён. Проверьте кабель и питание хаба.",
@@ -2287,6 +2298,107 @@ fn target_header(ui: &mut egui::Ui, detail: &RunDetail, t: &TargetInfo, native: 
         }
     }
     clicked
+}
+
+fn show_target_warmup_actions(
+    ui: &mut egui::Ui,
+    journal_path: &str,
+    detail: &RunDetail,
+    target: &TargetInfo,
+    rows: &[serde_json::Value],
+    native: bool,
+) -> Result<(), String> {
+    if !native || detail.simulated {
+        return Ok(());
+    }
+    let base_dir = std::path::Path::new(journal_path)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+
+    if detail.scenario == "google_warmup"
+        && matches!(target.status.as_str(), "queued" | "running")
+    {
+        if let Some(cp) =
+            droidhub_core::google_warmup_store::get_checkpoint(base_dir, &target.device_id)
+        {
+            egui::Frame::group(ui.style())
+                .fill(Color32::from_rgba_unmultiplied(240, 165, 82, 22))
+                .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(240, 165, 82)))
+                .corner_radius(6)
+                .inner_margin(10)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.colored_label(
+                        Color32::from_rgb(240, 165, 82),
+                        "Ожидание подтверждения на телефоне",
+                    );
+                    if !cp.message.is_empty() {
+                        ui.label(&cp.message);
+                    }
+                    if cp.resumed {
+                        ui.weak("Сигнал «Продолжить» отправлен, сценарий возобновляет работу…");
+                    } else if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Продолжить")
+                                    .font(super::chrome::bold(ui, 15.)),
+                            )
+                            .fill(Color32::from_rgb(29, 92, 194)),
+                        )
+                        .clicked()
+                    {
+                        if !droidhub_core::google_warmup_store::mark_checkpoint_resumed(
+                            base_dir,
+                            &target.device_id,
+                        ) {
+                            return Err(
+                                "Не удалось отправить сигнал продолжения для чекпоинта.".to_owned(),
+                            );
+                        }
+                    }
+                    Ok::<(), String>(())
+                })
+                .inner?;
+        }
+    }
+
+    if target.code.as_deref() == Some("INPUT_OUTCOME_UNKNOWN")
+        && !matches!(
+            target.step.as_deref(),
+            Some("settings_open" | "settings_reconciled")
+        )
+    {
+        let input_dir = base_dir.join("device-input");
+        if let Ok(Some(expected)) = droidhub_core::input::pending(&input_dir, &target.device_id) {
+            let tid = rows
+                .iter()
+                .find(|r| r["serial"] == target.device_id && r["status"] == "ready")
+                .and_then(|r| r["transport"].as_str());
+            ui.horizontal_wrapped(|ui| {
+                ui.weak(format!("Ожидается сверка USB-ввода ({}).", expected.1));
+                if ui
+                    .add_enabled(
+                        tid.is_some(),
+                        egui::Button::new("Проверить и разблокировать USB-ввод"),
+                    )
+                    .clicked()
+                {
+                    if let Some(tid) = tid {
+                        droidhub_core::input::reconcile_usb(
+                            &input_dir,
+                            &target.device_id,
+                            tid,
+                            &expected,
+                        )?;
+                    }
+                }
+                Ok::<(), String>(())
+            })
+            .inner?;
+        }
+    }
+    Ok(())
 }
 
 fn prepare_retry(
@@ -2736,12 +2848,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("archive.db");
         let db = create_fixture(&path);
-        for id in ["account_warmup", "google_warmup"] {
+        for id in ["account_warmup"] {
             insert_run(&db, id, id, "failed", 123, r#"{"login":"private"}"#);
             db.execute("INSERT INTO run_targets VALUES(?1,'USB1',0,'failed',?2)",rusqlite::params![id,r#"{"step":"auth","code":"AUTH_FAILED","last_ok_step":"private","safe_retry":true,"steps":[{"id":"auth","status":"failed","code":"AUTH_FAILED","raw":"private"}]}"#]).unwrap();
             insert_event(
                 &db,
-                if id == "account_warmup" { 1 } else { 2 },
+                1,
                 id,
                 "USB1",
                 Some("private"),
@@ -2763,6 +2875,7 @@ mod tests {
             });
             assert!(!h.loaded && h.detail.is_none());
         }
+        assert!(explanation("AGE_VERIFICATION_REQUIRED").contains("18+"));
     }
     #[test]
     fn current_progress_survives_event_pagination() {

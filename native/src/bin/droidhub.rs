@@ -76,6 +76,8 @@ mod vault_ui;
 mod video;
 #[path = "droidhub/viewer.rs"]
 mod viewer;
+#[path = "droidhub/warmup_plans_ui.rs"]
+mod warmup_plans_ui;
 use droidhub_core::{monitor, scan};
 use eframe::egui::{self, Color32, RichText};
 use serde_json::json;
@@ -110,6 +112,9 @@ impl ParkFilter {
 struct Park {
     scripts_tab: usize,
     saved_plans: saved_plans::SavedPlans,
+    warmup_plans: warmup_plans_ui::WarmupPlansPanel,
+    warmup_auto_poll: Option<Instant>,
+    warmup_auto_pending: Option<mpsc::Receiver<(Option<String>, BTreeMap<String, String>)>>,
     displayed_scripts_tab: Option<usize>,
     picker: Option<picker::Picker>,
     workspace: picker::Workspace,
@@ -201,6 +206,8 @@ impl Park {
         self.wall = Default::default();
         self.thumbnails = Default::default();
         self.picker = None;
+        self.warmup_auto_pending = None;
+        self.warmup_auto_poll = None;
         self.workspace.suspend();
         self.actions.invalidate_plan();
         self.error = Some("После паузы выполняется новая проверка подключений".into());
@@ -268,6 +275,227 @@ impl Park {
         }
         ctx.request_repaint_after(interval);
     }
+
+    fn poll_warmup_auto_dispatch(&mut self, ctx: &egui::Context, allowed: bool) {
+        if let Some(rx) = &self.warmup_auto_pending {
+            match rx.try_recv() {
+                Ok((err, blockers)) => {
+                    self.warmup_auto_pending = None;
+                    self.warmup_plans.set_auto_blockers(blockers);
+                    if let Some(msg) = err {
+                        self.warmup_plans.set_error(msg);
+                    }
+                    self.warmup_plans.refresh();
+                }
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(_) => {
+                    self.warmup_auto_pending = None;
+                }
+            }
+        }
+        if !allowed || self.actions.busy() {
+            return;
+        }
+        if self
+            .warmup_auto_poll
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(15))
+        {
+            return;
+        }
+        self.warmup_auto_poll = Some(Instant::now());
+
+        let plans_path = droidhub_core::google_warmup_store::PlanStore::default_path();
+        if !plans_path.exists() {
+            self.warmup_plans.set_auto_blockers(BTreeMap::new());
+            return;
+        }
+
+        let ready_devices: BTreeMap<String, String> = self
+            .rows
+            .iter()
+            .filter_map(|row| {
+                if row["status"].as_str() != Some("ready") {
+                    return None;
+                }
+                let serial = row["serial"].as_str()?.to_owned();
+                let transport = row["transport"].as_str()?.to_owned();
+                Some((serial, transport))
+            })
+            .collect();
+        let input_dir = droidhub_core::paths::storage_dir().join("device-input");
+        let journal_path = runner::path();
+        let (tx, rx) = mpsc::channel();
+        self.warmup_auto_pending = Some(rx);
+        let ui_ctx = ctx.clone();
+        thread::spawn(move || {
+            let reply = dispatch_due_warmup_plans(
+                &plans_path,
+                &journal_path,
+                &input_dir,
+                &ready_devices,
+            );
+            let _ = tx.send(reply);
+            ui_ctx.request_repaint();
+        });
+    }
+}
+
+fn dispatch_due_warmup_plans(
+    plans_path: &std::path::Path,
+    journal_path: &std::path::Path,
+    input_dir: &std::path::Path,
+    ready_devices: &BTreeMap<String, String>,
+) -> (Option<String>, BTreeMap<String, String>) {
+    let store = droidhub_core::google_warmup_store::PlanStore::new(plans_path.to_path_buf());
+    let due = match store.due_plans(None, None) {
+        Ok(plans) => plans,
+        Err(err) => return (Some(err), BTreeMap::new()),
+    };
+    if due.is_empty() {
+        return (None, BTreeMap::new());
+    }
+
+    let today_prefix = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let mut active_runs = BTreeSet::new();
+    let mut today_failed_keys = BTreeSet::new();
+    if journal_path.exists() {
+        if let Ok(conn) = rusqlite::Connection::open_with_flags(
+            journal_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        ) {
+            let _ = conn.busy_timeout(Duration::from_millis(200));
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT json_extract(r.params, '$.account_entry_id'), rt.device_id,
+                        r.status, r.created_at
+                   FROM runs r
+                   JOIN run_targets rt ON rt.run_id = r.run_id
+                  WHERE r.scenario = 'google_warmup' AND json_valid(r.params)",
+            ) {
+                if let Ok(rows) = stmt.query_map([], |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
+                    ))
+                }) {
+                    for row in rows.flatten() {
+                        if let Some(entry_id) = row.0 {
+                            if matches!(row.2.as_str(), "queued" | "running") {
+                                active_runs.insert((entry_id, row.1));
+                            } else if row.2 == "failed" {
+                                let created_date = chrono::DateTime::from_timestamp(row.3, 0)
+                                    .map(|dt| {
+                                        dt.with_timezone(&chrono::Local)
+                                            .format("%Y-%m-%d")
+                                            .to_string()
+                                    })
+                                    .unwrap_or_default();
+                                if created_date == today_prefix {
+                                    today_failed_keys.insert((entry_id, row.1));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut blockers = BTreeMap::new();
+    let mut chosen: Option<(&droidhub_core::google_warmup_store::PlanRecord, &String)> = None;
+    for plan in &due {
+        let key = (plan.account_entry_id.clone(), plan.device_id.clone());
+        if active_runs.contains(&key) {
+            continue;
+        }
+        if today_failed_keys.contains(&key) {
+            blockers.insert(
+                plan.account_entry_id.clone(),
+                format!(
+                    "{}: автозапуск приостановлен после сегодняшней ошибки",
+                    plan.device_id
+                ),
+            );
+            continue;
+        }
+        let Some(transport) = ready_devices.get(&plan.device_id) else {
+            blockers.insert(
+                plan.account_entry_id.clone(),
+                format!(
+                    "{}: телефон не подключён или не готов по USB",
+                    plan.device_id
+                ),
+            );
+            continue;
+        };
+        if matches!(
+            droidhub_core::input::pending(input_dir, &plan.device_id),
+            Ok(Some(_))
+        ) {
+            blockers.insert(
+                plan.account_entry_id.clone(),
+                format!(
+                    "{}: ожидается сверка USB-ввода перед автозапуском",
+                    plan.device_id
+                ),
+            );
+            continue;
+        }
+        if chosen.is_none() {
+            chosen = Some((plan, transport));
+        }
+    }
+
+    let Some((plan, transport)) = chosen else {
+        return (None, blockers);
+    };
+
+    let plan_req = json!({
+        "op": "plan",
+        "scenario": "google_warmup",
+        "version": "1.2.0",
+        "params": {
+            "account_entry_id": plan.account_entry_id,
+            "region": plan.region,
+            "target_days": plan.target_days,
+            "auth_route": plan.auth_route,
+            "strict_env": plan.strict_env,
+            "force_session": false,
+            "tg_notify": plan.tg_notify,
+        },
+        "bindings": {
+            &plan.device_id: transport,
+        },
+    });
+    match runner::handle(&plan_req) {
+        Ok(planned) if planned["instance"].is_string() => {
+            let mut start_req = plan_req;
+            start_req["instance"] = planned["instance"].clone();
+            start_req["op"] = json!("start");
+            start_req["request_id"] = json!(format!(
+                "auto-warmup-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos()
+            ));
+            match runner::handle(&start_req) {
+                Ok(ans) if ans["error"].as_str().is_some() => (
+                    Some(ans["error"].as_str().unwrap_or_default().to_owned()),
+                    blockers,
+                ),
+                Ok(_) => (None, blockers),
+                Err(err) => (Some(err.to_string()), blockers),
+            }
+        }
+        Ok(ans) => (
+            ans["error"].as_str().map(str::to_owned),
+            blockers,
+        ),
+        Err(err) => (Some(err.to_string()), blockers),
+    }
 }
 
 #[test]
@@ -303,6 +531,8 @@ impl eframe::App for Park {
         }
         self.poll(ctx);
         self.actions.poll();
+        let allowed = !self.demo && self.snapshot.is_none() && self.pilot_end.is_none();
+        self.poll_warmup_auto_dispatch(ctx, allowed);
 
         self.screens.poll(&self.rows, |s| {
             self.organizer
@@ -342,7 +572,6 @@ impl eframe::App for Park {
             "Список устройств (USB)",
             "Привязки USB и Hub",
         ];
-        let allowed = !self.demo && self.snapshot.is_none() && self.pilot_end.is_none();
         self.history.report_window(ctx);
         if self
             .history
@@ -636,9 +865,48 @@ impl Park {
                                 );
                                 if allowed {
                                     self.schedule.show(ui);
-                                    self.saved_plans.show(ui, |serial| {
-                                        org.map(|o| o.alias(serial)).unwrap_or_default()
-                                    });
+                                    ui.add_space(8.);
+                                    let plan_action = self.warmup_plans.show(
+                                        ui,
+                                        allowed,
+                                        self.actions.busy(),
+                                        |serial| org.map(|o| o.alias(serial)).unwrap_or_default(),
+                                    );
+                                    match plan_action {
+                                        Some(warmup_plans_ui::PlanAction::OpenRun(run_id)) => {
+                                            self.actions.open_report(
+                                                history::History::following(&run_id),
+                                            );
+                                            self.scripts_tab = 3;
+                                        }
+                                        Some(ref action @ warmup_plans_ui::PlanAction::RunDay { ref device_id, .. }) => {
+                                            let tid = self
+                                                .rows
+                                                .iter()
+                                                .find(|r| {
+                                                    r["serial"].as_str() == Some(device_id.as_str())
+                                                        && r["status"].as_str() == Some("ready")
+                                                })
+                                                .and_then(|r| r["transport"].as_str());
+                                            match tid {
+                                                Some(transport) => {
+                                                    self.actions.trigger_google_warmup_day(
+                                                        ui.ctx(),
+                                                        action,
+                                                        transport,
+                                                        false,
+                                                    );
+                                                    self.warmup_plans.set_error("");
+                                                }
+                                                None => {
+                                                    self.warmup_plans.set_error(
+                                                        "Телефон не подключён или не готов к запуску по USB.",
+                                                    );
+                                                }
+                                            }
+                                        }
+                                        None => {}
+                                    }
                                 }
                             }
                             1 => {

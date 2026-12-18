@@ -19,11 +19,13 @@ pub struct Actions {
     params: Value,
     catalog: Vec<Value>,
     last_card: Option<super::catalog::Card>,
+    account_picker: Option<super::warmup_plans_ui::VaultAccountPicker>,
 }
 
 impl Actions {
     pub(super) fn open_report(&mut self, report: super::history::History) {
         self.invalidate_plan();
+        self.account_picker = None;
         self.workspace = false;
         self.retry = None;
         self.message.clear();
@@ -165,8 +167,79 @@ impl Actions {
             .map(|(_, description)| *description)
             .unwrap_or_else(|| self.workspace_title().unwrap())
     }
+    pub(super) fn trigger_google_warmup_day(
+        &mut self,
+        ctx: &egui::Context,
+        action: &super::warmup_plans_ui::PlanAction,
+        transport: &str,
+        force_session: bool,
+    ) {
+        let super::warmup_plans_ui::PlanAction::RunDay {
+            account_entry_id,
+            device_id,
+            region,
+            target_days,
+            auth_route,
+            strict_env,
+            tg_notify,
+        } = action
+        else {
+            return;
+        };
+        if self.pending.is_some() {
+            return;
+        }
+        let params = json!({
+            "account_entry_id": account_entry_id,
+            "region": region,
+            "target_days": target_days,
+            "auth_route": auth_route,
+            "strict_env": strict_env,
+            "force_session": force_session,
+            "tg_notify": tg_notify,
+        });
+        let bindings = json!({ device_id: transport });
+        let plan_req = json!({
+            "op": "plan",
+            "scenario": "google_warmup",
+            "version": "1.2.0",
+            "params": params,
+            "bindings": bindings,
+        });
+        let (tx, rx) = mpsc::channel();
+        self.pending = Some(rx);
+        self.preparing = Some(plan_req.clone());
+        self.checked_at = Some(std::time::Instant::now());
+        self.message.clear();
+        let ui_ctx = ctx.clone();
+        thread::spawn(move || {
+            let reply = match super::runner::handle(&plan_req) {
+                Ok(planned) if planned["instance"].is_string() => {
+                    let mut start_req = plan_req;
+                    start_req["instance"] = planned["instance"].clone();
+                    start_req["op"] = json!("start");
+                    start_req["request_id"] = json!(format!(
+                        "desktop-warmup-{}-{}",
+                        std::process::id(),
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_nanos()
+                    ));
+                    super::runner::handle(&start_req)
+                        .unwrap_or_else(|e| json!({"error": e.to_string()}))
+                }
+                Ok(other) => other,
+                Err(e) => json!({"error": e.to_string()}),
+            };
+            let _ = tx.send(reply);
+            ui_ctx.request_repaint();
+        });
+    }
+
     fn choose(&mut self, index: usize) {
         self.invalidate_plan();
+        self.account_picker = None;
         self.report = None;
         self.workspace = true;
         self.retry = None;
@@ -289,11 +362,33 @@ impl Actions {
                             *val = json!(n);
                         } else if let Value::String(v) = val {
                             ui.add(egui::TextEdit::singleline(v).desired_width(230.));
+                            if name == "account_entry_id" && ui.button("Из Хранилища…").clicked() {
+                                self.account_picker = Some(if demo.is_some() {
+                                    super::warmup_plans_ui::VaultAccountPicker::open_demo(
+                                        &droidhub_core::vault::DemoVault::default(),
+                                    )
+                                } else {
+                                    super::warmup_plans_ui::VaultAccountPicker::open_disk(
+                                        &droidhub_core::paths::storage_dir().join("vault.dhv"),
+                                    )
+                                });
+                            }
                         }
                     });
                 }
             }
         });
+        if let Some(mut picker) = self.account_picker.take() {
+            let (closed, chosen) = picker.show(ui.ctx());
+            if let Some(entry_id) = chosen {
+                self.params["account_entry_id"] = json!(entry_id);
+            }
+            if !closed {
+                self.account_picker = Some(picker);
+            }
+        }
+        let is_google_warmup = s["id"] == "google_warmup";
+        let max_targets = s["max_targets"].as_u64().unwrap_or(20) as usize;
         if s["id"] == "settings_check" || self.params["check_control"] == true {
             ui.label("Проверка откроет настройки Android на выбранных телефонах. Если предыдущий запуск настроек не подтверждён, программа только проверит открытое окно.");
         }
@@ -335,6 +430,10 @@ impl Actions {
         let simulated = demo.is_some() && super::history::can_simulate(&request);
         let allowed = allowed && demo.is_none();
         let count = bindings.as_object().unwrap().len();
+        let account_ready = !is_google_warmup
+            || self.params["account_entry_id"].as_str().is_some_and(|id| {
+                id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            });
         let noun = match count {
             1 => "устройство",
             2..=4 => "устройства",
@@ -354,7 +453,8 @@ impl Actions {
                 .add_enabled(
                     (allowed || (simulated && current))
                         && !self.busy()
-                        && (1..=20).contains(&count),
+                        && (1..=max_targets).contains(&count)
+                        && account_ready,
                     egui::Checkbox::new(
                         &mut confirmed,
                         format!("Подтверждаю область запуска ({count} {noun})"),
@@ -408,6 +508,21 @@ impl Actions {
                 } else {
                     "Выберите телефоны заново."
                 },
+            );
+        }
+        if count > max_targets {
+            ui.add_space(8.);
+            ui.colored_label(
+                egui::Color32::from_rgb(240, 165, 82),
+                format!(
+                    "Этот сценарий работает максимум с {max_targets} телефоном за запуск (сейчас выбрано {count})."
+                ),
+            );
+        } else if is_google_warmup && !account_ready {
+            ui.add_space(8.);
+            ui.colored_label(
+                egui::Color32::from_rgb(240, 165, 82),
+                "Выберите Google-аккаунт кнопкой «Из Хранилища…» или укажите 32-символьный ID записи.",
             );
         }
         if let Some(history) = demo {
@@ -553,4 +668,33 @@ fn parameter_form_restores_each_scenario_without_dispatch() {
         assert_eq!(actions.params, Value::Object(expected));
         assert!(!actions.busy() && actions.plan.is_none());
     }
+}
+
+#[test]
+fn google_warmup_form_enforces_single_target_and_has_vault_picker() {
+    let mut actions = Actions::default();
+    actions.load_catalog();
+    let idx = actions
+        .catalog
+        .iter()
+        .position(|s| s["id"] == "google_warmup")
+        .unwrap();
+    actions.choose(idx);
+    let ctx = egui::Context::default();
+    let mut hit_warning = false;
+    let _ = ctx.run(Default::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            actions.scripts(
+                ui,
+                &json!({"A": "1", "B": "2"}),
+                &Default::default(),
+                true,
+                None,
+                true,
+            );
+            hit_warning = actions.catalog[idx]["max_targets"] == 1;
+        });
+    });
+    assert!(hit_warning);
+    assert!(actions.plan.is_none());
 }

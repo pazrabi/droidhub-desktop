@@ -156,6 +156,41 @@ impl<'a> Device<'a> {
             super::input::claim(directory, self.serial).map_err(|_| "INPUT_BUSY_OR_PENDING")?;
         self.manual_claimed(command, &lease, session)
     }
+    pub fn check_transport(&self) -> Probe<()> {
+        self.check()
+    }
+    pub fn shell_timeout(
+        &self,
+        cmd: &str,
+        timeout_secs: u64,
+        session: Option<&Session>,
+    ) -> Probe<Vec<u8>> {
+        self.execute_timeout(&format!("exec:{cmd}"), false, session, timeout_secs)
+    }
+    pub(crate) fn shell_quote(raw: &str) -> String {
+        let mut out = String::with_capacity(raw.len() + 2);
+        out.push('\'');
+        for ch in raw.chars() {
+            if ch == '\'' {
+                out.push_str("'\\''");
+            } else {
+                out.push(ch);
+            }
+        }
+        out.push('\'');
+        out
+    }
+    #[cfg(feature = "eframe")]
+    pub(crate) fn leased_shell(
+        &self,
+        action: &str,
+        command: &str,
+        timeout_secs: u64,
+        lease: &crate::input::Lease,
+        session: &Session,
+    ) -> Probe<()> {
+        self.leased_shell_checked(action, command.to_owned(), timeout_secs, false, lease, session)
+    }
     #[cfg(feature = "eframe")]
     fn manual_claimed(
         &self,
@@ -163,19 +198,32 @@ impl<'a> Device<'a> {
         lease: &crate::input::Lease,
         session: &Session,
     ) -> Probe<()> {
+        self.leased_shell_checked(kind, command, 5, kind == "send_vless", lease, session)
+    }
+    #[cfg(feature = "eframe")]
+    fn leased_shell_checked(
+        &self,
+        action: &str,
+        command: String,
+        timeout_secs: u64,
+        require_status_ok: bool,
+        lease: &crate::input::Lease,
+        session: &Session,
+    ) -> Probe<()> {
         let command = zeroize::Zeroizing::new(command);
         self.check()?;
         session.check()?;
-        let id = lease.begin(kind).map_err(|_| "INPUT_JOURNAL_FAILED")?;
+        let id = lease.begin(action).map_err(|_| "INPUT_JOURNAL_FAILED")?;
         let result = self
-            .execute(
+            .execute_timeout(
                 &format!("exec:{} && echo DROIDHUB_OK", command.as_str()),
                 false,
                 Some(session),
+                timeout_secs,
             )
             .map_err(|_| "INPUT_OUTCOME_UNKNOWN")?;
         if !result.trim_ascii().ends_with(b"DROIDHUB_OK")
-            || (kind == "send_vless"
+            || (require_status_ok
                 && !result
                     .split(|b| *b == b'\n')
                     .any(|line| line.trim_ascii() == b"Status: ok"))
@@ -219,6 +267,15 @@ impl<'a> Device<'a> {
         frame: bool,
         session: Option<&Session>,
     ) -> Probe<Vec<u8>> {
+        self.execute_timeout(service, frame, session, 5)
+    }
+    pub(crate) fn execute_timeout(
+        &self,
+        service: &str,
+        frame: bool,
+        session: Option<&Session>,
+        timeout_secs: u64,
+    ) -> Probe<Vec<u8>> {
         self.check()?;
         let mut stream = connect(self.addr)?;
         select(
@@ -230,7 +287,7 @@ impl<'a> Device<'a> {
         }
         select(&mut stream, service)?;
         let limit = if frame { 32 * 1024 * 1024 } else { 1024 * 1024 };
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(timeout_secs.clamp(5, 120));
         let mut bytes = Vec::new();
         let mut buf = [0; 16384];
         loop {
@@ -261,6 +318,12 @@ mod tests {
         for s in ["a", "a..b", "ab.1", "com.x;date", "com.x\n", "com.x y"] {
             assert!(!valid_package(s));
         }
+    }
+    #[test]
+    fn shell_quote_escapes_single_quotes() {
+        assert_eq!(Device::shell_quote("abc"), "'abc'");
+        assert_eq!(Device::shell_quote("a'b"), "'a'\\''b'");
+        assert_eq!(Device::shell_quote("p@ss word!"), "'p@ss word!'");
     }
     #[cfg(not(windows))]
     #[test]

@@ -5,7 +5,7 @@ pub(super) const MAIN: [(&str,&str);5] = [
 ("full_diagnostics","USB, Android, экран, батарея, память, хранилище, сеть и проба управления."),
 ("package_check","Проверяет по имени пакета, установлено ли нужное приложение в основном профиле Android."),
 ("account_warmup","Архив Desktop. Отчёты по телефонам, этапы и причины остановки. Только чтение."),
-("google_warmup","Архив Desktop. История сеансов, прогресс по дням и сохранённый график. Только чтение."),
+("google_warmup","Многодневный прогрев Google-аккаунта с автоматическим дневным графиком, 2FA, контролем IP, активного аккаунта и алертами в Telegram."),
 ("phone_geo_setup","Автоматически настраивает часовой пояс, локаль и формат времени телефона под выбранное гео."),
 ];
 
@@ -16,7 +16,7 @@ pub(super) enum Card {
 }
 
 pub(super) fn archived(id: &str) -> bool {
-    matches!(id, "account_warmup" | "google_warmup")
+    matches!(id, "account_warmup")
 }
 pub(super) fn card(scenarios: &[Value], key: &'static str) -> Card {
     if archived(key) {
@@ -50,7 +50,6 @@ pub(super) fn show(ui: &mut egui::Ui, scenarios: &[Value], restore: Option<Card>
                     Card::Archive(id) => (super::history::scenario_title(id), "Открыть архив"),
                 };
                 let description = match index {
-                    Card::Archive("google_warmup") if demo => "Демо · план по дням, пауза, продолжение и отчёт. Без подключения к Google.",
                     Card::Archive(_) if demo => "Демо · выбор площадки, циклы и отчёт на вымышленных данных.",
                     _ => *description,
                 };
@@ -191,11 +190,19 @@ fn catalog_return_restores_card_and_arrow_keys_wrap() {
         Some(index("full_diagnostics"))
     );
 
-    for id in ["account_warmup", "google_warmup"] {
-        assert!(!scenarios.iter().any(|s| s["id"] == id));
-        assert!(MAIN.iter().any(|(key, _)| *key == id));
-        draw(Some(index(id)), None);
-        draw(None, None);
-        assert_eq!(draw(None, Some(egui::Key::Enter)), Some(Card::Archive(id)));
-    }
+    assert!(scenarios.iter().any(|s| s["id"] == "google_warmup"));
+    draw(Some(index("google_warmup")), None);
+    draw(None, None);
+    let google_pos = scenarios
+        .iter()
+        .position(|s| s["id"] == "google_warmup")
+        .unwrap();
+    assert_eq!(draw(None, Some(egui::Key::Enter)), Some(Card::Run(google_pos)));
+
+    let id = "account_warmup";
+    assert!(!scenarios.iter().any(|s| s["id"] == id));
+    assert!(MAIN.iter().any(|(key, _)| *key == id));
+    draw(Some(index(id)), None);
+    draw(None, None);
+    assert_eq!(draw(None, Some(egui::Key::Enter)), Some(Card::Archive(id)));
 }

@@ -119,6 +119,73 @@
           "label": "Проверить совпадение IP в модуле «Сеть»"
         }
       }
+    },
+    {
+      "id": "google_warmup",
+      "version": "1.2.0",
+      "title": "Прогрев Google-аккаунта",
+      "required_capabilities": [
+        "authorized_usb",
+        "usb_input"
+      ],
+      "max_targets": 1,
+      "parameters": {
+        "account_entry_id": {
+          "type": "str",
+          "default": "",
+          "pattern": "[0-9a-f]{32}",
+          "label": "ID записи в Хранилище"
+        },
+        "region": {
+          "type": "str",
+          "default": "US",
+          "pattern": "US|BG|DE|NL|GB|FR|PL|TR|CA",
+          "choices": [
+            "US",
+            "BG",
+            "DE",
+            "NL",
+            "GB",
+            "FR",
+            "PL",
+            "TR",
+            "CA"
+          ],
+          "label": "Регион прогрева"
+        },
+        "target_days": {
+          "type": "int",
+          "default": 7,
+          "minimum": 1,
+          "maximum": 365,
+          "label": "Срок отлеги (дней)"
+        },
+        "auth_route": {
+          "type": "str",
+          "default": "android_settings",
+          "pattern": "android_settings|browser",
+          "choices": [
+            "android_settings",
+            "browser"
+          ],
+          "label": "Способ входа в Google"
+        },
+        "strict_env": {
+          "type": "bool",
+          "default": true,
+          "label": "Проверять обстановку телефона (часовой пояс и язык)"
+        },
+        "force_session": {
+          "type": "bool",
+          "default": false,
+          "label": "Пропустить паузу дня (тестовый запуск)"
+        },
+        "tg_notify": {
+          "type": "bool",
+          "default": true,
+          "label": "Отправлять уведомления и алерты в Telegram"
+        }
+      }
     }
   ]
 }
