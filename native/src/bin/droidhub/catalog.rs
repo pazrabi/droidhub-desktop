@@ -31,7 +31,7 @@ pub(super) fn card(scenarios: &[Value], key: &'static str) -> Card {
     }
 }
 
-pub(super) fn show(ui: &mut egui::Ui, scenarios: &[Value], restore: Option<Card>) -> Option<Card> {
+pub(super) fn show(ui: &mut egui::Ui, scenarios: &[Value], restore: Option<Card>, demo: bool) -> Option<Card> {
     ui.add_space(8.);
     ui.label(egui::RichText::new("Каталог сценариев").font(super::chrome::bold(ui, 23.)));
     ui.add_space(17.);
@@ -46,7 +46,13 @@ pub(super) fn show(ui: &mut egui::Ui, scenarios: &[Value], restore: Option<Card>
                 let index = card(scenarios, key);
                 let (title, label) = match index {
                     Card::Run(i) => (scenarios[i]["title"].as_str().unwrap(), "Открыть"),
+                    Card::Archive(id) if demo => (super::history::scenario_title(id), "Открыть демо"),
                     Card::Archive(id) => (super::history::scenario_title(id), "Открыть архив"),
+                };
+                let description = match index {
+                    Card::Archive("google_warmup") if demo => "Демо · план по дням, пауза, продолжение и отчёт. Без подключения к Google.",
+                    Card::Archive(_) if demo => "Демо · выбор площадки, циклы и отчёт на вымышленных данных.",
+                    _ => *description,
                 };
                 let card = egui::Frame::group(col.style())
                     .corner_radius(10)
@@ -73,7 +79,7 @@ pub(super) fn show(ui: &mut egui::Ui, scenarios: &[Value], restore: Option<Card>
                             |ui| {
                                 ui.add(
                                     egui::Label::new(
-                                        egui::RichText::new(*description)
+                                        egui::RichText::new(description)
                                             .size(15.)
                                             .color(egui::Color32::from_gray(158)),
                                     )
@@ -167,7 +173,7 @@ fn catalog_return_restores_card_and_arrow_keys_wrap() {
         let mut opened = None;
         let _ = ctx.run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                opened = opened.or(show(ui, scenarios, restore));
+                opened = opened.or(show(ui, scenarios, restore, false));
             });
         });
         opened

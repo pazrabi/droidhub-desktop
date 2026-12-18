@@ -180,13 +180,14 @@ impl Actions {
         &mut self,
         ui: &mut egui::Ui,
         entering: bool,
+        demo: bool,
     ) -> Option<super::catalog::Card> {
         self.load_catalog();
         let restore = entering.then(|| {
             self.last_card
                 .unwrap_or_else(|| super::catalog::card(&self.catalog, super::catalog::MAIN[0].0))
         });
-        let card = super::catalog::show(ui, &self.catalog, restore)?;
+        let card = super::catalog::show(ui, &self.catalog, restore, demo)?;
         if let super::catalog::Card::Run(index) = card {
             if self.busy() && self.preparing.is_none() {
                 return (self.workspace || self.report.is_some()).then_some(card);

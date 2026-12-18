@@ -21,6 +21,8 @@ mod connectivity;
 mod health;
 #[path = "droidhub/history.rs"]
 mod history;
+#[path = "droidhub/sample_plans.rs"]
+mod sample_plans;
 #[path = "droidhub/hotplug_ui.rs"]
 mod hotplug_ui;
 #[path = "droidhub/hub.rs"]
@@ -136,6 +138,7 @@ struct Park {
     marks: park_selection::Marks,
     organizer: Option<organizer::Organizer>,
     history: history::History,
+    samples: sample_plans::Plans,
     hub: hub::Hub,
     setup: setup::Setup,
     wizard: Option<setup::Wizard>,
@@ -587,6 +590,11 @@ impl Park {
                             );
                             ui.selectable_value(&mut self.scripts_tab, i, text);
                         }
+                        if self.demo {
+                            if let Some(title) = self.samples.title() {
+                                ui.selectable_value(&mut self.scripts_tab, 4, title);
+                            }
+                        }
                         if let Some(title) = self
                             .actions
                             .report
@@ -606,7 +614,17 @@ impl Park {
                     egui::ScrollArea::vertical()
                         .id_salt(("scripts", self.scripts_tab))
                         .show(ui, |ui| match self.scripts_tab {
+                            4 if self.demo => {
+                                if let Some(id) = self.samples.show(ui) {
+                                    self.history.choose_archive(id, &self.actions.run);
+                                    self.scripts_tab = 2;
+                                }
+                            }
                             0 => {
+                                if self.demo && self.samples.links(ui, true) {
+                                    self.scripts_tab = 4;
+                                    return;
+                                }
                                 let org = self.organizer.as_ref();
                                 self.history.active(
                                     ui,
@@ -625,8 +643,13 @@ impl Park {
                             }
                             1 => {
                                 let existing = self.actions.workspace_title().is_some();
-                                if let Some(card) = self.actions.catalog(ui, entering) {
+                                if let Some(card) = self.actions.catalog(ui, entering, self.demo) {
                                     if let catalog::Card::Archive(id) = card {
+                                        if self.demo {
+                                            self.samples.select(id);
+                                            self.scripts_tab = 4;
+                                            return;
+                                        }
                                         self.history.choose_archive(id, &self.actions.run);
                                         self.scripts_tab = 2;
                                         return;
@@ -702,6 +725,10 @@ impl Park {
                             }
                             _ => {
                                 if self.demo {
+                                    if self.samples.links(ui, false) {
+                                        self.scripts_tab = 4;
+                                        return;
+                                    }
                                     if !self.history.demo_archive(ui) {
                                         if let Some(view) = self.history.preview_history(ui) {
                                             self.actions.open_report(view);
