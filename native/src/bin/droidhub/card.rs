@@ -439,15 +439,14 @@ impl Card {
         let width = ui.available_width();
         let screen = ui
             .vertical_centered(|ui| {
-                ui.add_enabled(
-                    enabled,
-                    egui::Button::new(
-                        egui::RichText::new("Открыть экран").font(super::chrome::bold(ui, 15.)),
-                    )
-                    .min_size(egui::vec2(width, 31.)),
+                let mut button = egui::Button::new(
+                    egui::RichText::new("Открыть экран").font(super::chrome::bold(ui, 15.)),
                 )
-                .on_hover_text("S")
-                .clicked()
+                .min_size(egui::vec2(width, 31.));
+                if enabled {
+                    button = button.fill(egui::Color32::from_rgb(29, 92, 194));
+                }
+                ui.add_enabled(enabled, button).on_hover_text("S").clicked()
             })
             .inner;
         let (scripts, network) = ui

@@ -287,13 +287,21 @@ impl Network {
                 ui.label(
                     RichText::new("Модуль сети и каскадов").font(super::chrome::bold(ui, 19.)),
                 );
+                let active_label = if allowed {
+                    active.map(|c| {
+                        let country = if c.expected_country.trim().is_empty() {
+                            "—"
+                        } else {
+                            c.expected_country.trim()
+                        };
+                        format!("{} ({country})", c.name)
+                    })
+                } else {
+                    demo_active.map(str::to_owned)
+                };
                 ui.weak(format!(
                     "Активный каскад: {}",
-                    if allowed {
-                        active.map_or("не выбран", |c| c.name.as_str())
-                    } else {
-                        demo_active.unwrap_or("не выбран")
-                    }
+                    active_label.as_deref().unwrap_or("не выбран")
                 ));
             });
             ui.horizontal_wrapped(|ui| {
