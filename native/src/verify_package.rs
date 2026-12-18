@@ -593,6 +593,17 @@ pub fn sign_package(
     };
     let core = binary_directory(root).join("droidhub-core");
     sign(&core)?;
+    let tools_dir = resources_directory(root).join("tools");
+    let signed_tools = if tools_dir.try_exists()? {
+        for name in MAC_TOOLS {
+            if name != "scrcpy-server" {
+                sign(&tools_dir.join(name))?;
+            }
+        }
+        Some(tool_manifest(&tools_dir)?)
+    } else {
+        None
+    };
     let path = resources_directory(root).join("build.json");
     let mut passport = Value::Object(read_passport(&path)?);
     // The main Mach-O seals build.json itself. Including its signed hash
@@ -600,6 +611,9 @@ pub fn sign_package(
     passport["macos_seal"] = "codesign-v1".into();
     passport["files"] = serde_json::json!({"droidhub-core":core.metadata()?.len()});
     passport["sha256"] = serde_json::json!({"droidhub-core":sha256(&core,Some(commit),VERSION)?});
+    if let Some(tools) = signed_tools {
+        passport["tools"] = tools;
+    }
     fs::write(path, serde_json::to_vec_pretty(&passport)?)?;
     sign(root)?;
     signed_release(root, identity, Some(commit))?;

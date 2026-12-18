@@ -60,9 +60,9 @@ fn package(
         "version":VERSION,"os":os,"arch":env::consts::ARCH,"files":files,"sha256":sha256,"profile":if cfg!(debug_assertions){"debug"}else{"release"}});
     if let Some(dir) = tools {
         use droidhub_core::verify_package::{tool_manifest, MAC_TOOLS};
-        if !mac || signing.is_some() {
+        if !mac {
             return Err(io::Error::other(
-                "Комплект инструментов доступен для локальной сборки macOS без подписи",
+                "Комплект инструментов доступен только для сборки macOS",
             ));
         }
         let expected = tool_manifest(dir)?;
@@ -122,13 +122,20 @@ fn package(
 fn main() -> io::Result<()> {
     let exe = env::current_exe()?;
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let (args, tools) = match args.as_slice() {
-        [dir, flag, path] if flag == "--tools-dir" => {
-            (std::slice::from_ref(dir), Some(Path::new(path)))
+    let mut rest = Vec::with_capacity(args.len());
+    let mut tools_dir: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--tools-dir" && i + 1 < args.len() && tools_dir.is_none() {
+            tools_dir = Some(PathBuf::from(&args[i + 1]));
+            i += 2;
+        } else {
+            rest.push(args[i].clone());
+            i += 1;
         }
-        rest => (rest, None),
-    };
-    let (directory, signing) = match args {
+    }
+    let tools = tools_dir.as_deref();
+    let (directory, signing) = match rest.as_slice() {
         [dir] if !dir.to_string_lossy().starts_with("--") => (dir, None),
         [dir, flag, identity, rest @ ..]
             if flag == "--signing-identity" && cfg!(target_os = "macos") =>
