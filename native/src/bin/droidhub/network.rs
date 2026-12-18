@@ -290,9 +290,9 @@ impl Network {
                 ui.weak(format!(
                     "Активный каскад: {}",
                     if allowed {
-                        active.map_or("не задан", |c| c.name.as_str())
+                        active.map_or("не выбран", |c| c.name.as_str())
                     } else {
-                        demo_active.unwrap_or("не задан")
+                        demo_active.unwrap_or("не выбран")
                     }
                 ));
             });
