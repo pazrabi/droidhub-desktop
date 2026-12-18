@@ -210,28 +210,31 @@ fn run(
     tile: bool,
     channel: &Channel,
 ) -> Result<()> {
-    let path = super::tools::resolve(
-        "ffmpeg",
-        &std::env::var("DROIDHUB_FFMPEG_PATH").unwrap_or_default(),
-    )
-    .ok()
-    .flatten()
-    .ok_or("FFMPEG_MISSING")?;
+    let files = if tile {
+        None
+    } else {
+        super::tools::inspector_files()
+    };
+    let path = match files.as_ref().and_then(|f| f.decoder.clone()) {
+        Some(path) => path,
+        None => {
+            super::tools::decoder_path(&std::env::var("DROIDHUB_FFMPEG_PATH").unwrap_or_default())
+                .map_err(|_| "FFMPEG_MISSING")?
+        }
+    };
+    let controlled = files.is_some();
     let session = Arc::new(Session::open()?);
     let device = Device::new(serial, tid);
     loop {
         if !matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)) {
             return Ok(());
         }
-        let server = std::env::var_os("DROIDHUB_INSPECTOR_SERVER");
-        let controlled = !tile && server.is_some();
         let mut socket = if tile {
             device.tile_stream(&session)?
-        } else if let Some(server) = server {
-            let (socket, control) =
-                device.inspector(session.clone(), Path::new(&server), || {
-                    !matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty))
-                })?;
+        } else if let Some(files) = &files {
+            let (socket, control) = device.inspector(session.clone(), &files.server, || {
+                !matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty))
+            })?;
             *channel.lock().unwrap() = Some(control);
             socket
         } else {

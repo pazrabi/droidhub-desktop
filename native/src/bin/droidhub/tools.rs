@@ -102,6 +102,7 @@ fn start(path: &Path) -> bool {
 }
 type Versions = std::collections::BTreeMap<&'static str, String>;
 pub struct Tools {
+    inspector: InspectorSetup,
     pub versions: Versions,
     checking: Option<thread::JoinHandle<Versions>>,
     adb: String,
@@ -123,6 +124,7 @@ impl Default for Tools {
             scrcpy,
             paths,
             status: "",
+            inspector: InspectorSetup::default(),
             pending: None,
             versions: Versions::new(),
             checking: None,
@@ -144,6 +146,7 @@ impl Tools {
         self.adb = adb;
         self.scrcpy = scrcpy;
         self.paths = paths;
+        self.inspector.result = None;
         self.versions.clear();
         self.checking = None;
         Ok(())
@@ -374,4 +377,199 @@ fn invalid_second_path_preserves_both_original_paths() {
     assert_eq!(t.adb, exe);
     assert_eq!(t.scrcpy, exe);
     assert_eq!(t.paths.adb, t.paths.scrcpy);
+}
+
+// Process setting, captured once for each new single-device video stream.
+#[derive(Clone)]
+pub(super) struct InspectorFiles {
+    pub server: PathBuf,
+    pub decoder: Option<PathBuf>,
+}
+
+static INSPECTOR: std::sync::LazyLock<std::sync::RwLock<Option<InspectorFiles>>> =
+    std::sync::LazyLock::new(|| {
+        let config = std::env::var_os("DROIDHUB_INSPECTOR_SERVER").map(|server| InspectorFiles {
+            server: server.into(),
+            decoder: None,
+        });
+        std::sync::RwLock::new(config)
+    });
+
+pub(super) fn inspector_files() -> Option<InspectorFiles> {
+    INSPECTOR.read().ok()?.clone()
+}
+
+pub(super) fn decoder_path(input: &str) -> Result<PathBuf, &'static str> {
+    let file =
+        resolve("ffmpeg", input)?.ok_or("FFmpeg не найден. Укажите полный путь к программе.")?;
+    // The automatic search also needs to check executable permissions.
+    resolve(
+        "ffmpeg",
+        file.to_str().ok_or("Путь FFmpeg должен быть в UTF-8.")?,
+    )?
+    .ok_or("FFmpeg недоступен.")
+}
+
+fn candidates(
+    scrcpy: Option<&Path>,
+    resources: Option<&Path>,
+    installed: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for dir in [scrcpy.and_then(Path::parent), resources, installed]
+        .into_iter()
+        .flatten()
+        .filter(|d| d.is_absolute())
+    {
+        for name in ["scrcpy-server", "scrcpy-server.jar"] {
+            let path = dir.join(name);
+            if !files.contains(&path) {
+                files.push(path);
+            }
+        }
+    }
+    files
+}
+
+fn find_server(scrcpy: Option<&Path>, custom: &str) -> Result<PathBuf, &'static str> {
+    use droidhub_core::usb::inspector::verified_server;
+    if !custom.trim().is_empty() {
+        let path = Path::new(custom.trim());
+        if !path.is_absolute() {
+            return Err("Укажите полный путь к scrcpy-server.");
+        }
+        if !verified_server(path) {
+            return Err(
+                "Не удалось подтвердить файл scrcpy-server 5.0.1. Проверьте путь и версию.",
+            );
+        }
+        return Ok(path.into());
+    }
+    let exe = std::env::current_exe().ok();
+    let tools = exe.as_deref().and_then(Path::parent).map(|p| {
+        if cfg!(target_os = "macos") {
+            p.join("../Resources/tools")
+        } else {
+            p.join("tools")
+        }
+    });
+    let installed = if cfg!(target_os = "macos") {
+        std::env::home_dir().map(|p| p.join("Applications/DroidHub.app/Contents/Resources/tools"))
+    } else {
+        None
+    };
+    candidates(scrcpy, tools.as_deref(), installed.as_deref())
+        .into_iter()
+        .find(|p| verified_server(p))
+        .ok_or("Не найден проверенный scrcpy-server 5.0.1. Укажите файл вручную.")
+}
+
+struct InspectorSetup {
+    custom: String,
+    ffmpeg: String,
+    result: Option<Result<InspectorFiles, &'static str>>,
+}
+
+impl Default for InspectorSetup {
+    fn default() -> Self {
+        Self {
+            custom: std::env::var("DROIDHUB_INSPECTOR_SERVER").unwrap_or_default(),
+            ffmpeg: std::env::var("DROIDHUB_FFMPEG_PATH").unwrap_or_default(),
+            result: None,
+        }
+    }
+}
+
+impl Tools {
+    pub(super) fn inspector_panel(&mut self, ui: &mut egui::Ui) {
+        let active = inspector_files();
+        let caption = if active.is_some() {
+            "Встроенный экран · scrcpy включён"
+        } else {
+            "Встроенный экран · настроить scrcpy"
+        };
+        egui::CollapsingHeader::new(caption).id_salt("inspector-config").show(ui,|ui|{
+            ui.weak("Unicode, копирование и прокрутка. Настройка действует до выхода. Открытые экраны нужно перезапустить.");
+            if let Some(files)=active.as_ref(){ui.label(format!("Выбран сервер {}",files.server.display()));}
+            let setup=&mut self.inspector;
+            for (name,input) in [("scrcpy-server 5.0.1 или .jar",&mut setup.custom),("FFmpeg",&mut setup.ffmpeg)] {
+                ui.label(name);
+                if ui.add(egui::TextEdit::singleline(input).desired_width(f32::INFINITY).hint_text("Полный путь или пусто для автопоиска")).changed(){
+                    setup.result=None;
+                }
+            }
+            ui.horizontal_wrapped(|ui|{
+                if ui.button("Проверить файлы").clicked(){
+                    setup.result=Some(find_server(self.paths.scrcpy.as_deref(),&setup.custom).and_then(|server|{
+                        Ok(InspectorFiles {server,decoder:Some(decoder_path(&setup.ffmpeg)?)})
+                    }));
+                }
+                if let Some(Ok(files))=&setup.result {
+                    if ui.button("Включить scrcpy").clicked(){
+                        if let Ok(mut current)=INSPECTOR.write(){*current=Some(files.clone());}
+                    }
+                }
+                if active.is_some() && ui.button("Отключить scrcpy").clicked(){
+                    if let Ok(mut current)=INSPECTOR.write(){*current=None;}
+                }
+            });
+            match &setup.result{
+                Some(Ok(files))=>{
+                    ui.label(format!("SHA-256 scrcpy-server 5.0.1 подтверждён · {}",files.server.display()));
+                    if let Some(path)=&files.decoder{ui.label(format!("FFmpeg · {}",path.display()));}
+                }
+                Some(Err(message))=>{ui.colored_label(egui::Color32::LIGHT_RED,*message);}
+                _=>{}
+            }
+        });
+    }
+}
+#[test]
+fn inspector_decoder_requires_existing_executable() {
+    assert!(decoder_path("relative").is_err());
+    let path = std::env::current_exe().unwrap();
+    assert_eq!(decoder_path(path.to_str().unwrap()).unwrap(), path);
+    #[cfg(unix)]
+    {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        assert!(decoder_path(file.path().to_str().unwrap()).is_err());
+    }
+}
+
+#[test]
+fn inspector_search_prioritizes_siblings_and_explicit_paths_fail_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let exe = root.join("scrcpy");
+    let list = candidates(Some(&exe), Some(root), Some(Path::new("relative")));
+    assert_eq!(
+        list,
+        [root.join("scrcpy-server"), root.join("scrcpy-server.jar")]
+    );
+    assert!(find_server(Some(&exe), "relative").is_err());
+    std::fs::write(&list[0], b"bad").unwrap();
+    assert!(find_server(None, list[0].to_str().unwrap()).is_err());
+}
+
+#[test]
+#[ignore = "requires an official local scrcpy-server 5.0.1 and FFmpeg"]
+fn inspector_checks_installed_files_offline() {
+    let path = PathBuf::from(std::env::var_os("DROIDHUB_TEST_INSPECTOR_SERVER").unwrap());
+    assert_eq!(find_server(None, path.to_str().unwrap()).unwrap(), path);
+    let sibling = path.with_file_name("scrcpy");
+    assert_eq!(find_server(Some(&sibling), "").unwrap(), path);
+    let ffmpeg = std::env::var("DROIDHUB_TEST_FFMPEG").unwrap();
+    assert_eq!(decoder_path(&ffmpeg).unwrap(), PathBuf::from(ffmpeg));
+    let dir = tempfile::tempdir().unwrap();
+    let jar = dir.path().join("scrcpy-server.jar");
+    std::fs::copy(&path, &jar).unwrap();
+    assert!(droidhub_core::usb::inspector::verified_server(&jar));
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&jar)
+        .unwrap()
+        .write_all(&[0])
+        .unwrap();
+    assert!(!droidhub_core::usb::inspector::verified_server(&jar));
 }

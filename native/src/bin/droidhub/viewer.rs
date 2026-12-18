@@ -862,6 +862,7 @@ fn target_size(width: u32, height: u32, limit: u32) -> (u32, u32) {
 
 fn message(code: &'static str) -> &'static str {
     match code {
+        "INSPECTOR_SERVER_INVALID" => "Сервер scrcpy изменился или недоступен. Проверьте его в настройках.",
         "FFMPEG_MISSING" => "FFmpeg не найден. Укажите DROIDHUB_FFMPEG_PATH или выберите «Кадры».",
         "VIDEO_FAILED" => {
             "Видеопоток прерван. Проверьте поддержку screenrecord и FFmpeg или выберите «Кадры»."

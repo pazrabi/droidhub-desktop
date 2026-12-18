@@ -14,6 +14,43 @@ pub const MAX_PASTE: usize = (1 << 18) - 14;
 const MAX_COPY: usize = (1 << 18) - 5;
 const SERVER: &str = "764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc536";
 
+const SERVER_LIMIT: u64 = 1 << 20;
+
+// Validate the same bytes we upload. A probe made earlier in Settings is not sufficient.
+fn server_bytes(path: &Path) -> Option<Vec<u8>> {
+    let meta = path.metadata().ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > SERVER_LIMIT {
+        return None;
+    }
+    let mut data = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(SERVER_LIMIT + 1)
+        .read_to_end(&mut data)
+        .ok()?;
+    (data.len() as u64 == meta.len() && format!("{:x}", Sha256::digest(&data)) == SERVER)
+        .then_some(data)
+}
+
+pub fn verified_server(path: &Path) -> bool {
+    server_bytes(path).is_some()
+}
+
+#[test]
+fn rejects_missing_empty_wrong_and_oversize_servers_without_adb() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("scrcpy-server");
+    assert!(!verified_server(dir.path()));
+    assert!(!verified_server(&file));
+    let out = std::fs::File::create(&file).unwrap();
+    assert!(!verified_server(&file));
+    out.set_len(SERVER_LIMIT + 1).unwrap();
+    drop(out);
+    assert!(!verified_server(&file));
+    std::fs::write(&file, b"5.0.1").unwrap();
+    assert!(!verified_server(&file));
+}
+
 pub enum Input {
     Paste(String),
     Copy {
@@ -202,15 +239,7 @@ impl Device<'_> {
         path: &Path,
         cancel: impl Fn() -> bool,
     ) -> Probe<(TcpStream, Arc<Control>)> {
-        let mut data = Vec::new();
-        std::fs::File::open(path)
-            .map_err(|_| ERROR)?
-            .take(1 << 20)
-            .read_to_end(&mut data)
-            .map_err(|_| ERROR)?;
-        if format!("{:x}", Sha256::digest(&data)) != SERVER {
-            return Err(ERROR);
-        }
+        let data = server_bytes(path).ok_or("INSPECTOR_SERVER_INVALID")?;
         self.open_inspector(session, &data, cancel)
     }
     fn open_inspector(

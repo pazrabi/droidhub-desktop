@@ -197,6 +197,7 @@ impl Dialogs {
                         }
                         if !allowed {ui.weak("Режим просмотра");}
                     });
+                    if allowed {park.tools.inspector_panel(ui);}
                     if let Some((error,text))=&self.inline_status{ui.colored_label(if *error{egui::Color32::LIGHT_RED}else{egui::Color32::LIGHT_GREEN},text);}
                 });
                 ui.add_space(6.);
