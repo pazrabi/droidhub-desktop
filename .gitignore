@@ -1,8 +1,5 @@
-.env
-__pycache__/
-*.pyc
-.venv/
-uv.lock
-*.assigned.json
-*.db
 .DS_Store
+native/target/
+*.swp
+*.swo
+*~

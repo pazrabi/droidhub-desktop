@@ -1,0 +1,66 @@
+[package]
+name = "droidhub-core"
+version = "1.1.2"
+edition = "2021"
+rust-version = "1.89"
+publish = false
+default-run = "droidhub"
+
+[dependencies]
+quick-xml = {version = "0.41", optional = true}
+rustls = {version="0.23",default-features=false,features=["std","aws_lc_rs","tls12"],optional=true}
+httparse = {version="1",optional=true}
+subtle = {version="2",optional=true}
+chrono = { version="0.4",default-features=false,features=["std"],optional=true }
+chrono-tz = { version="0.10",optional=true }
+zip = {version = "4",default-features=false,optional=true}
+url = {version="2",optional=true}
+serde_json = "1"
+serde = "1"
+sysinfo = { version = "0.37", default-features = false, features = ["system"], optional = true }
+tempfile = "3"
+image = { version = "0.25", default-features = false, features = ["png"] }
+zeroize = "1"
+sha2 = "0.10"
+getrandom = "0.4"
+aes-gcm = "0.10"
+rusqlite = {version = "0.37", features = ["bundled","backup"], optional = true}
+eframe = { version = "0.32.3", default-features = false, features = ["default_fonts", "glow", "x11"], optional = true }
+
+[[bin]]
+name = "droidhub"
+path = "src/bin/droidhub.rs"
+required-features = ["eframe"]
+
+[features]
+mac-lab = []
+route-probe = ["dep:rustls","dep:httparse","dep:subtle","dep:chrono","dep:url"]
+default = ["eframe"]
+eframe = ["dep:quick-xml","dep:chrono","chrono/clock","dep:chrono-tz","dep:sysinfo","dep:keyring","dep:eframe","dep:rusqlite","dep:ureq","dep:url","dep:zip"]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"
+base64 = "0.22"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation","Win32_Security_Cryptography","Win32_Storage_FileSystem","Win32_System_Services","Win32_System_Registry","Win32_Security"] }
+
+[[bin]]
+name = "droidhub-pack"
+path = "src/bin/droidhub-pack.rs"
+required-features = ["eframe"]
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+keyring = {version="3.6", default-features=false, features=["apple-native","windows-native"], optional=true}
+ureq = {version="3.6", default-features=false, features=["native-tls-no-default"], optional=true}
+
+[target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
+ureq = {version="3.6", default-features=false, features=["rustls"], optional=true}
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[[bin]]
+name = "droidhub-route-probe"
+path = "src/bin/droidhub-route-probe.rs"
+required-features = ["route-probe"]
