@@ -173,7 +173,7 @@ impl Dialogs {
             self.inline_paths = None;
             self.inline_status = None;
         }
-        egui::Window::new("Настройки DroidHub").open(&mut self.open).title_bar(false).frame(egui::Frame::window(&ctx.style()).fill(egui::Color32::from_gray(24)).inner_margin(16)).default_size([608.,488.]).min_width(490.).collapsible(false).show(ctx,|ui|{
+        egui::Window::new("Настройки DroidHub").open(&mut self.open).title_bar(false).frame(egui::Frame::window(&ctx.style()).fill(egui::Color32::from_gray(24)).inner_margin(16)).default_size([608.,488.]).min_size([508.,388.]).collapsible(false).show(ctx,|ui|{
             ui.label(egui::RichText::new("Настройки").font(super::chrome::bold(ui,23.)));
             ui.add_space(6.);
             egui::ScrollArea::vertical().max_height((ui.available_height()-44.).max(260.)).show(ui,|ui|{
@@ -216,14 +216,13 @@ impl Dialogs {
                 super::chrome::surface().show(ui,|ui|{
                     ui.set_width(ui.available_width());
                     ui.label(egui::RichText::new("Удалённый сервер (Hub) и стенд").font(super::chrome::bold(ui,16.)));
-                    ui.weak("Подключение к серверу DroidHub и привязка USB-телефонов к устройствам Hub.");
-                    if ui.button("Шлюз стенда…").clicked(){self.lab=Some(gateway_lab::Lab::new(2));close=true;}
-                    ui.add_enabled_ui(allowed,|ui|{
-                        ui.horizontal_wrapped(|ui|{
-                            if ui.button("Подключение Hub…").clicked(){page=Some(5);}
-                            if ui.button("Привязки USB и Hub…").clicked(){page=Some(8);}
-                            if ui.button("Сеть").clicked(){page=Some(2);}
-                        });
+                    ui.weak("Настройка подключения к серверу DroidHub, привязка USB-серийников к устройствам Hub и симуляция шлюза.");
+                    ui.horizontal_wrapped(|ui|{
+                        ui.spacing_mut().interact_size.y = 30.;
+                        if ui.add_enabled(allowed, egui::Button::new("Подключение Hub…")).clicked(){page=Some(5);}
+                        if ui.add_enabled(allowed, egui::Button::new("Привязки USB и Hub…")).clicked(){page=Some(8);}
+                        if ui.button("Шлюз стенда…").clicked(){self.lab=Some(gateway_lab::Lab::new(2));close=true;}
+                        if ui.add_enabled(allowed, egui::Button::new("Сеть")).clicked(){page=Some(2);}
                     });
                 });
                 if allowed{
@@ -243,7 +242,7 @@ impl Dialogs {
             ui.horizontal(|ui|{
                 if ui.button("Справка").clicked(){self.help=true;}
                 if ui.button("Парк").clicked(){page=Some(0);}
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|close=ui.button("Закрыть").clicked());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|close |= ui.button("Закрыть").clicked());
             });
         });
         if let Some(id) = page {
@@ -254,8 +253,8 @@ impl Dialogs {
         let mut dismiss = false;
         egui::Window::new("Справка DroidHub")
             .open(&mut self.help)
-            .default_size([730., 490.])
-            .min_width(550.)
+            .default_size([730., 510.])
+            .min_size([590., 390.])
             .collapsible(false)
             .show(ctx, |ui| {
                 let mut changed = false;
@@ -535,5 +534,38 @@ fn settings_preview_keeps_usb_visible_and_does_not_copy_paths() {
     let output = draw(&mut dialogs, &mut park);
     assert_eq!(dialogs.inline_paths, Some((String::new(), String::new())));
     assert!(output.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="USB и локальные устройства" && t.pos.y <400.)));
+    assert!(park.pending.is_none());
+}
+
+#[test]
+fn gateway_opens_from_settings_without_leaving_dialog_behind() {
+    let ctx = egui::Context::default();
+    let mut park = Park::default();
+    let mut dialogs = Dialogs { open: true, ..Default::default() };
+    let mut draw = |events| {
+        ctx.run(egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280., 900.))),
+            events,
+            ..Default::default()
+        }, |ctx| dialogs.show(ctx, &mut park, false))
+    };
+    draw(vec![]);
+    draw(vec![]);
+    let pos = draw(vec![]).shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Text(t) if t.galley.text() == "Шлюз стенда…" =>
+            Some(t.pos + t.galley.size() * 0.5),
+        _ => None,
+    }).expect("gateway shortcut");
+    draw(vec![egui::Event::PointerMoved(pos)]);
+    for pressed in [true, false] {
+        draw(vec![egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+    }
+    assert!(dialogs.lab_open());
+    assert!(!dialogs.open);
     assert!(park.pending.is_none());
 }

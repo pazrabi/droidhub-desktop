@@ -6,6 +6,8 @@
 use droidhub_core::usb::inspector::{Control, Input, MAX_PASTE};
 use droidhub_core::usb::{Device, Manual, Session};
 use eframe::egui::{self, Color32, RichText, TextureOptions};
+#[path = "frame_export.rs"]
+mod frame_export;
 struct CommandReply {
     generation: u64,
     success: bool,
@@ -70,7 +72,7 @@ pub struct Viewer {
     sample: Option<Instant>,
     png: Vec<u8>,
     guard: Option<Arc<Session>>,
-    destination: String,
+    export: Option<frame_export::Export>,
     text: String,
     link: String,
     package: String,
@@ -133,6 +135,7 @@ impl Viewer {
             self.transport = None;
             self.texture = None;
             self.png.clear();
+            self.export = None;
             self.guard = None;
             self.notice.clear();
             self.error = None;
@@ -189,6 +192,7 @@ impl Viewer {
     }
 
     fn clear_frame(&mut self) {
+        self.export = None;
         self.frame_at = None;
         self.pixels = None;
         self.sample = None;
@@ -613,31 +617,6 @@ impl Viewer {
         }
     }
 
-    fn save_controls(&mut self, ui: &mut egui::Ui) {
-        ui.collapsing("Сохранить кадр…", |ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.destination)
-                    .desired_width(ui.available_width())
-                    .hint_text("Полный путь к новому файлу .png"),
-            );
-            if ui.button("Сохранить показанный кадр").clicked() {
-                let saved = {
-                    let path = std::path::Path::new(self.destination.trim());
-                    match &self.pixels {
-                        Some(f) => f.png().and_then(|bytes| save_png(path, &bytes)),
-                        None => save_png(path, &self.png),
-                    }
-                    .is_ok()
-                };
-                self.notice = if saved {
-                    "Кадр сохранён"
-                } else {
-                    "Проверьте путь .png и убедитесь, что файл ещё не существует"
-                }
-                .into();
-            }
-        });
-    }
     fn preview(&mut self, ui: &mut egui::Ui, selected: &BTreeMap<String, String>, active: bool) {
         ui.separator();
         if let Some(code) = self.error {
