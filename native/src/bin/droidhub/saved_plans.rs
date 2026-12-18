@@ -166,7 +166,7 @@ impl SavedPlans {
             match &self.result {
                 None => {}
                 Some(Err(msg)) => {
-                    ui.colored_label(egui::Color32::LIGHT_RED, *msg);
+                    ui.colored_label(crate::chrome::colors().error, *msg);
                 }
                 Some(Ok(rows)) if rows.is_empty() => {
                     ui.weak("Незавершённых планов нет");

@@ -243,8 +243,9 @@ impl Picker {
                     self.toggle_all();
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let confirm =
+                        ui.add_enabled(valid, crate::chrome::primary_if(valid, "Применить"));
                     dismiss = ui.button("Отмена").clicked();
-                    let confirm = ui.add_enabled(valid, egui::Button::new("Применить"));
                     if self.initial && self.phones.is_empty() {
                         confirm.request_focus();
                     }

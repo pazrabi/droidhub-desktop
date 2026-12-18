@@ -273,7 +273,7 @@ impl Lab {
                 ui.label(meter.summary(self.now, issue.is_none()));
                 if let Some(msg) = issue {
                     ui.colored_label(
-                        egui::Color32::GOLD,
+                        crate::chrome::colors().warning,
                         format!(
                             "{msg} Последнее правило · {}, v{version} · {} с назад.",
                             p.label(),

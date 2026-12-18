@@ -585,7 +585,7 @@ impl Tools {
                     ui.label(format!("SHA-256 scrcpy-server 5.0.1 подтверждён · {}",files.server.display()));
                     if let Some(path)=&files.decoder{ui.label(format!("FFmpeg · {}",path.display()));}
                 }
-                Some(Err(message))=>{ui.colored_label(egui::Color32::LIGHT_RED,*message);}
+                Some(Err(message))=>{ui.colored_label(crate::chrome::colors().error,*message);}
                 _=>{}
             }
         });

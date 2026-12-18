@@ -152,7 +152,7 @@ impl Opening {
     pub(super) fn notice(&mut self, ui: &mut egui::Ui) {
         if let Some((text, at)) = &self.notice {
             if let Some(left) = Duration::from_secs(12).checked_sub(at.elapsed()) {
-                ui.colored_label(egui::Color32::GOLD, text);
+                ui.colored_label(crate::chrome::colors().warning, text);
                 ui.ctx().request_repaint_after(left);
             } else {
                 self.notice = None;
@@ -182,7 +182,9 @@ impl Park {
                         .add_enabled(state.external.len() <= 3, egui::Button::new("Встроить"))
                         .on_disabled_hover_text("Встроенный режим рассчитан на три телефона")
                         .clicked();
-                    close = ui.button("Закрыть экраны").clicked();
+                    close = ui
+                        .add(crate::chrome::destructive("Закрыть экраны"))
+                        .clicked();
                 });
                 if state.restoring || close {
                     for (s, t) in &state.external {
@@ -270,9 +272,11 @@ impl Park {
             .collect();
         let mut close = false;
         let mut external = false;
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                close = ui.button("Закрыть экраны").clicked();
+        super::chrome::toolbar(ui, |ui| {
+            super::chrome::trailing(ui, |ui| {
+                close = ui
+                    .add(crate::chrome::destructive("Закрыть экраны"))
+                    .clicked();
                 external = ui
                     .add_enabled(
                         self.tools.paths.scrcpy.is_some(),
@@ -347,7 +351,7 @@ impl Park {
                 else if self.tools.paths.scrcpy.is_none(){Some("scrcpy не найден. Проверьте путь в настройках.")}
                 else if !self.screens.fits(&targets){Some("Лимит открытых окон — 20. Уменьшите выбор или закройте лишние окна.")}
                 else {None};
-            if let Some(text)=error {ui.colored_label(egui::Color32::GOLD,text);}
+            if let Some(text)=error {ui.colored_label(crate::chrome::colors().warning,text);}
             ui.horizontal(|ui|{
                 accept=ui.add_enabled(error.is_none(),egui::Button::new("Да, открыть в отдельных окнах")).clicked();
                 cancel=ui.button("Нет, изменить выбор").clicked();

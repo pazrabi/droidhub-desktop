@@ -318,7 +318,7 @@ impl Actions {
                     });
                     if let Some(mut checked) = val.as_bool() {
                         if ui
-                            .checkbox(&mut checked, egui::RichText::new(label).size(16.))
+                            .checkbox(&mut checked, egui::RichText::new(label).size(13.5))
                             .changed()
                         {
                             *val = json!(checked);
@@ -327,7 +327,7 @@ impl Actions {
                     }
                     ui.horizontal(|ui| {
                         ui.allocate_ui_with_layout(
-                            egui::vec2(210., 26.),
+                            egui::vec2(210., 28.),
                             egui::Layout::left_to_right(egui::Align::Center),
                             |ui| {
                                 ui.weak(label);
@@ -353,7 +353,7 @@ impl Actions {
                                 n -= 1;
                             }
                             ui.add_sized(
-                                [66., 24.],
+                                [66., 26.],
                                 egui::DragValue::new(&mut n).range(low..=high),
                             );
                             if ui.add_enabled(n < high, egui::Button::new("+")).clicked() {
@@ -361,7 +361,11 @@ impl Actions {
                             }
                             *val = json!(n);
                         } else if let Value::String(v) = val {
-                            ui.add(egui::TextEdit::singleline(v).desired_width(230.));
+                            ui.add(
+                                egui::TextEdit::singleline(v)
+                                    .margin(egui::Margin::symmetric(8, 5))
+                                    .desired_width(230.),
+                            );
                             if name == "account_entry_id" && ui.button("Из Хранилища…").clicked()
                             {
                                 self.account_picker = Some(if demo.is_some() {
@@ -473,18 +477,19 @@ impl Actions {
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let can_start = confirmed && !self.busy() && (allowed || (simulated && current));
                 start = ui
                     .add_enabled(
-                        confirmed && !self.busy() && (allowed || (simulated && current)),
-                        egui::Button::new(
+                        can_start,
+                        crate::chrome::primary_if(
+                            can_start,
                             egui::RichText::new(if demo.is_some() {
                                 "Демо-проверка"
                             } else {
                                 "Запустить проверку"
                             })
-                            .font(super::chrome::bold(ui, 15.)),
-                        )
-                        .fill(egui::Color32::from_rgb(29, 92, 194)),
+                            .font(super::chrome::bold(ui, 14.)),
+                        ),
                     )
                     .clicked();
                 if ui
@@ -503,7 +508,7 @@ impl Actions {
         if count == 0 {
             ui.add_space(8.);
             ui.colored_label(
-                egui::Color32::from_rgb(240, 165, 82),
+                crate::chrome::colors().warning,
                 if excluded.is_empty() {
                     "В «Парке» не выбрано ни одного телефона. Выберите устройства для запуска."
                 } else {
@@ -514,7 +519,7 @@ impl Actions {
         if count > max_targets {
             ui.add_space(8.);
             ui.colored_label(
-                egui::Color32::from_rgb(240, 165, 82),
+                crate::chrome::colors().warning,
                 format!(
                     "Этот сценарий работает максимум с {max_targets} телефоном за запуск (сейчас выбрано {count})."
                 ),
@@ -522,7 +527,7 @@ impl Actions {
         } else if requires_account && !account_ready {
             ui.add_space(8.);
             ui.colored_label(
-                egui::Color32::from_rgb(240, 165, 82),
+                crate::chrome::colors().warning,
                 "Выберите аккаунт кнопкой «Из Хранилища…» или укажите 32-символьный ID записи.",
             );
         }

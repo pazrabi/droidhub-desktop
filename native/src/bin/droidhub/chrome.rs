@@ -1,7 +1,225 @@
 use super::Park;
 use eframe::egui::{self, vec2, Align2, Color32 as C, FontId, Rect, RichText, Stroke};
-const MUTED: C = C::from_gray(154);
-const TEXT: C = C::from_gray(236);
+// One native event loop per UI thread. Status formatters and custom painters
+// share the palette selected for the current egui context.
+pub(crate) struct Palette {
+    pub(crate) canvas: C,
+    pub(crate) inset: C,
+    pub(crate) sidebar: C,
+    pub(crate) surface: C,
+    pub(crate) control: C,
+    pub(crate) hover: C,
+    pub(crate) line: C,
+    pub(crate) selected: C,
+    pub(crate) primary: C,
+    pub(crate) accent: C,
+    pub(crate) good: C,
+    pub(crate) error: C,
+    pub(crate) warning: C,
+    pub(crate) muted: C,
+    pub(crate) text: C,
+}
+const DARK: Palette = Palette {
+    canvas: C::from_gray(18),
+    inset: C::from_gray(13),
+    sidebar: C::from_gray(23),
+    surface: C::from_gray(29),
+    control: C::from_gray(38),
+    hover: C::from_gray(47),
+    line: C::from_gray(45),
+    selected: C::from_gray(50),
+    primary: C::from_gray(238),
+    accent: C::from_gray(242),
+    good: C::from_gray(226),
+    error: C::from_rgb(220, 114, 110),
+    warning: C::from_gray(172),
+    muted: C::from_gray(164),
+    text: C::from_gray(238),
+};
+const LIGHT: Palette = Palette {
+    canvas: C::from_gray(245),
+    inset: C::from_gray(236),
+    sidebar: C::from_gray(252),
+    surface: C::from_gray(255),
+    control: C::from_gray(248),
+    hover: C::from_gray(236),
+    line: C::from_gray(214),
+    selected: C::from_gray(228),
+    primary: C::from_gray(26),
+    accent: C::from_gray(22),
+    good: C::from_gray(34),
+    error: C::from_rgb(176, 52, 48),
+    warning: C::from_gray(96),
+    muted: C::from_gray(96),
+    text: C::from_gray(26),
+};
+thread_local! {
+    static CURRENT: std::cell::Cell<&'static Palette> = const { std::cell::Cell::new(&DARK) };
+}
+pub(crate) fn colors() -> &'static Palette {
+    CURRENT.get()
+}
+
+/// Page-level commands share the same height and spacing. Keep the primary
+/// command first in the right-to-left group so its right edge stays fixed.
+pub(crate) fn toolbar(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.set_min_height(32.);
+        ui.spacing_mut().interact_size.y = 30.;
+        ui.spacing_mut().item_spacing.x = 8.;
+        ui.spacing_mut().button_padding = vec2(11., 5.);
+        content(ui);
+    });
+}
+
+pub(crate) fn trailing(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), content);
+}
+
+pub(crate) fn destructive(text: &str) -> egui::Button<'static> {
+    destructive_if(true, text)
+}
+
+pub(crate) fn destructive_if(enabled: bool, text: &str) -> egui::Button<'static> {
+    if enabled {
+        egui::Button::new(RichText::new(text).color(colors().error))
+            .fill(colors().control)
+            .stroke(Stroke::new(1_f32, colors().error.gamma_multiply(0.45)))
+            .corner_radius(7)
+    } else {
+        egui::Button::new(RichText::new(text).color(colors().muted))
+            .fill(colors().control)
+            .stroke(Stroke::new(1_f32, colors().line))
+            .corner_radius(7)
+    }
+}
+
+pub(crate) fn primary(text: impl Into<RichText>) -> egui::Button<'static> {
+    primary_if(true, text)
+}
+
+pub(crate) fn primary_if(enabled: bool, text: impl Into<RichText>) -> egui::Button<'static> {
+    if enabled {
+        egui::Button::new(text.into().color(colors().canvas))
+            .fill(colors().primary)
+            .stroke(Stroke::NONE)
+            .corner_radius(7)
+    } else {
+        egui::Button::new(text.into().color(colors().muted))
+            .fill(colors().control)
+            .stroke(Stroke::new(1_f32, colors().line))
+            .corner_radius(7)
+    }
+}
+
+pub(crate) fn segmented<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    current: &mut T,
+    items: &[(T, &str, Option<&str>)],
+) -> bool {
+    let mut changed = false;
+    let dark = ui.visuals().dark_mode;
+    let active_fill = if dark {
+        colors().control
+    } else {
+        colors().surface
+    };
+    egui::Frame::new()
+        .fill(colors().inset)
+        .stroke(Stroke::new(1_f32, colors().line))
+        .corner_radius(8)
+        .inner_margin(egui::Margin::same(2))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.;
+                ui.spacing_mut().interact_size.y = 26.;
+                for &(value, label, hint) in items {
+                    let active = *current == value;
+                    let text = if active {
+                        RichText::new(label)
+                            .font(bold(ui, 13.))
+                            .color(colors().text)
+                    } else {
+                        RichText::new(label).size(13.).color(colors().muted)
+                    };
+                    let btn = egui::Button::new(text)
+                        .fill(if active { active_fill } else { C::TRANSPARENT })
+                        .stroke(if active {
+                            Stroke::new(1_f32, colors().line)
+                        } else {
+                            Stroke::NONE
+                        })
+                        .corner_radius(6)
+                        .min_size(vec2(0., 26.));
+                    let mut resp = ui.add(btn);
+                    if let Some(hint) = hint {
+                        resp = resp.on_hover_text(hint);
+                    }
+                    if resp
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                        && !active
+                    {
+                        *current = value;
+                        changed = true;
+                    }
+                }
+            });
+        });
+    changed
+}
+
+pub(crate) fn modal(id: impl Into<egui::Id>) -> egui::Modal {
+    let scrim = if colors().canvas.r() < 128 {
+        C::from_black_alpha(155)
+    } else {
+        C::from_black_alpha(75)
+    };
+    egui::Modal::new(id.into()).backdrop_color(scrim)
+}
+
+pub(crate) fn pill(ui: &mut egui::Ui, text: &str, fg: C, bg: C, border: C) -> egui::Response {
+    let font = bold(ui, 10.);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, fg);
+    let size = galley.size() + vec2(8., 3.);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        p.rect_filled(rect, 4.5, bg);
+        p.rect_stroke(
+            rect,
+            4.5,
+            Stroke::new(1_f32, border),
+            egui::StrokeKind::Inside,
+        );
+        p.galley(rect.center() - galley.size() * 0.5, galley, fg);
+    }
+    resp
+}
+
+fn preference() -> std::path::PathBuf {
+    droidhub_core::paths::storage_dir().join("appearance.txt")
+}
+
+fn save_mode(light: bool) -> std::io::Result<()> {
+    use std::io::Write;
+    let path = preference();
+    let dir = path.parent().unwrap();
+    std::fs::create_dir_all(dir)?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(if light { b"light" } else { b"dark" })?;
+    file.persist(path)?;
+    Ok(())
+}
+
+pub(super) fn initial_theme(ctx: &egui::Context) {
+    install_titles(ctx);
+    apply_theme(
+        ctx,
+        std::fs::read_to_string(preference()).is_ok_and(|s| s.trim() == "light"),
+    );
+}
+
 // Use a system face for titles, retaining egui's glyph fallbacks and headless defaults.
 fn install_titles(ctx: &egui::Context) {
     #[cfg(target_os = "macos")]
@@ -16,13 +234,27 @@ fn install_titles(ctx: &egui::Context) {
     ];
     #[cfg(not(any(windows, target_os = "macos")))]
     let paths = [
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
     ];
     let Some(data) = paths.iter().find_map(|path| std::fs::read(path).ok()) else {
         return;
     };
     let mut defs = egui::FontDefinitions::default();
+    #[cfg(target_os = "macos")]
+    let regular = "/System/Library/Fonts/Supplemental/Arial.ttf";
+    #[cfg(windows)]
+    let regular = r"C:\Windows\Fonts\segoeui.ttf";
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let regular = "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf";
+    if let Ok(data) = std::fs::read(regular) {
+        defs.font_data
+            .insert("dh-body".into(), egui::FontData::from_owned(data).into());
+        defs.families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, "dh-body".into());
+    }
     let mut names = defs.families[&egui::FontFamily::Proportional].clone();
     defs.font_data
         .insert("dh-title".into(), egui::FontData::from_owned(data).into());
@@ -41,42 +273,94 @@ pub(super) fn bold(ui: &egui::Ui, size: f32) -> FontId {
     }
 }
 
+#[cfg(test)]
 pub(super) fn theme(ctx: &egui::Context) {
     install_titles(ctx);
-    let mut v = egui::Visuals::dark();
-    v.panel_fill = C::from_gray(24);
-    v.window_fill = C::from_gray(36);
-    v.extreme_bg_color = C::from_gray(20);
-    v.selection.bg_fill = C::from_rgb(29, 44, 68);
-    v.selection.stroke = Stroke::new(1_f32, C::from_rgb(75, 139, 244));
-    v.widgets.noninteractive.fg_stroke.color = TEXT;
-    v.widgets.noninteractive.bg_stroke.color = C::from_gray(43);
-    for (w, gray) in [
-        (&mut v.widgets.inactive, 44),
-        (&mut v.widgets.hovered, 49),
-        (&mut v.widgets.active, 52),
+    apply_theme(ctx, false);
+}
+
+pub(super) fn appearance(ui: &mut egui::Ui) {
+    let mut light = !ui.visuals().dark_mode;
+    if segmented(
+        ui,
+        &mut light,
+        &[
+            (true, "Светлая", Some("Светлая тема оформления")),
+            (false, "Тёмная", Some("Тёмная тема оформления")),
+        ],
+    ) {
+        apply_theme(ui.ctx(), light);
+        let failed = save_mode(light).is_err();
+        ui.data_mut(|d| d.insert_temp(egui::Id::new("appearance-write-error"), failed));
+        ui.ctx().request_discard("appearance changed");
+    }
+}
+
+fn apply_theme(ctx: &egui::Context, light: bool) {
+    CURRENT.set(if light { &LIGHT } else { &DARK });
+    ctx.set_theme(if light {
+        egui::Theme::Light
+    } else {
+        egui::Theme::Dark
+    });
+    let mut v = if light {
+        egui::Visuals::light()
+    } else {
+        egui::Visuals::dark()
+    };
+    v.panel_fill = colors().canvas;
+    v.window_fill = colors().surface;
+    v.window_stroke = Stroke::new(1_f32, colors().line);
+    v.window_corner_radius = 12.into();
+    v.window_shadow = egui::epaint::Shadow {
+        offset: [0, 8],
+        blur: 24,
+        spread: 0,
+        color: C::from_black_alpha(if light { 28 } else { 115 }),
+    };
+    v.menu_corner_radius = 8.into();
+    v.extreme_bg_color = colors().inset;
+    v.faint_bg_color = colors().sidebar;
+    v.code_bg_color = colors().inset;
+    v.hyperlink_color = colors().accent;
+    v.warn_fg_color = colors().warning;
+    v.error_fg_color = colors().error;
+    v.weak_text_color = Some(colors().muted);
+    v.text_cursor.stroke = Stroke::new(1.8_f32, colors().text);
+    v.selection.bg_fill = colors().selected;
+    v.selection.stroke = Stroke::new(1_f32, colors().muted);
+    v.widgets.noninteractive.fg_stroke.color = colors().text;
+    v.widgets.noninteractive.bg_stroke.color = colors().line;
+    v.widgets.noninteractive.bg_fill = colors().surface;
+    v.widgets.noninteractive.weak_bg_fill = colors().sidebar;
+    for (w, fill, border) in [
+        (&mut v.widgets.inactive, colors().control, colors().line),
+        (&mut v.widgets.hovered, colors().hover, colors().muted),
+        (&mut v.widgets.active, colors().selected, colors().muted),
+        (&mut v.widgets.open, colors().selected, colors().muted),
     ] {
-        w.bg_fill = C::from_gray(gray);
-        w.weak_bg_fill = w.bg_fill;
-        w.fg_stroke.color = TEXT;
-        w.corner_radius = 6.into();
+        w.bg_fill = fill;
+        w.weak_bg_fill = fill;
+        w.bg_stroke = Stroke::new(1_f32, border);
+        w.fg_stroke.color = colors().text;
+        w.corner_radius = 4.into();
+        w.expansion = 0.;
     }
     ctx.set_visuals(v);
     ctx.style_mut(|s| {
         s.spacing.item_spacing = vec2(6., 6.);
-        s.spacing.button_padding = vec2(9., 5.);
-        s.spacing.interact_size.y = 26.;
+        s.spacing.button_padding = vec2(10., 5.);
+        s.spacing.interact_size.y = 28.;
         for (style, size) in [
-            (egui::TextStyle::Body, 14.),
-            (egui::TextStyle::Button, 14.),
-            (egui::TextStyle::Heading, 20.),
-            (egui::TextStyle::Small, 12.),
+            (egui::TextStyle::Body, 13.5),
+            (egui::TextStyle::Button, 13.5),
+            (egui::TextStyle::Heading, 19.),
+            (egui::TextStyle::Small, 11.5),
         ] {
             s.text_styles.insert(style, FontId::proportional(size));
         }
     });
 }
-const WARNING: C = C::from_rgb(226, 158, 91);
 
 pub(super) fn tile_title(
     ui: &mut egui::Ui,
@@ -86,21 +370,21 @@ pub(super) fn tile_title(
     battery: Option<(u8, bool)>,
     charge_hint: impl FnOnce() -> String,
 ) -> egui::Response {
-    let (rect, hit) = ui.allocate_exact_size(vec2(148., 20.), egui::Sense::click());
+    let (rect, hit) = ui.allocate_exact_size(vec2(ui.available_width(), 20.), egui::Sense::click());
     let mut right = rect.right();
     let mut tooltip = format!("{name} · {serial}");
     if let Some((level, stale)) = battery {
         let color = match level {
-            _ if stale => MUTED,
-            0..=15 => C::LIGHT_RED,
-            16..=30 => WARNING,
-            _ => MUTED,
+            _ if stale => colors().muted,
+            0..=15 => colors().error,
+            16..=30 => colors().warning,
+            _ => colors().muted,
         };
         let charge = ui.painter().text(
             rect.right_center(),
             Align2::RIGHT_CENTER,
             format!("{level}%"),
-            FontId::proportional(14.),
+            FontId::proportional(12.5),
             color,
         );
         right = charge.left() - 6.;
@@ -109,9 +393,11 @@ pub(super) fn tile_title(
             tooltip.push_str(&charge_hint());
         }
     }
-    let text = RichText::new(name)
-        .font(bold(ui, 15.))
-        .color(if ready { TEXT } else { MUTED });
+    let text = RichText::new(name).font(bold(ui, 14.)).color(if ready {
+        colors().text
+    } else {
+        colors().muted
+    });
     let mut bounds = rect;
     bounds.set_right(right);
     let mut child = ui.new_child(
@@ -135,9 +421,9 @@ pub(super) fn tile_status(
 ) -> (bool, egui::Response) {
     let (changed, mut area) = ui
         .horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.;
-            ui.visuals_mut().widgets.inactive.corner_radius = 3.into();
-            ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1_f32, C::from_gray(86));
+            ui.spacing_mut().item_spacing.x = 3.;
+            ui.visuals_mut().widgets.inactive.corner_radius = 4.into();
+            ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1_f32, colors().line);
             let changed = ui
                 .add_enabled(local, egui::Checkbox::without_text(checked))
                 .changed();
@@ -154,26 +440,31 @@ pub(super) fn tile_status(
         })
         .inner;
     let color = match state {
-        "Ожидание" | "Нет связи" | "Пауза" => MUTED,
-        "Нет допуска" => WARNING,
-        "Видео" | "Снимок" | "Готов" if *checked => C::from_rgb(75, 139, 244),
-        "Видео" | "Снимок" | "Готов" => C::from_rgb(94, 194, 138),
+        "Ожидание" | "Нет связи" | "Пауза" => colors().muted,
+        "Нет допуска" => colors().warning,
+        "Видео" | "Снимок" | "Готов" if *checked => colors().accent,
+        "Видео" | "Снимок" | "Готов" => colors().good,
         _ => fallback,
     };
-    let font = FontId::proportional(14.);
+    let font = FontId::proportional(11.5);
     let size = ui
         .painter()
         .layout_no_wrap(state.to_owned(), font.clone(), color)
         .size();
-    if size.x + 27. > area.width() {
+    if size.x + 15. > area.width() {
         area = ui
-            .allocate_exact_size(vec2(148., 16.), egui::Sense::hover())
+            .allocate_exact_size(vec2(ui.available_width(), 16.), egui::Sense::hover())
             .0;
     }
     let hit = ui.interact(area, ui.next_auto_id().with("status"), egui::Sense::click());
     let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
-    let end = area.right_center() - vec2(5., 0.);
-    painter.circle_filled(end - vec2(size.x + 7., 0.), 4., color);
+    let end = area.right_center() - vec2(2., 0.);
+    let dot_center = end - vec2(size.x + 6., 0.);
+    if state == "Нет допуска" || state == "Переподключение" {
+        painter.circle_stroke(dot_center, 2.8, Stroke::new(1.3_f32, color));
+    } else {
+        painter.circle_filled(dot_center, 2.8, color);
+    }
     painter.text(end, Align2::RIGHT_CENTER, state, font, color);
     (changed, hit.on_hover_cursor(egui::CursorIcon::PointingHand))
 }
@@ -190,31 +481,43 @@ pub(super) fn empty_grid(ui: &mut egui::Ui, empty: bool, height: f32) {
             "Измените поиск, статус или группу.",
         )
     };
-    ui.add_space((height * 0.43 - 96.).max(0.));
+    ui.add_space((height * 0.40 - 80.).max(0.));
     ui.vertical_centered(|ui| {
         phone_icon(ui);
-        ui.add_space(13.);
-        ui.label(RichText::new(heading).font(bold(ui, 19.)));
+        ui.add_space(12.);
+        ui.label(RichText::new(heading).font(bold(ui, 17.)));
         ui.add_space(5.);
-        ui.label(RichText::new(hint).size(17.).color(MUTED));
+        ui.label(RichText::new(hint).size(13.5).color(colors().muted));
     });
 }
 fn row(ui: &mut egui::Ui, id: usize, title: &str, active: bool, count: usize) -> bool {
+    let font = if active {
+        bold(ui, 14.)
+    } else {
+        FontId::proportional(14.)
+    };
     let (rect, response) = ui.allocate_exact_size(
-        vec2(ui.available_width(), if id < 5 { 33. } else { 27. }),
+        vec2(ui.available_width(), if id < 5 { 34. } else { 30. }),
         egui::Sense::click(),
     );
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, title)
     });
     let p = ui.painter();
-    let color = if active || response.hovered() {
-        TEXT
+    let color = if active {
+        colors().accent
+    } else if response.hovered() || response.has_focus() {
+        colors().text
     } else {
-        MUTED
+        colors().muted
     };
-    if active || response.hovered() {
-        p.rect_filled(rect, 7, C::from_gray(if active { 52 } else { 44 }));
+    if active || response.hovered() || response.has_focus() {
+        let fill = if active {
+            colors().selected
+        } else {
+            colors().hover
+        };
+        p.rect_filled(rect, 7, fill);
     }
     let at = |x, y| rect.left_center() + vec2(10. + x, y - 8.);
     let stroke = Stroke::new(1.35_f32, color);
@@ -266,11 +569,11 @@ fn row(ui: &mut egui::Ui, id: usize, title: &str, active: bool, count: usize) ->
             p.line_segment([at(7., 12.), at(9., 12.)], stroke);
         }
         5 => {
-            p.circle_stroke(at(8., 8.), 4.5, stroke);
-            p.circle_stroke(at(8., 8.), 1.5, stroke);
+            p.circle_stroke(at(8., 8.), 2.5, stroke);
             for i in 0..8 {
-                let d = egui::Vec2::angled(i as f32 * std::f32::consts::FRAC_PI_4);
-                p.line_segment([at(8., 8.) + 4.5 * d, at(8., 8.) + 7. * d], stroke);
+                let a = i as f32 * std::f32::consts::FRAC_PI_4;
+                let d = vec2(a.cos(), a.sin());
+                p.line_segment([at(8., 8.) + 4.5 * d, at(8., 8.) + 6.8 * d], stroke);
             }
         }
         _ => {
@@ -278,34 +581,45 @@ fn row(ui: &mut egui::Ui, id: usize, title: &str, active: bool, count: usize) ->
             p.text(
                 at(8., 8.),
                 Align2::CENTER_CENTER,
-                "i",
-                FontId::proportional(12.),
+                "?",
+                FontId::proportional(11.5),
                 color,
             );
         }
     }
     p.text(
-        rect.left_center() + vec2(36., 0.),
+        rect.left_center() + vec2(34., 0.),
         Align2::LEFT_CENTER,
         title,
-        if active {
-            bold(ui, 15.)
-        } else {
-            FontId::proportional(16.)
-        },
+        font,
         color,
     );
     if count > 0 {
         let badge_color = if id == 4 {
-            C::from_rgb(75, 139, 244)
+            colors().accent
         } else {
-            MUTED
+            colors().muted
         };
+        let digits = count.to_string().len() as f32;
+        let badge_w = 14. + digits * 6.5;
+        let pill_rect = Rect::from_center_size(
+            rect.right_center() - vec2(badge_w * 0.5 + 8., 0.),
+            vec2(badge_w, 18.),
+        );
+        p.rect_filled(
+            pill_rect,
+            9.,
+            if active {
+                colors().control
+            } else {
+                colors().inset
+            },
+        );
         p.text(
-            rect.right_center() - vec2(10., 0.),
-            Align2::RIGHT_CENTER,
+            pill_rect.center(),
+            Align2::CENTER_CENTER,
             count.to_string(),
-            FontId::proportional(12.),
+            FontId::proportional(11.5),
             badge_color,
         );
     }
@@ -363,7 +677,7 @@ fn adb_summary_counts_offline_and_network_before_usb() {
 }
 
 #[test]
-fn sidebar_screen_badge_uses_accent_color() {
+fn navigation_screen_badge_uses_accent_color() {
     let ctx = egui::Context::default();
     theme(&ctx);
     let output = ctx.run(Default::default(), |ctx| {
@@ -391,8 +705,8 @@ fn sidebar_screen_badge_uses_accent_color() {
             }
         }
     }
-    assert_eq!(found_park, Some(MUTED));
-    assert_eq!(found_screen, Some(C::from_rgb(75, 139, 244)));
+    assert_eq!(found_park, Some(colors().muted));
+    assert_eq!(found_screen, Some(colors().accent));
 }
 impl Park {
     pub(super) fn footer_summary(&self) -> String {
@@ -421,7 +735,7 @@ impl Park {
     }
 
     pub(super) fn navigation(&mut self, ctx: &egui::Context, pages: &[&str], allowed: bool) {
-        if matches!(self.page, 4..=8)
+        if (matches!(self.page, 4..=8) || (self.page == 0 && self.card.is_some()))
             && !self.settings.open
             && !self.settings.paths
             && self.wizard.is_none()
@@ -433,18 +747,20 @@ impl Park {
             && ctx.input(|i| i.key_pressed(egui::Key::Escape))
         {
             self.page = 0;
+            self.card = None;
         }
         egui::SidePanel::left("navigation")
-            .exact_width(216.)
+            .exact_width(204.)
             .resizable(false)
+            .show_separator_line(false)
             .frame(
                 egui::Frame::new()
-                    .fill(C::from_gray(31))
+                    .fill(colors().sidebar)
                     .inner_margin(egui::Margin::symmetric(10, 14))
-                    .stroke(Stroke::new(1_f32, C::from_gray(43))),
+                    .stroke(Stroke::new(1_f32, colors().line)),
             )
             .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing.y = 5.;
+                ui.spacing_mut().item_spacing.y = 4.;
                 ui.horizontal(|ui| {
                     ui.add_space(4.);
                     let logo = self.brand.get_or_insert_with(|| {
@@ -461,48 +777,10 @@ impl Park {
                             Default::default(),
                         )
                     });
-                    ui.image((logo.id(), vec2(26., 26.)));
-                    ui.label(RichText::new("DroidHub").font(bold(ui, 19.)));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.menu_button("•••", |ui| {
-                            if ui
-                                .add_enabled(allowed, egui::Button::new("Пути к утилитам…"))
-                                .clicked()
-                            {
-                                self.settings.paths = true;
-                                ui.close();
-                            }
-                            if ui.button("Настройка USB…").clicked() {
-                                self.wizard = Some(Default::default());
-                                ui.close();
-                            }
-                            if ui.button("Шлюз стенда · Симуляция…").clicked()
-                            {
-                                self.settings.open_lab();
-                                ui.close();
-                            }
-                            if ui.button("Справка").clicked() {
-                                self.settings.help = true;
-                                ui.close();
-                            }
-                            ui.separator();
-                            for (label, page) in [
-                                ("Список устройств (USB)…", 7),
-                                ("Удалённый сервер (Hub)…", 5),
-                                ("Привязки USB и Hub…", 8),
-                            ] {
-                                if ui
-                                    .add_enabled(allowed || page == 7, egui::Button::new(label))
-                                    .clicked()
-                                {
-                                    self.page = page;
-                                    ui.close();
-                                }
-                            }
-                        });
-                    });
+                    ui.image((logo.id(), vec2(24., 24.)));
+                    ui.label(RichText::new("DroidHub").font(bold(ui, 17.5)));
                 });
-                ui.add_space(14.);
+                ui.add_space(12.);
                 for (id, title) in pages.iter().take(5).enumerate() {
                     let count = match id {
                         0 => self.rows.iter().filter(|r| r["status"] == "ready").count(),
@@ -514,11 +792,19 @@ impl Park {
                         }
                         _ => 0,
                     };
-                    if row(ui, id, title, self.page == id, count) {
+                    if row(
+                        ui,
+                        id,
+                        if id == 4 { "Просмотр" } else { title },
+                        self.page == id,
+                        count,
+                    ) {
                         self.page = id;
                     }
                 }
+                let _ = allowed;
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                    ui.spacing_mut().item_spacing.y = 4.;
                     if row(ui, 6, "Справка", self.settings.help, 0) {
                         self.settings.help = true;
                     }
@@ -587,28 +873,10 @@ mod tests {
             };
             render(&mut park, vec![]);
             let before = render(&mut park, vec![]);
-            // The active Python PreviewGrid keeps the four actions on a single line.
-            // Table-only controls and the demo storage notice must not displace them.
+            assert!(before.iter().any(|(t, _)| t == "Таблица"));
             assert!(!before
                 .iter()
-                .any(|(t, p)| (t == "В памяти" || t == "Экран телефона") && p.x > 216.));
-            let toolbar_y = |name: &str| before.iter().find(|(t, _)| t == name).unwrap().1.y;
-            assert!((toolbar_y("Таблица") - toolbar_y("USB…")).abs() < 3.);
-            if width >= 1040. {
-                let mut last_x = 216.;
-                let mut line = None;
-                for name in [
-                    "Закрыть окна",
-                    "Прокси…",
-                    "Запустить сценарий…",
-                    "Открыть экраны",
-                ] {
-                    let pos = before.iter().find(|(t, _)| t == name).unwrap().1;
-                    assert!(pos.x > last_x && pos.x < width - 260., "{name} {pos:?}");
-                    assert!((pos.y - *line.get_or_insert(pos.y)).abs() <= 2., "{name}");
-                    last_x = pos.x;
-                }
-            }
+                .any(|(t, _)| t == "Запустить сценарий…" || t == "Экран телефона"));
             let name = before.iter().find(|(t, _)| t == "Alpha").unwrap().1;
             let usb = before.iter().find(|(t, _)| t.trim() == "USB").unwrap().1;
             assert!(usb.x > name.x + 100.);
@@ -628,6 +896,31 @@ mod tests {
                 );
             }
             assert!(park.selected.contains_key("A"));
+            assert!(park.card.is_none());
+            let marked = render(&mut park, vec![]);
+            for label in [
+                "Запустить сценарий…",
+                "Открыть экраны",
+                "Закрыть окна",
+                "Прокси…",
+            ] {
+                assert!(marked.iter().any(|(t, _)| t == label), "{label}");
+            }
+            for pressed in [true, false] {
+                let pos = name + vec2(4., 5.);
+                render(
+                    &mut park,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                );
+            }
             assert!(park.card.is_some());
             for _ in 0..15 {
                 render(&mut park, vec![]);
@@ -767,7 +1060,7 @@ mod tests {
 
 pub(super) fn phone_icon(ui: &mut egui::Ui) {
     let (icon, _) = ui.allocate_exact_size(vec2(22., 34.), egui::Sense::hover());
-    let blue = Stroke::new(1.7_f32, C::from_rgb(75, 139, 244));
+    let blue = Stroke::new(1.7_f32, colors().accent);
     ui.painter()
         .rect_stroke(icon, 2., blue, egui::StrokeKind::Inside);
     ui.painter().hline(
@@ -779,10 +1072,10 @@ pub(super) fn phone_icon(ui: &mut egui::Ui) {
 
 pub(super) fn surface() -> egui::Frame {
     egui::Frame::new()
-        .fill(C::from_gray(36))
-        .stroke(Stroke::new(1_f32, C::from_gray(46)))
-        .corner_radius(11)
-        .inner_margin(egui::Margin::symmetric(16, 12))
+        .fill(colors().surface)
+        .stroke(Stroke::new(1_f32, colors().line))
+        .corner_radius(10)
+        .inner_margin(egui::Margin::symmetric(16, 14))
 }
 
 #[test]
@@ -800,7 +1093,7 @@ fn status_wraps_below_both_badges_without_clipping_or_widening_card() {
                     true,
                     &mut checked,
                     "Переподключение",
-                    MUTED,
+                    colors().muted,
                     |ui| {
                         badge = ui.label("Hub").rect.union(ui.label("USB").rect);
                     },
@@ -812,12 +1105,172 @@ fn status_wraps_below_both_badges_without_clipping_or_widening_card() {
                 );
                 assert!(status.rect.width() <= 148.);
                 assert!(checked);
-                let (_, short) = tile_status(ui, true, &mut checked, "Готов", TEXT, |ui| {
-                    badge = ui.label("USB").rect;
-                });
+                let (_, short) =
+                    tile_status(ui, true, &mut checked, "Готов", colors().text, |ui| {
+                        badge = ui.label("USB").rect;
+                    });
                 assert!(short.rect.right() <= badge.left());
                 assert!(short.rect.y_range().contains(badge.center().y));
             })
         });
     });
+}
+
+#[derive(Default)]
+struct AdbCounts {
+    ready: usize,
+    locked: usize,
+    offline: usize,
+    conflicts: usize,
+    other: usize,
+}
+
+impl AdbCounts {
+    fn from_rows(rows: &[serde_json::Value]) -> Self {
+        let mut counts = Self::default();
+        for row in rows {
+            match row["status"].as_str() {
+                Some("ready") => counts.ready += 1,
+                Some("unauthorized") => counts.locked += 1,
+                Some("offline") => counts.offline += 1,
+                Some("conflict") => counts.conflicts += 1,
+                _ => counts.other += 1,
+            }
+        }
+        counts
+    }
+}
+
+pub(super) fn registry_summary(ui: &mut egui::Ui, rows: &[serde_json::Value]) {
+    let c = AdbCounts::from_rows(rows);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 12.;
+        ui.weak("Сводка ADB")
+            .on_hover_text("Все устройства ADB без учёта фильтров и групп");
+        for (title, n, color) in [
+            ("Готовы", c.ready, colors().text),
+            ("Нет доступа", c.locked, colors().muted),
+            ("Нет связи", c.offline, colors().muted),
+            ("Конфликты", c.conflicts, colors().error),
+            ("Другие", c.other, colors().accent),
+        ] {
+            if n > 0 {
+                ui.separator();
+                ui.label(RichText::new(format!("{title}  {n}")).color(color));
+            }
+        }
+    });
+}
+
+pub(super) fn preview_hint(ui: &egui::Ui, rect: Rect, state: &str, missing: bool) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let (message, color) = match state {
+        _ if missing => ("Нет связи", colors().muted),
+        "ready" => ("Нет кадра", colors().accent),
+        "unauthorized" => (
+            "Разблокируйте\nтелефон и разрешите\nотладку по USB",
+            colors().warning,
+        ),
+        "conflict" => ("Проверьте USB\nи серийный номер", colors().error),
+        "offline" => ("Проверьте\nподключение", colors().muted),
+        "reconnecting" => ("Восстанавливаем\nсоединение", colors().accent),
+        _ => ("Не готов", colors().muted),
+    };
+    let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    if rect.height() >= 90. {
+        let notch =
+            Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 9.), vec2(26., 3.));
+        p.rect_filled(notch, 1.5, colors().line);
+        let home = Rect::from_center_size(
+            egui::pos2(rect.center().x, rect.bottom() - 8.),
+            vec2(34., 2.5),
+        );
+        p.rect_filled(home, 1.5, colors().line);
+    }
+    let lines = message.lines().count() as f32;
+    let center = rect.center() - vec2(0., lines * 7.5 + 10.);
+    p.circle_filled(center, 20., color.gamma_multiply(0.11));
+    p.circle_stroke(center, 20., Stroke::new(1_f32, color.gamma_multiply(0.32)));
+
+    let stroke = Stroke::new(1.4_f32, color);
+    if state == "unauthorized" && !missing {
+        p.rect_stroke(
+            Rect::from_center_size(center + vec2(0., 3.5), vec2(14., 10.)),
+            2.5,
+            stroke,
+            egui::StrokeKind::Middle,
+        );
+        p.add(egui::Shape::line(
+            (0..=16)
+                .map(|i| {
+                    let a = i as f32 * std::f32::consts::PI / 16.;
+                    center + vec2(4.2 * a.cos(), -1.5 - 5.5 * a.sin())
+                })
+                .collect(),
+            stroke,
+        ));
+        p.circle_filled(center + vec2(0., 3.5), 1.4, color);
+    } else {
+        p.rect_stroke(
+            Rect::from_center_size(center, vec2(12., 19.)),
+            2.5,
+            stroke,
+            egui::StrokeKind::Middle,
+        );
+        p.line_segment([center + vec2(-2., 6.5), center + vec2(2., 6.5)], stroke);
+        if missing || state != "ready" {
+            p.line_segment([center - vec2(9., 8.5), center + vec2(9., 8.5)], stroke);
+        }
+    }
+    for (i, line) in message.lines().enumerate() {
+        p.text(
+            center + vec2(0., 34. + i as f32 * 16.),
+            Align2::CENTER_CENTER,
+            line,
+            FontId::proportional(12.),
+            colors().muted,
+        );
+    }
+}
+
+#[test]
+fn overview_keeps_unknown_and_reconnecting_devices_in_total() {
+    let rows = [
+        "ready",
+        "offline",
+        "unauthorized",
+        "conflict",
+        "reconnecting",
+        "unknown",
+    ]
+    .map(|status| serde_json::json!({"status":status}));
+    let c = AdbCounts::from_rows(&rows);
+    assert_eq!(
+        (c.ready, c.offline, c.locked, c.conflicts, c.other),
+        (1, 1, 1, 1, 2)
+    );
+}
+
+#[test]
+fn normal_text_has_contrast_in_both_themes() {
+    fn luminance(c: C) -> f32 {
+        let [r, g, b, _] = egui::Rgba::from(c).to_array();
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+    for palette in [&DARK, &LIGHT] {
+        for (fg, bg) in [
+            (palette.canvas, palette.primary),
+            (palette.muted, palette.surface),
+            (palette.muted, palette.control),
+            (palette.accent, palette.selected),
+            (palette.good, palette.surface),
+            (palette.warning, palette.selected),
+        ] {
+            let (a, b) = (luminance(fg), luminance(bg));
+            let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+            assert!(ratio >= 4.5, "{fg:?} on {bg:?}: {ratio}");
+        }
+    }
 }

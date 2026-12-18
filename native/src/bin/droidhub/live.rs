@@ -209,7 +209,7 @@ impl Live {
         if self.path.trim().is_empty() {
             ui.weak("Укажите полный абсолютный путь к новой папке.");
         } else if let Err(message) = validation {
-            ui.colored_label(egui::Color32::LIGHT_RED, message);
+            ui.colored_label(crate::chrome::colors().error, message);
         }
 
         let stale = self
@@ -274,7 +274,7 @@ impl Live {
         }
 
         if !self.error.is_empty() {
-            ui.colored_label(egui::Color32::LIGHT_RED, &self.error);
+            ui.colored_label(crate::chrome::colors().error, &self.error);
         }
     }
 
@@ -501,12 +501,12 @@ fn elapsed_text(elapsed: Duration) -> String {
 fn show_report(ui: &mut egui::Ui, done: &Done) {
     let report = &done.report;
     let (title, color) = match report["recording_ok"].as_bool() {
-        Some(true) => (
-            "Запись завершена успешно",
-            egui::Color32::from_rgb(82, 211, 162),
+        Some(true) => ("Запись завершена успешно", crate::chrome::colors().good),
+        Some(false) => (
+            "Запись завершена с замечаниями",
+            crate::chrome::colors().warning,
         ),
-        Some(false) => ("Запись завершена с замечаниями", egui::Color32::GOLD),
-        None => ("Отчёт о записи", egui::Color32::LIGHT_GRAY),
+        None => ("Отчёт о записи", crate::chrome::colors().muted),
     };
     ui.colored_label(color, title);
     if report["synthetic"] == true {

@@ -48,10 +48,12 @@ pub(super) fn show(
     restore: Option<Card>,
     demo: bool,
 ) -> Option<Card> {
-    ui.add_space(8.);
-    ui.label(egui::RichText::new("Каталог сценариев").font(super::chrome::bold(ui, 23.)));
-    ui.add_space(17.);
-    ui.spacing_mut().item_spacing = egui::vec2(16., 16.);
+    ui.add_space(4.);
+    ui.label(egui::RichText::new("Каталог сценариев").font(super::chrome::bold(ui, 19.)));
+    ui.add_space(3.);
+    ui.weak("Выберите сценарий для настройки устройств и параметров запуска.");
+    ui.add_space(12.);
+    ui.spacing_mut().item_spacing = egui::vec2(12., 12.);
     let columns = if ui.available_width() >= 640. { 2 } else { 1 };
     let mut opened = None;
     let mut focus = None;
@@ -61,11 +63,30 @@ pub(super) fn show(
             for (col, (key, description)) in cols.iter_mut().zip(row) {
                 let index = card(scenarios, key);
                 let (title, label) = match index {
-                    Card::Run(i) => (scenarios[i]["title"].as_str().unwrap(), "Открыть"),
+                    Card::Run(i) => (scenarios[i]["title"].as_str().unwrap(), "Настроить"),
                     Card::Archive(id) if demo => {
                         (super::history::scenario_title(id), "Открыть демо")
                     }
                     Card::Archive(id) => (super::history::scenario_title(id), "Открыть архив"),
+                };
+                let (tag, scope) = match (key, index) {
+                    (_, Card::Archive(_)) => ("Архив", "Только просмотр"),
+                    (&"full_diagnostics", Card::Run(i)) => {
+                        let max = scenarios[i]["max_targets"].as_u64().unwrap_or(20);
+                        (
+                            "Диагностика",
+                            if max > 1 {
+                                "До 20 устройств"
+                            } else {
+                                "1 устройство"
+                            },
+                        )
+                    }
+                    (&"package_check", _) => ("Проверка", "До 20 устройств"),
+                    (&"account_warmup", _) => ("Прогрев", "1 устройство · Хранилище"),
+                    (&"google_warmup", _) => ("Многодневный", "1 устройство · Автоплан"),
+                    (&"phone_geo_setup", _) => ("Система", "Гео, время и язык"),
+                    _ => ("Сценарий", "Устройства USB"),
                 };
                 let description = match index {
                     Card::Archive(_) if demo => {
@@ -73,46 +94,53 @@ pub(super) fn show(
                     }
                     _ => *description,
                 };
-                let card = egui::Frame::group(col.style())
-                    .corner_radius(10)
-                    .stroke(egui::Stroke::new(1_f32, egui::Color32::from_gray(46)))
-                    .inner_margin(egui::Margin::symmetric(18, 16))
-                    .fill(col.visuals().window_fill())
-                    .show(col, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.spacing_mut().item_spacing.y = 6.;
-                        ui.spacing_mut().interact_size.y = 30.;
-                        ui.label(egui::RichText::new(title).font(super::chrome::bold(ui, 19.)));
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(
-                                ui.available_width(),
-                                if columns == 2 && ui.available_width() < 300. {
-                                    94.
-                                } else if matches!(index, Card::Archive(_)) {
-                                    85.
-                                } else {
-                                    68.
-                                },
-                            ),
-                            egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(description)
-                                            .size(15.)
-                                            .color(egui::Color32::from_gray(158)),
-                                    )
-                                    .wrap(),
-                                );
-                            },
-                        );
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
-                            egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| ui.button(egui::RichText::new(label).size(16.)),
-                        )
-                        .inner
+                let card = super::chrome::surface().show(col, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 8.;
+                    ui.spacing_mut().interact_size.y = 28.;
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(title).font(super::chrome::bold(ui, 15.5)));
+                        super::chrome::trailing(ui, |ui| {
+                            super::chrome::pill(
+                                ui,
+                                tag,
+                                crate::chrome::colors().muted,
+                                crate::chrome::colors().control,
+                                crate::chrome::colors().line,
+                            );
+                        });
                     });
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), 54.),
+                        egui::Layout::left_to_right(egui::Align::Min),
+                        |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(description)
+                                        .size(13.)
+                                        .color(crate::chrome::colors().muted),
+                                )
+                                .wrap(),
+                            );
+                        },
+                    );
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(scope)
+                                .size(12.)
+                                .color(crate::chrome::colors().muted),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.add(
+                                egui::Button::new(egui::RichText::new(label).size(13.5))
+                                    .min_size(egui::vec2(96., 28.)),
+                            )
+                        })
+                        .inner
+                    })
+                    .inner
+                });
                 let button = card.inner;
                 if restore == Some(index) {
                     button.request_focus();
@@ -158,16 +186,25 @@ pub(super) fn show(
         }
     }
     ui.add_space(6.);
-    ui.collapsing("Дополнительные проверки", |ui| {
-        for (i, s) in scenarios
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| !MAIN.iter().any(|(key, _)| s["id"] == *key))
-        {
-            if ui.button(s["title"].as_str().unwrap()).clicked() {
-                opened = Some(Card::Run(i));
-            }
-        }
+    super::chrome::surface().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.collapsing(
+            "Дополнительные проверки и диагностика",
+            |ui| {
+                ui.add_space(4.);
+                ui.horizontal_wrapped(|ui| {
+                    for (i, s) in scenarios
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, s)| !MAIN.iter().any(|(key, _)| s["id"] == *key))
+                    {
+                        if ui.button(s["title"].as_str().unwrap()).clicked() {
+                            opened = Some(Card::Run(i));
+                        }
+                    }
+                });
+            },
+        );
     });
     opened
 }

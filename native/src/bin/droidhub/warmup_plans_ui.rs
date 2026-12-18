@@ -9,10 +9,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const MUTED: Color32 = Color32::from_gray(154);
-const WARNING: Color32 = Color32::from_rgb(226, 158, 91);
-const ACTIVE: Color32 = Color32::from_rgb(75, 139, 244);
-
 const STATE_RUNNING: &str = "Выполняется";
 const STATE_QUEUED: &str = "В очереди";
 const STATE_ATTENTION: &str = "Требует внимания";
@@ -199,9 +195,9 @@ fn state_label(plan: &PlanRecord, status: &RunStatus, today: &str) -> &'static s
 
 fn state_color(state: &str) -> Color32 {
     match state {
-        STATE_RUNNING => ACTIVE,
-        STATE_ATTENTION => WARNING,
-        _ => MUTED,
+        STATE_RUNNING => crate::chrome::colors().accent,
+        STATE_ATTENTION => crate::chrome::colors().warning,
+        _ => crate::chrome::colors().muted,
     }
 }
 
@@ -351,7 +347,7 @@ impl WarmupPlansPanel {
                 return;
             }
             if let Some(error) = self.error.as_deref().or(self.load_error.as_deref()) {
-                ui.colored_label(Color32::LIGHT_RED, error);
+                ui.colored_label(crate::chrome::colors().error, error);
             }
             if self.rows.is_empty() {
                 if self.error.is_none() && self.load_error.is_none() {
@@ -408,7 +404,8 @@ impl WarmupPlansPanel {
         let width = ui.available_width();
         let widths = column_widths(width);
         let (header, _) = ui.allocate_exact_size(vec2(width, HEAD_HEIGHT), egui::Sense::hover());
-        ui.painter().rect_filled(header, 3., Color32::from_gray(49));
+        ui.painter()
+            .rect_filled(header, 3., crate::chrome::colors().control);
         let mut x = header.left();
         for (i, title) in HEADINGS.iter().enumerate() {
             let cell = Rect::from_min_size(
@@ -449,7 +446,8 @@ impl WarmupPlansPanel {
                 ui.painter()
                     .rect_filled(rect, 3., ui.visuals().selection.bg_fill);
             } else if response.hovered() {
-                ui.painter().rect_filled(rect, 3., Color32::from_gray(45));
+                ui.painter()
+                    .rect_filled(rect, 3., crate::chrome::colors().hover);
             }
             if response.clicked() {
                 clicked = Some(plan.account_entry_id.clone());
@@ -487,7 +485,7 @@ impl WarmupPlansPanel {
                         Align2::LEFT_CENTER,
                         "—",
                         FontId::proportional(14.),
-                        MUTED,
+                        crate::chrome::colors().muted,
                     );
             } else {
                 let mut child = ui.new_child(
@@ -564,7 +562,10 @@ impl WarmupPlansPanel {
         });
         if let Some(reason) = blocker {
             if !reason.trim().is_empty() {
-                ui.colored_label(WARNING, format!("Автозапуск заблокирован: {reason}"));
+                ui.colored_label(
+                    crate::chrome::colors().warning,
+                    format!("Автозапуск заблокирован: {reason}"),
+                );
             }
         }
 
@@ -711,7 +712,7 @@ impl VaultAccountPicker {
             ui.set_width(460.);
             ui.heading("Выбор аккаунта из Хранилища");
             if let Some(message) = error {
-                ui.colored_label(Color32::LIGHT_RED, message);
+                ui.colored_label(crate::chrome::colors().error, message);
             }
             ui.add(
                 egui::TextEdit::singleline(query)

@@ -66,7 +66,7 @@ sudo apt install adb scrcpy
         "Сценарии и Хранилище",
         r#"1. Парк устройств
 
-Отметьте телефоны флажками. Двойной щелчок по строке готового устройства заменяет текущий выбор и открывает экран. Кнопка «Карточка» показывает подробности. R открывает поле имени, D — подготовку отчёта, C — параметры проверки, S — экран.
+Отметьте телефоны флажками. Щелчок по карточке открывает сведения справа. Двойной щелчок по готовому телефону открывает экран. Флажки меняют групповой выбор. R открывает поле имени, D — подготовку отчёта, C — параметры проверки, S — экран.
 
 2. Сценарии
 
@@ -134,7 +134,7 @@ impl Dialogs {
                         ui.add_space(6.);
                     }
                     if let Some(msg) = self.path_error {
-                        ui.colored_label(egui::Color32::LIGHT_RED, msg);
+                        ui.colored_label(crate::chrome::colors().error, msg);
                     }
                     if park.tools.busy() {
                         ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -169,85 +169,346 @@ impl Dialogs {
         }
         let mut page = None;
         let mut close = false;
+        let mut open_lab = false;
         if !self.open {
             self.inline_paths = None;
             self.inline_status = None;
         }
-        egui::Window::new("Настройки DroidHub").open(&mut self.open).title_bar(false).frame(egui::Frame::window(&ctx.style()).fill(egui::Color32::from_gray(24)).inner_margin(16)).default_size([608.,488.]).min_size([508.,388.]).collapsible(false).show(ctx,|ui|{
-            ui.label(egui::RichText::new("Настройки").font(super::chrome::bold(ui,23.)));
-            ui.add_space(6.);
-            egui::ScrollArea::vertical().max_height((ui.available_height()-44.).max(260.)).show(ui,|ui|{
-                super::chrome::surface().show(ui,|ui|{
-                    ui.set_width(ui.available_width());
-                    ui.label(egui::RichText::new("Пути к утилитам (ADB и scrcpy)").font(super::chrome::bold(ui,16.)));
-                    let (adb,scrcpy)=self.inline_paths.get_or_insert_with(||{
-                        let display=|p:&Option<PathBuf>|p.as_ref().map(|p|p.display().to_string()).unwrap_or_default();
-                        if allowed {(display(&park.tools.paths.adb),display(&park.tools.paths.scrcpy))}else{Default::default()}
-                    });
-                    for (label,input) in [("adb",&mut *adb),("scrcpy",&mut *scrcpy)]{
-                        ui.weak(format!("Исполняемый файл {label}"));
-                        ui.add_enabled(allowed,egui::TextEdit::singleline(input).margin(egui::Margin::symmetric(8,6)).desired_width(f32::INFINITY).hint_text("Автопоиск"));
+        if self.open {
+            let modal_w = (ctx.screen_rect().width() - 48.).clamp(480., 660.);
+            let scroll_h = (ctx.screen_rect().height() - 142.).clamp(230., 680.);
+            let scrim = if crate::chrome::colors().canvas.r() < 128 {
+                egui::Color32::from_black_alpha(155)
+            } else {
+                egui::Color32::from_black_alpha(75)
+            };
+            egui::Area::new(egui::Id::new("settings-scrim"))
+                .order(egui::Order::Middle)
+                .fixed_pos(ctx.screen_rect().min)
+                .interactable(true)
+                .show(ctx, |ui| {
+                    let rect = ctx.screen_rect();
+                    ui.painter().rect_filled(rect, 0., scrim);
+                    if ui.allocate_rect(rect, egui::Sense::click()).clicked() {
+                        close = true;
                     }
-                    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(),32.),egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                        if ui.add_enabled(allowed && !park.tools.busy(),egui::Button::new(egui::RichText::new("Сохранить и проверить").font(super::chrome::bold(ui,15.))).fill(egui::Color32::from_rgb(29,92,194))).clicked(){
-                            self.inline_status=Some(match park.tools.save_paths(adb.trim().into(),scrcpy.trim().into()){
-                                Ok(())=>{park.refresh(ctx);let state=|ok|if ok{"найден"}else{"не найден"};(false,format!("Сохранено · ADB {}, scrcpy {}",state(park.tools.paths.adb.is_some()),state(park.tools.paths.scrcpy.is_some())))},
-                                Err(e)=>(true,e.into()),
+                });
+            egui::Window::new("Настройки DroidHub")
+                .order(egui::Order::Foreground)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0., 0.))
+                .title_bar(false)
+                .collapsible(false)
+                .resizable(false)
+                .fixed_size([
+                    modal_w,
+                    (scroll_h + 110.).min(ctx.screen_rect().height() - 40.),
+                ])
+                .frame(
+                    egui::Frame::window(&ctx.style())
+                        .fill(crate::chrome::colors().canvas)
+                        .inner_margin(18),
+                )
+                .show(ctx, |ui| {
+                    ui.set_width(modal_w);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("Настройки").font(super::chrome::bold(ui, 19.)),
+                        );
+                        super::chrome::trailing(ui, |ui| {
+                            if ui
+                                .add_sized([28., 28.], egui::Button::new("×").frame(false))
+                                .on_hover_text("Закрыть · Esc")
+                                .clicked()
+                            {
+                                close = true;
+                            }
+                            ui.add_space(6.);
+                            super::chrome::appearance(ui);
+                        });
+                    });
+                    if ui
+                        .data(|d| d.get_temp::<bool>(egui::Id::new("appearance-write-error")))
+                        .unwrap_or_default()
+                    {
+                        ui.colored_label(
+                            crate::chrome::colors().error,
+                            "Не удалось сохранить тему для следующего запуска.",
+                        );
+                    }
+                    ui.add_space(8.);
+                    egui::ScrollArea::vertical()
+                        .max_height(scroll_h)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 10.;
+                            let action_row =
+                                |ui: &mut egui::Ui,
+                                 title: &str,
+                                 subtitle: &str,
+                                 btn_label: &str,
+                                 enabled: bool| {
+                                    let mut clicked = false;
+                                    ui.horizontal(|ui| {
+                                        super::chrome::trailing(ui, |ui| {
+                                            clicked = ui
+                                                .add_enabled(
+                                                    enabled,
+                                                    egui::Button::new(btn_label)
+                                                        .min_size(egui::vec2(148., 28.)),
+                                                )
+                                                .clicked();
+                                            ui.with_layout(
+                                                egui::Layout::top_down(egui::Align::Min),
+                                                |ui| {
+                                                    ui.set_width(ui.available_width());
+                                                    ui.label(
+                                                        egui::RichText::new(title)
+                                                            .font(super::chrome::bold(ui, 13.5)),
+                                                    );
+                                                    ui.label(
+                                                        egui::RichText::new(subtitle)
+                                                            .size(12.)
+                                                            .color(crate::chrome::colors().muted),
+                                                    );
+                                                },
+                                            );
+                                        });
+                                    });
+                                    clicked
+                                };
+
+                            super::chrome::surface().show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.spacing_mut().item_spacing.y = 8.;
+                                ui.label(
+                                    egui::RichText::new("USB и локальные устройства")
+                                        .font(super::chrome::bold(ui, 14.5)),
+                                );
+                                if action_row(
+                                    ui,
+                                    "Мастер подключения USB",
+                                    "Пошаговая проверка кабеля, отладки и доступа ADB",
+                                    "Открыть мастер",
+                                    true,
+                                ) {
+                                    page = Some(0);
+                                    park.wizard = Some(Default::default());
+                                }
+                                ui.separator();
+                                if action_row(
+                                    ui,
+                                    "Список устройств ADB",
+                                    "Расширенная таблица USB-подключений и окон scrcpy",
+                                    "Список USB",
+                                    true,
+                                ) {
+                                    page = Some(7);
+                                }
+                                ui.separator();
+                                if action_row(
+                                    ui,
+                                    "Диагностика и отчёты",
+                                    "Проверка окружения, журнал и выгрузка отчёта USB",
+                                    "Диагностика",
+                                    true,
+                                ) {
+                                    page = Some(6);
+                                }
                             });
+
+                            super::chrome::surface().show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.spacing_mut().item_spacing.y = 8.;
+                                ui.label(
+                                    egui::RichText::new("Удалённый сервер (Hub) и стенд")
+                                        .font(super::chrome::bold(ui, 14.5)),
+                                );
+                                if action_row(
+                                    ui,
+                                    "Сервер DroidHub (Hub)",
+                                    "Подключение и синхронизация удалённого парка",
+                                    "Подключение Hub",
+                                    allowed,
+                                ) {
+                                    page = Some(5);
+                                }
+                                ui.separator();
+                                if action_row(
+                                    ui,
+                                    "Привязки USB и Hub",
+                                    "Сопоставление локальных серийников и устройств Hub",
+                                    "Привязки",
+                                    allowed,
+                                ) {
+                                    page = Some(8);
+                                }
+                                ui.separator();
+                                if action_row(
+                                    ui,
+                                    "Сеть и прокси",
+                                    "Проверка внешнего IP и каскадных маршрутов",
+                                    "Открыть сеть",
+                                    allowed,
+                                ) {
+                                    page = Some(2);
+                                }
+                                ui.separator();
+                                if action_row(
+                                    ui,
+                                    "Шлюз стенда",
+                                    "Локальная симуляция шлюза и маршрутизации",
+                                    "Шлюз стенда…",
+                                    true,
+                                ) {
+                                    open_lab = true;
+                                    close = true;
+                                }
+                            });
+
+                            super::chrome::surface().show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.spacing_mut().item_spacing.y = 6.;
+                                ui.label(
+                                    egui::RichText::new("Пути к утилитам (ADB и scrcpy)")
+                                        .font(super::chrome::bold(ui, 14.5)),
+                                );
+                                let (adb, scrcpy) = self.inline_paths.get_or_insert_with(|| {
+                                    let display = |p: &Option<PathBuf>| {
+                                        p.as_ref()
+                                            .map(|p| p.display().to_string())
+                                            .unwrap_or_default()
+                                    };
+                                    if allowed {
+                                        (
+                                            display(&park.tools.paths.adb),
+                                            display(&park.tools.paths.scrcpy),
+                                        )
+                                    } else {
+                                        Default::default()
+                                    }
+                                });
+                                for (label, input) in [("adb", &mut *adb), ("scrcpy", &mut *scrcpy)]
+                                {
+                                    ui.weak(format!("Исполняемый файл {label}"));
+                                    ui.add_enabled(
+                                        allowed,
+                                        egui::TextEdit::singleline(input)
+                                            .margin(egui::Margin::symmetric(8, 6))
+                                            .desired_width(f32::INFINITY)
+                                            .hint_text("Автопоиск"),
+                                    );
+                                }
+                                ui.add_space(2.);
+                                let can_save = allowed && !park.tools.busy();
+                                ui.horizontal(|ui| {
+                                    if !allowed {
+                                        ui.weak("Режим просмотра · редактирование отключено");
+                                    }
+                                    super::chrome::trailing(ui, |ui| {
+                                        if ui
+                                            .add_enabled(
+                                                can_save,
+                                                crate::chrome::primary_if(
+                                                    can_save,
+                                                    "Сохранить и проверить",
+                                                )
+                                                .min_size(egui::vec2(0., 30.)),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.inline_status = Some(
+                                                match park.tools.save_paths(
+                                                    adb.trim().into(),
+                                                    scrcpy.trim().into(),
+                                                ) {
+                                                    Ok(()) => {
+                                                        park.refresh(ctx);
+                                                        let state = |ok| {
+                                                            if ok {
+                                                                "найден"
+                                                            } else {
+                                                                "не найден"
+                                                            }
+                                                        };
+                                                        (
+                                                            false,
+                                                            format!(
+                                                                "Сохранено · ADB {}, scrcpy {}",
+                                                                state(
+                                                                    park.tools.paths.adb.is_some()
+                                                                ),
+                                                                state(
+                                                                    park.tools
+                                                                        .paths
+                                                                        .scrcpy
+                                                                        .is_some()
+                                                                )
+                                                            ),
+                                                        )
+                                                    }
+                                                    Err(e) => (true, e.into()),
+                                                },
+                                            );
+                                        }
+                                    });
+                                });
+                                if allowed {
+                                    park.tools.inspector_panel(ui);
+                                }
+                                if let Some((error, text)) = &self.inline_status {
+                                    ui.colored_label(
+                                        if *error {
+                                            crate::chrome::colors().error
+                                        } else {
+                                            crate::chrome::colors().good
+                                        },
+                                        text,
+                                    );
+                                }
+                            });
+
+                            if allowed {
+                                super::chrome::surface().show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.spacing_mut().item_spacing.y = 6.;
+                                    ui.label(
+                                        egui::RichText::new("Запуск и данные")
+                                            .font(super::chrome::bold(ui, 14.5)),
+                                    );
+                                    if droidhub_core::paths::desktop_import_dir()
+                                        != history::storage_dir()
+                                    {
+                                        ui.collapsing("Перенос из Desktop 1.0.60", |ui| {
+                                            self.import.show(ui, park)
+                                        });
+                                    }
+                                    park.login.show(ui);
+                                    park.background.show(ui);
+                                    ui.collapsing(
+                                        "Резервная копия и восстановление",
+                                        |ui| self.backup.show(ui),
+                                    );
+                                });
+                            }
+                        });
+                    ui.add_space(6.);
+                    ui.separator();
+                    ui.add_space(4.);
+                    super::chrome::toolbar(ui, |ui| {
+                        if ui.button("Справка").clicked() {
+                            self.help = true;
                         }
-                        if !allowed {ui.weak("Режим просмотра");}
-                    });
-                    if allowed {park.tools.inspector_panel(ui);}
-                    if let Some((error,text))=&self.inline_status{ui.colored_label(if *error{egui::Color32::LIGHT_RED}else{egui::Color32::LIGHT_GREEN},text);}
-                });
-                ui.add_space(6.);
-                super::chrome::surface().show(ui,|ui|{
-                    ui.set_width(ui.available_width());
-                    ui.label(egui::RichText::new("USB и локальные устройства").font(super::chrome::bold(ui,16.)));
-                    ui.weak("Пошаговая диагностика USB-подключения и расширенный список устройств ADB.");
-                    ui.horizontal_wrapped(|ui|{
-                        ui.spacing_mut().interact_size.y=30.;if ui.button("Мастер подключения USB…").clicked(){
-                            page=Some(0);park.wizard=Some(Default::default());
-                        }
-                        if ui.button("Список устройств USB…").clicked(){page=Some(7);}
-                        if ui.button("Диагностика USB").clicked(){page=Some(6);}
+                        super::chrome::trailing(ui, |ui| {
+                            close |= ui.add(super::chrome::primary("Закрыть")).clicked();
+                        });
                     });
                 });
-                super::chrome::surface().show(ui,|ui|{
-                    ui.set_width(ui.available_width());
-                    ui.label(egui::RichText::new("Удалённый сервер (Hub) и стенд").font(super::chrome::bold(ui,16.)));
-                    ui.weak("Настройка подключения к серверу DroidHub, привязка USB-серийников к устройствам Hub и симуляция шлюза.");
-                    ui.horizontal_wrapped(|ui|{
-                        ui.spacing_mut().interact_size.y = 30.;
-                        if ui.add_enabled(allowed, egui::Button::new("Подключение Hub…")).clicked(){page=Some(5);}
-                        if ui.add_enabled(allowed, egui::Button::new("Привязки USB и Hub…")).clicked(){page=Some(8);}
-                        if ui.button("Шлюз стенда…").clicked(){self.lab=Some(gateway_lab::Lab::new(2));close=true;}
-                        if ui.add_enabled(allowed, egui::Button::new("Сеть")).clicked(){page=Some(2);}
-                    });
-                });
-                if allowed{
-                    ui.group(|ui|{
-                        ui.set_width(ui.available_width());
-                        ui.label(egui::RichText::new("Запуск и данные").font(super::chrome::bold(ui,16.)));
-                        if droidhub_core::paths::desktop_import_dir()!=history::storage_dir(){
-                            ui.collapsing("Перенос из Desktop 1.0.60",|ui|self.import.show(ui,park));
-                        }
-                        park.login.show(ui);
-                        park.background.show(ui);
-                        ui.collapsing("Резервная копия и восстановление",|ui|self.backup.show(ui));
-                    });
-                }
-            });
-            ui.separator();
-            ui.horizontal(|ui|{
-                if ui.button("Справка").clicked(){self.help=true;}
-                if ui.button("Парк").clicked(){page=Some(0);}
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|close |= ui.button("Закрыть").clicked());
-            });
-        });
+        }
         if let Some(id) = page {
             self.open = false;
             park.page = id;
+        }
+        if open_lab {
+            self.open_lab();
         }
         self.open &= !close;
         let mut dismiss = false;

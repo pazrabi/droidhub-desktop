@@ -396,10 +396,10 @@ impl Wizard {
             let ready = state["ready_count"].as_u64().unwrap_or_default();
             let (badge, title, next) = guidance(status);
             let color = match status {
-                "ready" => egui::Color32::LIGHT_GREEN,
-                "adb_error" | "adb_missing" => egui::Color32::LIGHT_RED,
-                "checking" => egui::Color32::LIGHT_BLUE,
-                _ => egui::Color32::GOLD,
+                "ready" => crate::chrome::colors().good,
+                "adb_error" | "adb_missing" => crate::chrome::colors().error,
+                "checking" => crate::chrome::colors().accent,
+                _ => crate::chrome::colors().warning,
             };
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -426,31 +426,35 @@ impl Wizard {
                 }
             }
             ui.separator();
-            ui.horizontal_wrapped(|ui| {
+            super::chrome::toolbar(ui, |ui| {
                 if ui
                     .add_enabled(allowed, egui::Button::new("Настройки ADB…"))
                     .clicked()
                 {
                     self.page = Page::Paths;
                 }
-                if ui
-                    .add_enabled(park.pending.is_none(), egui::Button::new("Проверить снова"))
-                    .clicked()
-                {
-                    park.refresh(ctx);
-                    self.checking = true;
-                }
                 if ui.button("Диагностика…").clicked() {
                     self.page = Page::Support;
                 }
-                let done = ready > 0 && !self.checking;
-                if ui.add_enabled(done, egui::Button::new("Готово")).clicked()
-                    || (done
-                        && !ctx.wants_keyboard_input()
-                        && ctx.input(|i| i.key_pressed(egui::Key::Enter)))
-                {
-                    close = true;
-                }
+                super::chrome::trailing(ui, |ui| {
+                    let done = ready > 0 && !self.checking;
+                    if ui
+                        .add_enabled(done, super::chrome::primary_if(done, "Готово"))
+                        .clicked()
+                        || (done
+                            && !ctx.wants_keyboard_input()
+                            && ctx.input(|i| i.key_pressed(egui::Key::Enter)))
+                    {
+                        close = true;
+                    }
+                    if ui
+                        .add_enabled(park.pending.is_none(), egui::Button::new("Проверить снова"))
+                        .clicked()
+                    {
+                        park.refresh(ctx);
+                        self.checking = true;
+                    }
+                });
             });
             ui.weak("Enter — применить готовое подключение  |  Esc — закрыть");
         });

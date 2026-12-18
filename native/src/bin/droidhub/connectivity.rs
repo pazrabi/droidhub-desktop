@@ -303,10 +303,12 @@ impl Connectivity {
                             }
                             for step in &report.steps {
                                 let (color, status) = match step.level {
-                                    Level::Ok => (egui::Color32::LIGHT_GREEN, "Готово"),
+                                    Level::Ok => (crate::chrome::colors().good, "Готово"),
                                     Level::Info => (ui.visuals().text_color(), "Сведения"),
-                                    Level::Warning => (egui::Color32::GOLD, "Проверить"),
-                                    Level::Error => (egui::Color32::LIGHT_RED, "Ошибка"),
+                                    Level::Warning => {
+                                        (crate::chrome::colors().warning, "Проверить")
+                                    }
+                                    Level::Error => (crate::chrome::colors().error, "Ошибка"),
                                 };
                                 ui.horizontal_wrapped(|ui| {
                                     ui.colored_label(color, status);

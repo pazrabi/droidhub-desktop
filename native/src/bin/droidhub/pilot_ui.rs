@@ -101,13 +101,13 @@ impl Panel {
             });
         }
         if !self.error.is_empty() {
-            ui.colored_label(egui::Color32::LIGHT_RED, &self.error);
+            ui.colored_label(crate::chrome::colors().error, &self.error);
         }
         let Some(v) = &self.result else { return };
         let r = &v["soak_report"];
         if r["synthetic"] == true {
             ui.colored_label(
-                egui::Color32::GOLD,
+                crate::chrome::colors().warning,
                 "Имитация · не подтверждает работу оборудования",
             );
         }

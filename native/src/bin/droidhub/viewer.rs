@@ -5,7 +5,7 @@
 
 use droidhub_core::usb::inspector::{Control, Input, MAX_PASTE};
 use droidhub_core::usb::{Device, Manual, Session};
-use eframe::egui::{self, Color32, RichText, TextureOptions};
+use eframe::egui::{self, RichText, TextureOptions};
 #[path = "frame_export.rs"]
 mod frame_export;
 struct CommandReply {
@@ -620,7 +620,7 @@ impl Viewer {
     fn preview(&mut self, ui: &mut egui::Ui, selected: &BTreeMap<String, String>, active: bool) {
         ui.separator();
         if let Some(code) = self.error {
-            ui.colored_label(Color32::LIGHT_RED, message(code));
+            ui.colored_label(crate::chrome::colors().error, message(code));
         }
         if selected.is_empty() {
             self.release_input();
@@ -1460,7 +1460,7 @@ impl Wall {
         self.poll_tiles(ui);
         if !self.live && self.replies.is_none() {
             ui.colored_label(
-                Color32::LIGHT_RED,
+                crate::chrome::colors().error,
                 "Захват остановлен. Проверьте подключение и перезапустите сетку.",
             );
         } else if !self.live {
@@ -1639,7 +1639,7 @@ impl Wall {
                                     .filter(|age| age.as_secs() >= 5)
                                 {
                                     ui.colored_label(
-                                        Color32::YELLOW,
+                                        crate::chrome::colors().warning,
                                         format!("Кадр {} с назад", age.as_secs()),
                                     );
                                     if ui.small_button("Перезапустить").clicked() {

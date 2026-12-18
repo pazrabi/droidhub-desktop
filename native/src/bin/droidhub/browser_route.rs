@@ -321,7 +321,7 @@ impl Panel {
         if let Some(m) = &self.message {
             match m {
                 Ok(v) => ui.label(v),
-                Err(e) => ui.colored_label(egui::Color32::LIGHT_RED, *e),
+                Err(e) => ui.colored_label(crate::chrome::colors().error, *e),
             };
         }
         if self.text.is_empty() {

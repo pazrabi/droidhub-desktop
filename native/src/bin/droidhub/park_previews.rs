@@ -7,10 +7,14 @@ type Target = (String, String);
 
 #[derive(Default)]
 pub(crate) struct Candidates {
+    inspector: Option<Target>,
     marked: Vec<Target>,
     viewport: Vec<Target>,
 }
 impl Candidates {
+    pub(crate) fn inspect(&mut self, serial: &str, transport: &str) {
+        self.inspector = Some((serial.into(), transport.into()));
+    }
     pub(crate) fn add(&mut self, serial: &str, transport: &str, marked: bool, visible: bool) {
         let list = if marked {
             &mut self.marked
@@ -24,8 +28,9 @@ impl Candidates {
         }
     }
     fn targets(self) -> Vec<Target> {
-        self.marked
+        self.inspector
             .into_iter()
+            .chain(self.marked)
             .chain(self.viewport)
             .take(LIMIT)
             .collect()
@@ -67,7 +72,11 @@ impl Tile<'_> {
     pub(crate) fn show(self, ui: &mut egui::Ui) {
         match self {
             Self::Frame(texture, _) => {
-                ui.add(egui::Image::new(texture).max_size(egui::vec2(148., 296.)));
+                ui.add(
+                    egui::Image::new(texture)
+                        .fit_to_exact_size(ui.available_size())
+                        .maintain_aspect_ratio(true),
+                );
             }
             Self::Failed(error) => {
                 ui.weak("Нет кадра").on_hover_text(message(error));
@@ -266,6 +275,17 @@ impl Thumbnails {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inspector_keeps_a_slot_when_more_than_twenty_devices_are_marked() {
+        let mut c = Candidates::default();
+        for i in 0..25 {
+            c.add(&format!("u{i}"), "7", true, true);
+        }
+        c.inspect("current", "8");
+        let targets = c.targets();
+        assert_eq!(targets.len(), LIMIT);
+        assert_eq!(targets[0], ("current".into(), "8".into()));
+    }
     #[test]
     fn marked_first_then_viewport_in_grid_order() {
         let mut c = Candidates::default();
