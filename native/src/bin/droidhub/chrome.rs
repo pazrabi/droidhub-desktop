@@ -450,6 +450,8 @@ mod tests {
             // The active Python PreviewGrid keeps the four actions on a single line.
             // Table-only controls and the demo storage notice must not displace them.
             assert!(!before.iter().any(|(t, p)| (t == "В памяти" || t == "Экран телефона") && p.x > 216.));
+            let toolbar_y = |name: &str| before.iter().find(|(t, _)| t == name).unwrap().1.y;
+            assert!((toolbar_y("Таблица") - toolbar_y("USB…")).abs() < 3.);
             if width >= 1040. {
                 let mut last_x = 216.;
                 let mut line = None;

@@ -859,7 +859,8 @@ impl Park {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().interact_size.y = 31.;
             ui.label(RichText::new("Парк").font(chrome::bold(ui, 23.)));
-            ui.spacing_mut().button_padding.x = 8.;
+            let narrow = ui.available_width() < 440.;
+            ui.spacing_mut().button_padding.x = if narrow { 3. } else { 8. };
             ui.visuals_mut().selection.bg_fill = Color32::from_gray(49);
             ui.visuals_mut().selection.stroke.color = Color32::from_gray(236);
             for (filter, label, count) in [
