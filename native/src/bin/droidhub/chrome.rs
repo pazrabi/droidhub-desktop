@@ -753,27 +753,33 @@ fn status_wraps_below_both_badges_without_clipping_or_widening_card() {
     theme(&ctx);
     let _ = ctx.run(Default::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.set_width(148.);
-            let mut checked = true;
-            let mut badge = Rect::NOTHING;
-            let (_, status) = tile_status(
-                ui,
-                true,
-                &mut checked,
-                "Переподключение",
-                MUTED,
-                |ui| {
-                    badge = ui.label("Hub").rect.union(ui.label("USB").rect);
-                },
-            );
-            assert!(status.rect.top() >= badge.bottom());
-            assert!(status.rect.width() <= 148.);
-            assert!(checked);
-            let (_, short) = tile_status(ui, true, &mut checked, "Готов", TEXT, |ui| {
-                badge = ui.label("USB").rect;
-            });
-            assert!(short.rect.right() <= badge.left());
-            assert!(short.rect.y_range().contains(badge.center().y));
+            ui.allocate_ui(vec2(148., 100.), |ui| {
+                ui.set_width(148.);
+                let mut checked = true;
+                let mut badge = Rect::NOTHING;
+                let (_, status) = tile_status(
+                    ui,
+                    true,
+                    &mut checked,
+                    "Переподключение",
+                    MUTED,
+                    |ui| {
+                        badge = ui.label("Hub").rect.union(ui.label("USB").rect);
+                    },
+                );
+                assert!(
+                    status.rect.top() >= badge.bottom(),
+                    "{:?} vs {badge:?}",
+                    status.rect
+                );
+                assert!(status.rect.width() <= 148.);
+                assert!(checked);
+                let (_, short) = tile_status(ui, true, &mut checked, "Готов", TEXT, |ui| {
+                    badge = ui.label("USB").rect;
+                });
+                assert!(short.rect.right() <= badge.left());
+                assert!(short.rect.y_range().contains(badge.center().y));
+            })
         });
     });
 }
