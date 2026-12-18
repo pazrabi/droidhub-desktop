@@ -1,5 +1,26 @@
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Ui};
 
+pub(super) fn row_keys(ui: &Ui, rows: &[&serde_json::Value]) -> Vec<egui::Id> {
+    let mut occurrences = std::collections::HashMap::new();
+    rows.iter()
+        .map(|r| {
+            let id = ui.make_persistent_id((
+                "phone-row",
+                r["serial"].as_str(),
+                r["transport"].as_str(),
+                r["usb"].as_str(),
+            ));
+            let n = occurrences.entry(id).or_insert(0usize);
+            *n += 1;
+            if *n == 1 {
+                id
+            } else {
+                id.with(*n)
+            }
+        })
+        .collect()
+}
+
 pub(super) const HEIGHT: f32 = 30.;
 
 pub(super) fn widths(width: f32) -> [f32; 5] {
@@ -72,6 +93,7 @@ pub(super) struct Row<'a> {
     pub charge: &'a str,
     pub seen: &'a str,
     pub checked: bool,
+    pub current: bool,
 }
 
 impl Row<'_> {
@@ -90,7 +112,7 @@ impl Row<'_> {
                 Color32::from_gray(32)
             };
             ui.painter().rect_filled(rect, 2., fill);
-            if response.has_focus() {
+            if self.current || response.has_focus() {
                 ui.painter().rect_stroke(
                     rect,
                     2.,

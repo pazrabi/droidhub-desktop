@@ -510,3 +510,102 @@ fn restarting_the_inspector_preserves_slot_order_and_waits_for_old_streams() {
         targets
     );
 }
+
+#[test]
+fn park_single_screen_uses_highlighted_row_and_rejects_retargeted_click() {
+    use egui::{Event, PointerButton, Pos2, Rect};
+    let ctx = egui::Context::default();
+    super::chrome::theme(&ctx);
+    let mut park = Park {
+        updated: Some(Instant::now()),
+        table_view: true,
+        organizer: Some(super::organizer::Organizer::new(None)),
+        rows: vec![
+            serde_json::json!({"serial":"A","transport":"7","usb":"1","status":"ready","model":"Alpha"}),
+            serde_json::json!({"serial":"B","transport":"8","usb":"2","status":"ready","model":"Beta"}),
+        ],
+        selected: Targets::from([("B".into(), "8".into())]),
+        ..Default::default()
+    };
+    let frame = |park: &mut Park, events| {
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1000., 620.))),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| park.content(ui, "Парк", true));
+            },
+        );
+        out.shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.pos)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let draw = |park: &mut Park| {
+        frame(park, vec![]);
+        let labels = frame(park, vec![]);
+        let pos = labels
+            .iter()
+            .find(|(t, _)| t == "Экран телефона")
+            .unwrap()
+            .1
+            + egui::vec2(6., 6.);
+        (pos, labels)
+    };
+    let click = |park: &mut Park, pos, pressed| {
+        frame(
+            park,
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ],
+        );
+    };
+    let (pos, _) = draw(&mut park);
+    let first = park.current_row.unwrap();
+    park.rows.reverse();
+    draw(&mut park);
+    assert_eq!(park.current_row, Some(first));
+    click(&mut park, pos, true);
+    park.search = "Beta".into();
+    draw(&mut park);
+    click(&mut park, pos, false);
+    assert_eq!(park.page, 0);
+    assert!(!park.opening.has_slots());
+    assert_ne!(park.current_row, Some(first));
+    park.search = "Alpha".into();
+    let (pos, labels) = draw(&mut park);
+    assert!(labels
+        .iter()
+        .any(|(t, _)| t == "Выбрано 0 (скрыто 1) · Недоступно 0"));
+    park.updated = Some(Instant::now() - Duration::from_secs(10));
+    draw(&mut park);
+    click(&mut park, pos, true);
+    click(&mut park, pos, false);
+    assert_eq!(park.page, 0);
+    park.updated = Some(Instant::now());
+    draw(&mut park);
+    click(&mut park, pos, true);
+    click(&mut park, pos, false);
+    assert_eq!(park.page, 4);
+    assert_eq!(park.opening.slots.len(), 1);
+    assert_eq!(
+        park.opening.slots[0].0,
+        Targets::from([("A".into(), "7".into())])
+    );
+    park.marks.filter(
+        &mut park.selected,
+        &["A".into(), "B".into()].into_iter().collect(),
+    );
+    assert_eq!(park.selected, Targets::from([("B".into(), "8".into())]));
+}

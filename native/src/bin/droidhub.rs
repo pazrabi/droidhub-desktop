@@ -153,6 +153,7 @@ struct Park {
     search: String,
     filter: ParkFilter,
     table_view: bool,
+    current_row: Option<egui::Id>,
     thumbnails: viewer::Thumbnails,
     pending: Option<mpsc::Receiver<io::Result<Vec<Value>>>>,
     updated: Option<Instant>,
@@ -191,6 +192,7 @@ impl Park {
         self.connectivity = Default::default();
         self.opening = Default::default();
         self.card = None;
+        self.current_row = None;
         self.usb_table = Default::default();
         self.viewer = None;
         self.wall = Default::default();
@@ -962,6 +964,23 @@ impl Park {
             .into_iter()
             .filter(|(s, t)| park_selection::valid(&self.rows, s, t))
             .collect();
+        // Logical selection outlives widget focus (search, toolbar and group picker).
+        // Keep the USB route in the key so a replacement never inherits a click.
+        let keys = park_table::row_keys(ui, &visible_rows);
+        let previous = self.current_row;
+        let current_index = previous.and_then(|id| keys.iter().position(|k| *k == id))
+            .or_else(|| (!keys.is_empty()).then_some(0));
+        self.current_row = current_index.map(|i| keys[i]);
+        if previous != self.current_row {
+            self.card = None;
+            ctx.request_repaint();
+        }
+        let fresh = allowed && self.error.is_none()
+            && self.updated.is_some_and(|at| at.elapsed() < Duration::from_secs(5));
+        let current_target = current_index
+            .filter(|_| fresh && previous == self.current_row)
+            .and_then(|i| visible_rows[i]["serial"].as_str())
+            .and_then(|s| ready_rows.get_key_value(s));
         egui::TopBottomPanel::bottom("selection")
             .show_separator_line(false)
             .frame(
@@ -973,8 +992,7 @@ impl Park {
             .show_inside(ui, |ui| {
                 ui.spacing_mut().interact_size.y = 30.;
                 ui.horizontal_wrapped(|ui| {
-                    ui.weak(format!("Выбрано: {}", self.marks.all(&self.selected).len()))
-                        .on_hover_text(self.marks.summary(&self.selected));
+                    ui.strong(self.marks.summary(&self.selected));
                     if ui
                         .add_enabled(
                             !visible_ids.is_empty(),
@@ -1011,48 +1029,58 @@ impl Park {
                     {
                         self.screens.stop_selected(&self.selected, &ready_rows);
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let enabled = allowed && !self.selected.is_empty();
-                        if ui
-                            .add_enabled(
-                                allowed && !self.marks.all(&self.selected).is_empty(),
-                                egui::Button::new("Открыть экраны")
-                                    .fill(Color32::from_rgb(29, 92, 194)),
-                            )
+                    let enabled = fresh && !self.selected.is_empty();
+                    // A press and release must belong to the same USB row.
+                    let single = ui.push_id(("open-current", self.current_row), |ui| {
+                        ui.add_enabled(current_target.is_some(), egui::Button::new("Экран телефона"))
+                            .on_hover_text("Открыть текущую строку без изменения отметок")
                             .clicked()
-                        {
-                            if self.opening.request(
-                                &visible_rows,
-                                &self.selected,
-                                &self.marks,
-                                |s| org.alias(s),
-                            ) {
-                                self.page = 4;
-                            }
+                    }).inner;
+                    if single {
+                        if let Some((serial, tid)) = current_target {
+                            self.opening.embed(vec![(serial.clone(), tid.clone())]);
+                            self.page = 4;
                         }
-                        if ui
-                            .add_enabled(
-                                self.marks.visible_count(&self.selected) > 0,
-                                egui::Button::new("Запустить сценарий…"),
-                            )
-                            .clicked()
-                        {
-                            self.actions.choose_phone_diagnostics();
-                            self.marks
-                                .launch(&mut self.workspace, &self.rows, &self.selected);
-                            self.scripts_tab = 3;
-                            self.page = 1;
+                    }
+                    if ui
+                        .add_enabled(
+                            fresh && self.marks.visible_count(&self.selected) > 0,
+                            egui::Button::new("Открыть экраны")
+                                .fill(Color32::from_rgb(29, 92, 194)),
+                        )
+                        .clicked()
+                    {
+                        if self.opening.request(
+                            &visible_rows,
+                            &self.selected,
+                            &self.marks,
+                            |s| org.alias(s),
+                        ) {
+                            self.page = 4;
                         }
-                        if ui
-                            .add_enabled(enabled, egui::Button::new("Прокси…"))
-                            .clicked()
-                        {
-                            self.page = 2;
-                            self.network.cascades_tab = false;
-                            self.network_selected.clone_from(&self.selected);
-                            self.connectivity.reveal_proxy(&self.network_selected);
-                        }
-                    });
+                    }
+                    if ui
+                        .add_enabled(
+                            self.marks.visible_count(&self.selected) > 0,
+                            egui::Button::new("Запустить сценарий…"),
+                        )
+                        .clicked()
+                    {
+                        self.actions.choose_phone_diagnostics();
+                        self.marks
+                            .launch(&mut self.workspace, &self.rows, &self.selected);
+                        self.scripts_tab = 3;
+                        self.page = 1;
+                    }
+                    if ui
+                        .add_enabled(enabled, egui::Button::new("Прокси…"))
+                        .clicked()
+                    {
+                        self.page = 2;
+                        self.network.cascades_tab = false;
+                        self.network_selected.clone_from(&self.selected);
+                        self.connectivity.reveal_proxy(&self.network_selected);
+                    }
                 });
             });
 
@@ -1077,22 +1105,7 @@ impl Park {
         let columns = if table { 1 } else { park_columns(ui.available_width()) };
         let width = if table { ui.available_width().max(461.) } else { 164. };
         let page_rows = ((ui.available_height() - park_table::HEIGHT) / (park_table::HEIGHT + 2.)).floor().max(1.) as usize;
-        let mut occurrences = std::collections::HashMap::new();
-        let keys: Vec<_> = visible_rows
-            .iter()
-            .map(|r| {
-                let id = ui.make_persistent_id((
-                    "phone-row",
-                    r["serial"].as_str(),
-                    r["transport"].as_str(),
-                    r["usb"].as_str(),
-                ));
-                let n = occurrences.entry(id).or_insert(0usize);
-                *n += 1;
-                if *n == 1 { id } else { id.with(*n) }
-            })
-            .collect();
-        let mut focus = focus_list.then_some(0usize);
+        let mut focus = if focus_list { current_index } else { None };
         let mut toggle = None;
         let mut open = None;
         if self.wizard.is_none() {
@@ -1177,6 +1190,7 @@ impl Park {
                             };
                             let (response, check) = park_table::Row {
                                 name: &name, serial, status: &state, color, checked,
+                                current: self.current_row == Some(keys[i]),
                                 charge: &self.marks.charge(serial, tid, inventory.charge(serial)),
                                 seen: self.marks.seen_at(serial),
                             }.show(ui, width, keys[i]);
@@ -1185,6 +1199,7 @@ impl Park {
                             }
                             if response.clicked() || focus == Some(i) {
                                 response.request_focus();
+                                self.current_row = Some(keys[i]);
                                 if local { self.card = Some(card::Card::new(row)); }
                             }
                             if keyboard_target == Some(i) { ui.scroll_to_rect(response.rect, None); }
@@ -1193,7 +1208,7 @@ impl Park {
                                     vertical_arrows: true, horizontal_arrows: true, ..Default::default()
                                 }));
                             }
-                            if ready && (open == Some(i) || (!check && response.double_clicked())) {
+                            if fresh && ready && (open == Some(i) || (!check && response.double_clicked())) {
                                 self.card = None;
                                 self.opening.embed(vec![(serial.to_owned(), tid.to_owned())]);
                                 self.page = 4;
@@ -1289,6 +1304,7 @@ impl Park {
                                         ));
                                     if response.clicked() || title.clicked() || focus == Some(i) {
                                         response.request_focus();
+                                        self.current_row = Some(keys[i]);
                                         if local {
                                             self.card = Some(card::Card::new(row));
                                         }
@@ -1309,7 +1325,7 @@ impl Park {
                                             )
                                         });
                                     }
-                                    if response.has_focus() {
+                                    if response.has_focus() || self.current_row == Some(keys[i]) {
                                         ui.painter().rect_stroke(
                                             response.rect,
                                             4.,
@@ -1326,7 +1342,7 @@ impl Park {
                                     clipped.circle_filled(header.left_center()+egui::vec2(4.,0.),2.5,color);
                                     clipped.text(header.left_center()+egui::vec2(10.,0.),egui::Align2::LEFT_CENTER,state,font,color);
                                     ui.interact(header,keys[i].with("status"),egui::Sense::hover()).on_hover_text(format!("{state} · {}",self.marks.seen_at(serial)));
-                                    if ready && screen {
+                                    if fresh && ready && screen {
                                         self.card=None;
                                         self.opening.embed(vec![(serial.to_owned(),tid.to_owned())]);
                                         self.page = 4;
@@ -1358,14 +1374,7 @@ impl Park {
         } else {
             body(ui);
         }
-        if allowed
-            && !table
-            && self.page == 0
-            && self.error.is_none()
-            && self
-                .updated
-                .is_some_and(|at| at.elapsed() < Duration::from_secs(5))
-        {
+        if fresh && !table && self.page == 0 {
             self.thumbnails
                 .update(&ctx, candidates, |s, t| self.screens.active(s, t));
         } else {
