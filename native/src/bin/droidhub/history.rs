@@ -2316,8 +2316,7 @@ fn show_target_warmup_actions(
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| std::path::Path::new("."));
 
-    if detail.scenario == "google_warmup"
-        && matches!(target.status.as_str(), "queued" | "running")
+    if detail.scenario == "google_warmup" && matches!(target.status.as_str(), "queued" | "running")
     {
         if let Some(cp) =
             droidhub_core::google_warmup_store::get_checkpoint(base_dir, &target.device_id)
@@ -2341,8 +2340,7 @@ fn show_target_warmup_actions(
                     } else if ui
                         .add(
                             egui::Button::new(
-                                RichText::new("Продолжить")
-                                    .font(super::chrome::bold(ui, 15.)),
+                                RichText::new("Продолжить").font(super::chrome::bold(ui, 15.)),
                             )
                             .fill(Color32::from_rgb(29, 92, 194)),
                         )
@@ -2353,7 +2351,7 @@ fn show_target_warmup_actions(
                             &target.device_id,
                         ) {
                             return Err(
-                                "Не удалось отправить сигнал продолжения для чекпоинта.".to_owned(),
+                                "Не удалось отправить сигнал продолжения для чекпоинта.".to_owned()
                             );
                         }
                     }

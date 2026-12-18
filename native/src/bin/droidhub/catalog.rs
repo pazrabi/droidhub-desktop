@@ -42,7 +42,12 @@ pub(super) fn card(scenarios: &[Value], key: &'static str) -> Card {
     }
 }
 
-pub(super) fn show(ui: &mut egui::Ui, scenarios: &[Value], restore: Option<Card>, demo: bool) -> Option<Card> {
+pub(super) fn show(
+    ui: &mut egui::Ui,
+    scenarios: &[Value],
+    restore: Option<Card>,
+    demo: bool,
+) -> Option<Card> {
     ui.add_space(8.);
     ui.label(egui::RichText::new("Каталог сценариев").font(super::chrome::bold(ui, 23.)));
     ui.add_space(17.);
@@ -57,11 +62,15 @@ pub(super) fn show(ui: &mut egui::Ui, scenarios: &[Value], restore: Option<Card>
                 let index = card(scenarios, key);
                 let (title, label) = match index {
                     Card::Run(i) => (scenarios[i]["title"].as_str().unwrap(), "Открыть"),
-                    Card::Archive(id) if demo => (super::history::scenario_title(id), "Открыть демо"),
+                    Card::Archive(id) if demo => {
+                        (super::history::scenario_title(id), "Открыть демо")
+                    }
                     Card::Archive(id) => (super::history::scenario_title(id), "Открыть архив"),
                 };
                 let description = match index {
-                    Card::Archive(_) if demo => "Демо · выбор площадки, циклы и отчёт на вымышленных данных.",
+                    Card::Archive(_) if demo => {
+                        "Демо · выбор площадки, циклы и отчёт на вымышленных данных."
+                    }
                     _ => *description,
                 };
                 let card = egui::Frame::group(col.style())
@@ -208,16 +217,19 @@ fn catalog_return_restores_card_and_arrow_keys_wrap() {
         .iter()
         .position(|s| s["id"] == "google_warmup")
         .unwrap();
-    assert_eq!(draw(None, Some(egui::Key::Enter)), Some(Card::Run(google_pos)));
+    assert_eq!(
+        draw(None, Some(egui::Key::Enter)),
+        Some(Card::Run(google_pos))
+    );
 
     let id = "account_warmup";
     assert!(scenarios.iter().any(|s| s["id"] == id));
     assert!(MAIN.iter().any(|(key, _)| *key == id));
-    let account_pos = scenarios
-        .iter()
-        .position(|s| s["id"] == id)
-        .unwrap();
+    let account_pos = scenarios.iter().position(|s| s["id"] == id).unwrap();
     draw(Some(index(id)), None);
     draw(None, None);
-    assert_eq!(draw(None, Some(egui::Key::Enter)), Some(Card::Run(account_pos)));
+    assert_eq!(
+        draw(None, Some(egui::Key::Enter)),
+        Some(Card::Run(account_pos))
+    );
 }

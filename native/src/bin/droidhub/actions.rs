@@ -362,7 +362,8 @@ impl Actions {
                             *val = json!(n);
                         } else if let Value::String(v) = val {
                             ui.add(egui::TextEdit::singleline(v).desired_width(230.));
-                            if name == "account_entry_id" && ui.button("Из Хранилища…").clicked() {
+                            if name == "account_entry_id" && ui.button("Из Хранилища…").clicked()
+                            {
                                 self.account_picker = Some(if demo.is_some() {
                                     super::warmup_plans_ui::VaultAccountPicker::open_demo(
                                         &droidhub_core::vault::DemoVault::default(),

@@ -147,9 +147,11 @@ fn event_code(db: &Connection, run_id: &str, device_id: &str) -> Option<String> 
 }
 
 fn format_timestamp(value: &str) -> Option<String> {
-    DateTime::parse_from_rfc3339(value.trim())
-        .ok()
-        .map(|time| time.with_timezone(&Local).format("%d.%m.%Y %H:%M").to_string())
+    DateTime::parse_from_rfc3339(value.trim()).ok().map(|time| {
+        time.with_timezone(&Local)
+            .format("%d.%m.%Y %H:%M")
+            .to_string()
+    })
 }
 
 fn format_date(value: &str) -> Option<String> {
@@ -262,7 +264,8 @@ impl WarmupPlansPanel {
                 let mut rows: Vec<PlanRow> = plans
                     .into_iter()
                     .map(|plan| {
-                        let status = journal_status(journal, &plan.account_entry_id, &plan.device_id);
+                        let status =
+                            journal_status(journal, &plan.account_entry_id, &plan.device_id);
                         PlanRow { plan, status }
                     })
                     .collect();
@@ -332,8 +335,7 @@ impl WarmupPlansPanel {
         chrome::surface().show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("Многодневные планы прогрева Google")
-                        .font(chrome::bold(ui, 17.)),
+                    RichText::new("Многодневные планы прогрева Google").font(chrome::bold(ui, 17.)),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
@@ -357,10 +359,7 @@ impl WarmupPlansPanel {
                 }
                 return;
             }
-            let today = Local::now()
-                .date_naive()
-                .format("%Y-%m-%d")
-                .to_string();
+            let today = Local::now().date_naive().format("%Y-%m-%d").to_string();
             self.table(ui, &alias, &today);
             action = self.details(ui, busy, &alias);
         });
@@ -412,7 +411,10 @@ impl WarmupPlansPanel {
         ui.painter().rect_filled(header, 3., Color32::from_gray(49));
         let mut x = header.left();
         for (i, title) in HEADINGS.iter().enumerate() {
-            let cell = Rect::from_min_size(egui::pos2(x, header.top()), vec2(widths[i], header.height()));
+            let cell = Rect::from_min_size(
+                egui::pos2(x, header.top()),
+                vec2(widths[i], header.height()),
+            );
             x += widths[i];
             ui.painter()
                 .with_clip_rect(cell.intersect(ui.clip_rect()))
@@ -500,8 +502,8 @@ impl WarmupPlansPanel {
                         .max_height(240.)
                         .show(ui, |ui| {
                             for entry in plan.history.iter().rev().take(60) {
-                                let date = format_date(&entry.date)
-                                    .unwrap_or_else(|| entry.date.clone());
+                                let date =
+                                    format_date(&entry.date).unwrap_or_else(|| entry.date.clone());
                                 ui.label(format!("День {} · {date}", entry.day));
                             }
                         });
@@ -542,7 +544,10 @@ impl WarmupPlansPanel {
         ui.separator();
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(device).font(chrome::bold(ui, 16.)));
-            ui.label(format!("{} из {} дней", plan.completed_days, plan.target_days));
+            ui.label(format!(
+                "{} из {} дней",
+                plan.completed_days, plan.target_days
+            ));
             if !plan.region.trim().is_empty() {
                 ui.label(format!("Регион: {}", plan.region));
             }
@@ -582,9 +587,16 @@ impl WarmupPlansPanel {
                     tg_notify: plan.tg_notify,
                 });
             }
-            if ui.button(if paused { "Возобновить" } else { "Пауза" }).clicked() {
-                let result = PlanStore::new(&self.plans_path)
-                    .set_paused(&plan.account_entry_id, !paused);
+            if ui
+                .button(if paused {
+                    "Возобновить"
+                } else {
+                    "Пауза"
+                })
+                .clicked()
+            {
+                let result =
+                    PlanStore::new(&self.plans_path).set_paused(&plan.account_entry_id, !paused);
                 match result {
                     Ok(_) => self.refresh(),
                     Err(error) => self.set_error(error),
@@ -746,9 +758,9 @@ impl VaultAccountPicker {
                 if ui.button("Отмена").clicked() {
                     cancel = true;
                 }
-                let can_pick = selected.as_deref().is_some_and(|id| {
-                    entries.iter().any(|entry| entry.id.as_str() == id)
-                });
+                let can_pick = selected
+                    .as_deref()
+                    .is_some_and(|id| entries.iter().any(|entry| entry.id.as_str() == id));
                 if ui
                     .add_enabled(can_pick, egui::Button::new("Выбрать"))
                     .clicked()
@@ -849,7 +861,13 @@ mod tests {
                 db.execute(
                     "INSERT INTO runs(run_id,scenario,request_id,params,status,created_at)
                      VALUES(?1,'google_warmup',?2,?3,?4,?5)",
-                    rusqlite::params![run_id, format!("{run_id}-request"), params, run_status, created],
+                    rusqlite::params![
+                        run_id,
+                        format!("{run_id}-request"),
+                        params,
+                        run_status,
+                        created
+                    ],
                 )
                 .unwrap();
                 db.execute(
@@ -962,18 +980,15 @@ mod tests {
                 .shapes
                 .into_iter()
                 .filter_map(|shape| match shape.shape {
-                    egui::Shape::Text(text) => {
-                        Some((text.galley.text().to_owned(), text.pos))
-                    }
+                    egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos)),
                     _ => None,
                 })
                 .collect()
         };
 
         let texts = render(&mut panel, vec![]);
-        let has = |texts: &[(String, Pos2)], needle: &str| {
-            texts.iter().any(|(text, _)| text == needle)
-        };
+        let has =
+            |texts: &[(String, Pos2)], needle: &str| texts.iter().any(|(text, _)| text == needle);
         assert!(has(&texts, "Многодневные планы прогрева Google"));
         assert!(has(&texts, "Телефон USB1"));
         assert!(has(&texts, "Выполняется"));
@@ -1096,7 +1111,9 @@ mod tests {
             .unwrap();
         for id in [&proxy_id, &youtube_id, &google_id] {
             assert_eq!(id.len(), 32);
-            assert!(id.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()));
+            assert!(id
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()));
         }
 
         let mut picker = VaultAccountPicker::open_demo(&demo);
@@ -1144,9 +1161,7 @@ mod tests {
                 .shapes
                 .into_iter()
                 .filter_map(|shape| match shape.shape {
-                    egui::Shape::Text(text) => {
-                        Some((text.galley.text().to_owned(), text.pos))
-                    }
+                    egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos)),
                     _ => None,
                 })
                 .collect();
@@ -1184,12 +1199,8 @@ mod tests {
             .any(|(text, _)| text == "Выбор аккаунта из Хранилища"));
         assert!(texts.iter().any(|(text, _)| text == "[Google] Почта"));
         assert!(texts.iter().any(|(text, _)| text == "[YouTube] Канал"));
-        assert!(!texts
-            .iter()
-            .any(|(text, _)| text.contains("Прокси дом")));
-        assert!(!texts
-            .iter()
-            .any(|(text, _)| text.contains(&proxy_id[..8])));
+        assert!(!texts.iter().any(|(text, _)| text.contains("Прокси дом")));
+        assert!(!texts.iter().any(|(text, _)| text.contains(&proxy_id[..8])));
 
         let row_pos = texts
             .iter()

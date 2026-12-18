@@ -1,12 +1,11 @@
 //! Многодневный прогрев Google-аккаунта с 2FA, контролем IP, аккаунта и обстановки.
 
 use crate::google_warmup_store::{
-    clear_checkpoint, consume_checkpoint_resumed, write_checkpoint, PlanError,
-    PlanStore,
+    clear_checkpoint, consume_checkpoint_resumed, write_checkpoint, PlanError, PlanStore,
 };
 use crate::warmup_helpers::{
-    detect_other_google_emails, extract_content_edit_texts, find_action_button,
-    generate_totp_code, parse_google_accounts, parse_screen_dimensions, url_encode_query,
+    detect_other_google_emails, extract_content_edit_texts, find_action_button, generate_totp_code,
+    parse_google_accounts, parse_screen_dimensions, url_encode_query,
 };
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -715,12 +714,7 @@ fn normalize_locale(value: &str) -> String {
 
 fn locale_matches(locale: &str, profile: &RegionProfile) -> bool {
     let normalized = normalize_locale(locale);
-    let primary = normalized
-        .split(',')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_owned();
+    let primary = normalized.split(',').next().unwrap_or("").trim().to_owned();
     if primary.is_empty() || primary == "null" {
         return false;
     }
@@ -918,16 +912,13 @@ pub fn wait_and_dump_ui(
         let xml_text = dump_ui(device);
         let lowered = xml_lower(&xml_text);
         let is_loading = contains_any(&lowered, LOADING_KEYWORDS);
-        let has_input_or_button =
-            !extract_content_edit_texts(&xml_text, screen_h).is_empty()
-                || find_action_button(&xml_text, &["Далее", "Next", "Войти", "Sign in"]).is_some();
+        let has_input_or_button = !extract_content_edit_texts(&xml_text, screen_h).is_empty()
+            || find_action_button(&xml_text, &["Далее", "Next", "Войти", "Sign in"]).is_some();
         let has_known_prompt = contains_any(&lowered, &interactive_kws);
         let blank_webview = (lowered.contains("webview") || lowered.contains("progressbar"))
             && !has_input_or_button
             && !has_known_prompt;
-        if !xml_text.is_empty()
-            && ((!is_loading && !blank_webview) || has_input_or_button)
-        {
+        if !xml_text.is_empty() && ((!is_loading && !blank_webview) || has_input_or_button) {
             return xml_text;
         }
         if env.now_secs() >= deadline || !safe_sleep(env, 1.2, cancelled) {
@@ -1059,10 +1050,7 @@ fn tap_input_field(
 // Авторизация Google: 2FA, капчи, чекпоинты и проверка браузера.
 // ---------------------------------------------------------------------------
 
-fn open_google_auth_entry(
-    device: &dyn WarmupDevice,
-    auth_route: &str,
-) -> Result<(), &'static str> {
+fn open_google_auth_entry(device: &dyn WarmupDevice, auth_route: &str) -> Result<(), &'static str> {
     if auth_route == "android_settings" {
         device.shell(
             "am start -W -a android.settings.ADD_ACCOUNT_SETTINGS --esa account_types com.google",
@@ -1297,8 +1285,7 @@ fn ensure_browser_google_account(
         return Ok(false);
     }
     handle_chrome_first_run(device, env, cancelled)?;
-    let xml_browser =
-        wait_and_dump_ui(device, env, cancelled, 12.0, ctx.screen_h);
+    let xml_browser = wait_and_dump_ui(device, env, cancelled, 12.0, ctx.screen_h);
     if xml_browser.trim().is_empty() {
         return Ok(true);
     }
@@ -1308,7 +1295,12 @@ fn ensure_browser_google_account(
     let wrong_emails: Vec<String> = detect_other_google_emails(&xml_browser, &account.login);
     let sign_in_btn = find_action_button(
         &xml_browser,
-        &["Войти", "Sign in", "Добавить аккаунт", "Use another account"],
+        &[
+            "Войти",
+            "Sign in",
+            "Добавить аккаунт",
+            "Use another account",
+        ],
     );
 
     // Если Chrome показывает промо "Продолжить как <Target>" / включение синхронизации — подтверждаем в 1 тап
@@ -1341,7 +1333,8 @@ fn ensure_browser_google_account(
     }
 
     // Открываем AccountChooser — если аккаунт уже есть в Android GMS, достаточно выбрать его из списка
-    let chooser_url = "https://accounts.google.com/AccountChooser?continue=https://myaccount.google.com/";
+    let chooser_url =
+        "https://accounts.google.com/AccountChooser?continue=https://myaccount.google.com/";
     device.open_url(chooser_url, pkg)?;
     if !safe_sleep(env, 3.0, cancelled) {
         return Ok(false);
@@ -1353,8 +1346,7 @@ fn ensure_browser_google_account(
         if !safe_sleep(env, 3.0, cancelled) {
             return Ok(false);
         }
-        let mut xml_after =
-            wait_and_dump_ui(device, env, cancelled, 15.0, ctx.screen_h);
+        let mut xml_after = wait_and_dump_ui(device, env, cancelled, 15.0, ctx.screen_h);
         if is_challenge_screen(&xml_after) {
             let message = format!(
                 "При переключении Chrome на {} появилась проверка/капча. \
@@ -1372,13 +1364,8 @@ fn ensure_browser_google_account(
                 base_dir: ctx.base_dir,
                 timeout: effective_checkpoint_timeout(ctx.checkpoint_timeout),
             };
-            match wait_for_human_checkpoint(
-                device,
-                env,
-                &params,
-                cancelled,
-                &is_challenge_screen,
-            )? {
+            match wait_for_human_checkpoint(device, env, &params, cancelled, &is_challenge_screen)?
+            {
                 CheckpointOutcome::Cancelled => return Ok(false),
                 CheckpointOutcome::SignedIn => {}
                 CheckpointOutcome::Resumed(xml) => xml_after = xml,
@@ -1411,8 +1398,7 @@ fn ensure_browser_google_account(
                 &["Далее", "Next", "Войти", "Sign in", "Продолжить"],
             );
             if let Some((nx, ny)) = next_btn {
-                if u64::from(ny) >= u64::from(ctx.screen_h) * 65 / 100
-                    && is_keyboard_active(device)
+                if u64::from(ny) >= u64::from(ctx.screen_h) * 65 / 100 && is_keyboard_active(device)
                 {
                     device.input_key(4)?;
                     if !safe_sleep(env, 0.4, cancelled) {
@@ -1497,7 +1483,8 @@ fn ensure_browser_google_account(
         let message = format!(
             "❌ В Chrome активен другой аккаунт ({list}) вместо {}. \
              Выберите {} в браузере — скрипт продолжит автоматически.",
-            account.login.as_str(), account.login.as_str()
+            account.login.as_str(),
+            account.login.as_str()
         );
         let login_for_cb = account.login.to_string();
         let still = move |xml: &str| -> bool {
@@ -1627,15 +1614,7 @@ fn perform_google_sign_in(
     }
 
     // --- Этап 1: Ввод Email ---
-    tap_input_field(
-        device,
-        env,
-        &xml_email,
-        screen_w,
-        screen_h,
-        0.42,
-        cancelled,
-    )?;
+    tap_input_field(device, env, &xml_email, screen_w, screen_h, 0.42, cancelled)?;
     if !safe_sleep(env, 0.6, cancelled) {
         return Ok(false);
     }
@@ -1644,10 +1623,7 @@ fn perform_google_sign_in(
         return Ok(false);
     }
 
-    let next_btn = find_action_button(
-        &xml_email,
-        &["Далее", "Next", "Продолжить", "Continue"],
-    );
+    let next_btn = find_action_button(&xml_email, &["Далее", "Next", "Продолжить", "Continue"]);
     if let Some((nx, ny)) = next_btn {
         if u64::from(ny) >= u64::from(screen_h) * 65 / 100 && is_keyboard_active(device) {
             device.input_key(4)?;
@@ -1684,13 +1660,8 @@ fn perform_google_sign_in(
                 base_dir: ctx.base_dir,
                 timeout: effective_checkpoint_timeout(ctx.checkpoint_timeout),
             };
-            match wait_for_human_checkpoint(
-                device,
-                env,
-                &params,
-                cancelled,
-                &is_challenge_screen,
-            )? {
+            match wait_for_human_checkpoint(device, env, &params, cancelled, &is_challenge_screen)?
+            {
                 CheckpointOutcome::Cancelled => return Ok(false),
                 CheckpointOutcome::SignedIn => return Ok(true),
                 CheckpointOutcome::Resumed(xml) => xml_pass = xml,
@@ -1704,19 +1675,12 @@ fn perform_google_sign_in(
             if !is_auth_foreground_inner(device, ctx.auth_route) {
                 env.notify(&format!(
                     "⚠️ [{}] Фокус ушёл с экрана входа Google до ввода пароля {}.",
-                    ctx.device_id, account.login.as_str()
+                    ctx.device_id,
+                    account.login.as_str()
                 ));
                 return Err(AUTH_NOT_CONFIRMED);
             }
-            tap_input_field(
-                device,
-                env,
-                &xml_pass,
-                screen_w,
-                screen_h,
-                0.42,
-                cancelled,
-            )?;
+            tap_input_field(device, env, &xml_pass, screen_w, screen_h, 0.42, cancelled)?;
             if !safe_sleep(env, 0.6, cancelled) {
                 return Ok(false);
             }
@@ -1729,8 +1693,7 @@ fn perform_google_sign_in(
                 &["Далее", "Next", "Войти", "Sign in", "Продолжить"],
             );
             if let Some((px, py)) = pass_btn {
-                if u64::from(py) >= u64::from(screen_h) * 65 / 100 && is_keyboard_active(device)
-                {
+                if u64::from(py) >= u64::from(screen_h) * 65 / 100 && is_keyboard_active(device) {
                     device.input_key(4)?;
                     if !safe_sleep(env, 0.4, cancelled) {
                         return Ok(false);
@@ -1762,15 +1725,7 @@ fn perform_google_sign_in(
         if contains_any(&xml_lower(&xml_cur), TWO_FA_KEYWORDS) {
             if let Some(secret) = totp_secret {
                 let code = generate_totp_code(secret, None, 30).map_err(|_| PROBE_FAILED)?;
-                tap_input_field(
-                    device,
-                    env,
-                    &xml_cur,
-                    screen_w,
-                    screen_h,
-                    0.42,
-                    cancelled,
-                )?;
+                tap_input_field(device, env, &xml_cur, screen_w, screen_h, 0.42, cancelled)?;
                 if !safe_sleep(env, 0.5, cancelled) {
                     return Ok(false);
                 }
@@ -1781,8 +1736,7 @@ fn perform_google_sign_in(
                 let btn_2fa =
                     find_action_button(&xml_cur, &["Далее", "Next", "Подтвердить", "Verify"]);
                 if let Some((bx, by)) = btn_2fa {
-                    if u64::from(by) >= u64::from(screen_h) * 65 / 100
-                        && is_keyboard_active(device)
+                    if u64::from(by) >= u64::from(screen_h) * 65 / 100 && is_keyboard_active(device)
                     {
                         device.input_key(4)?;
                         if !safe_sleep(env, 0.4, cancelled) {
@@ -1841,13 +1795,8 @@ fn perform_google_sign_in(
                 base_dir: ctx.base_dir,
                 timeout: effective_checkpoint_timeout(ctx.checkpoint_timeout),
             };
-            match wait_for_human_checkpoint(
-                device,
-                env,
-                &params,
-                cancelled,
-                &is_challenge_screen,
-            )? {
+            match wait_for_human_checkpoint(device, env, &params, cancelled, &is_challenge_screen)?
+            {
                 CheckpointOutcome::Cancelled => return Ok(false),
                 CheckpointOutcome::SignedIn => return Ok(true),
                 CheckpointOutcome::Resumed(xml) => {
@@ -1960,16 +1909,15 @@ fn guard_ip_and_account(
         if !has_google_account(&sys_accounts, &account.login) {
             env.notify(&format!(
                 "🚨 [{}] Целевой аккаунт {} пропал с устройства!",
-                params.device_id, account.login.as_str()
+                params.device_id,
+                account.login.as_str()
             ));
             return Err(ACCOUNT_MISMATCH);
         }
     }
     let xml_now = dump_ui(device);
     let wrong_emails = detect_other_google_emails(&xml_now, &account.login);
-    if !wrong_emails.is_empty()
-        && !xml_lower(&xml_now).contains(&account.login.to_lowercase())
-    {
+    if !wrong_emails.is_empty() && !xml_lower(&xml_now).contains(&account.login.to_lowercase()) {
         env.notify(&format!(
             "🚨 [{}] Обнаружен чужой аккаунт ({}) вместо {}. Останавливаю прогрев.",
             params.device_id,
@@ -1997,7 +1945,8 @@ fn check_age_gate(
     let message = format!(
         "Google/YouTube ({}) запросил подтверждение возраста 18+ при {context_label} \
          для {}. Пройдите проверку (карта/ID/селфи) — сценарий продолжит.",
-        params.profile.code, account.login.as_str()
+        params.profile.code,
+        account.login.as_str()
     );
     let cp = CheckpointParams {
         device_id: params.device_id,
@@ -2010,13 +1959,7 @@ fn check_age_gate(
         base_dir: params.base_dir,
         timeout: effective_checkpoint_timeout(params.checkpoint_timeout),
     };
-    match wait_for_human_checkpoint(
-        device,
-        env,
-        &cp,
-        cancelled,
-        &is_age_verification_screen,
-    )? {
+    match wait_for_human_checkpoint(device, env, &cp, cancelled, &is_age_verification_screen)? {
         CheckpointOutcome::Cancelled => Ok(false),
         CheckpointOutcome::SignedIn | CheckpointOutcome::Resumed(_) => Ok(true),
     }
@@ -2180,7 +2123,8 @@ fn perform_heavy_day_warmup(
                 return Ok(false);
             }
             let _ = dismiss_eu_consent_or_dma(device, env, cancelled, 3);
-            if !check_age_gate(device, env, params, account, "просмотре YouTube", cancelled)? {
+            if !check_age_gate(device, env, params, account, "просмотре YouTube", cancelled)?
+            {
                 return Ok(false);
             }
             device.input_swipe(
@@ -2370,7 +2314,11 @@ struct StepRecorder<'a> {
 }
 
 impl<'a> StepRecorder<'a> {
-    fn new(device_id: &str, on_step: &'a mut dyn FnMut(&Value), cancelled: &'a dyn Fn() -> bool) -> Self {
+    fn new(
+        device_id: &str,
+        on_step: &'a mut dyn FnMut(&Value),
+        cancelled: &'a dyn Fn() -> bool,
+    ) -> Self {
         Self {
             steps: Vec::new(),
             result: json!({
@@ -2408,7 +2356,10 @@ impl<'a> StepRecorder<'a> {
             Some(code) => json!(code),
             None => Value::Null,
         };
-        let safe_retry = !matches!(code, Some(USB_SESSION_CHANGED) | Some(INPUT_OUTCOME_UNKNOWN));
+        let safe_retry = !matches!(
+            code,
+            Some(USB_SESSION_CHANGED) | Some(INPUT_OUTCOME_UNKNOWN)
+        );
         self.result["safe_retry"] = json!(safe_retry);
         if status == "succeeded" {
             self.result["last_ok_step"] = json!(step);
@@ -3097,7 +3048,15 @@ mod tests {
             strict_env: true,
             ..Default::default()
         };
-        let res = run("DEV_ALIGN", &opts, &dev, &env, &store, &|| false, &mut |_| {});
+        let res = run(
+            "DEV_ALIGN",
+            &opts,
+            &dev,
+            &env,
+            &store,
+            &|| false,
+            &mut |_| {},
+        );
         assert_eq!(res["status"], "succeeded", "res={res}");
         assert_eq!(*dev.timezone.borrow(), "America/New_York");
         assert_eq!(*dev.locale.borrow(), "en-US");
@@ -3139,11 +3098,8 @@ mod tests {
             "  Account {name=us.ok@gmail.com, type=com.google}\n".to_owned();
         *dev.default_ui.borrow_mut() =
             r#"<hierarchy><node text="Account us.ok@gmail.com" /></hierarchy>"#.to_owned();
-        *dev.network_results.borrow_mut() = VecDeque::from(vec![
-            Ok(()),
-            Err(NETWORK_COUNTRY_MISMATCH),
-            Ok(()),
-        ]);
+        *dev.network_results.borrow_mut() =
+            VecDeque::from(vec![Ok(()), Err(NETWORK_COUNTRY_MISMATCH), Ok(())]);
         let env = FakeEnv::new("us.ok@gmail.com", "secret", None);
         let opts = WarmupOptions {
             account_entry_id: ENTRY.to_owned(),
@@ -3151,7 +3107,15 @@ mod tests {
             session_minutes: Some(1),
             ..Default::default()
         };
-        let res = run("DEV_GUARD", &opts, &dev, &env, &store, &|| false, &mut |_| {});
+        let res = run(
+            "DEV_GUARD",
+            &opts,
+            &dev,
+            &env,
+            &store,
+            &|| false,
+            &mut |_| {},
+        );
         assert_eq!(res["status"], "succeeded", "res={res}");
         let notes = env.notifications.borrow().join(" ");
         assert!(notes.contains("Сбой/смена IP"), "notes={notes}");
@@ -3172,8 +3136,7 @@ mod tests {
             "  Account {name=user@gmail.com, type=com.google}\n".to_owned();
         *dev.default_ui.borrow_mut() =
             r#"<hierarchy><node text="Account user@gmail.com" /></hierarchy>"#.to_owned();
-        *dev.network_results.borrow_mut() =
-            VecDeque::from(vec![Ok(()), Err(USB_DISCONNECTED)]);
+        *dev.network_results.borrow_mut() = VecDeque::from(vec![Ok(()), Err(USB_DISCONNECTED)]);
         let env = FakeEnv::new("user@gmail.com", "pw", None);
         let opts = WarmupOptions {
             account_entry_id: ENTRY.to_owned(),
@@ -3221,11 +3184,7 @@ mod tests {
         assert_eq!(res["step"], STEP_AUTH);
         assert_eq!(res["code"], AUTH_CHALLENGE_REQUIRED);
         assert!(get_checkpoint(dir.path(), "DEV_CAP").is_none());
-        assert!(!dev
-            .typed_texts
-            .borrow()
-            .iter()
-            .any(|text| text == "secret"));
+        assert!(!dev.typed_texts.borrow().iter().any(|text| text == "secret"));
     }
 
     #[test]
@@ -3241,7 +3200,8 @@ mod tests {
         let dump_signed = signed_in.clone();
         let dump_seen = checkpoint_seen.clone();
         let dump_dir = cp_dir.clone();
-        *dev.dump_handler.borrow_mut() = Some(Box::new(move |idx| match idx {
+        *dev.dump_handler.borrow_mut() = Some(Box::new(move |idx| {
+            match idx {
             0 => r#"<hierarchy><node resource-id="identifierId" class="android.widget.EditText" bounds="[50,626][670,736]" /><node text="Далее" content-desc="" class="android.widget.Button" bounds="[504,1392][680,1448]" /></hierarchy>"#.to_owned(),
             1 => r#"<hierarchy><node text="Подтвердите свою личность" /><node text="Докажите, что вы не робот" /><node resource-id="recaptcha-anchor" class="android.widget.CheckBox" bounds="[74,792][130,850]" /><node text="Далее" content-desc="" class="android.widget.Button" bounds="[504,1392][680,1448]" /></hierarchy>"#.to_owned(),
             2 => {
@@ -3255,6 +3215,7 @@ mod tests {
                 dump_signed.set(true);
                 r#"<hierarchy><node text="Signed in" /></hierarchy>"#.to_owned()
             }
+        }
         }));
         let acc_signed = signed_in.clone();
         *dev.accounts_handler.borrow_mut() = Some(Box::new(move || {
@@ -3272,7 +3233,15 @@ mod tests {
             strict_env: true,
             ..Default::default()
         };
-        let res = run("DEV_RESUME", &opts, &dev, &env, &store, &|| false, &mut |_| {});
+        let res = run(
+            "DEV_RESUME",
+            &opts,
+            &dev,
+            &env,
+            &store,
+            &|| false,
+            &mut |_| {},
+        );
         assert_eq!(res["status"], "succeeded", "res={res}");
         let am_starts = dev
             .shell_calls
@@ -3327,7 +3296,15 @@ mod tests {
             strict_env: true,
             ..Default::default()
         };
-        let res = run("DEV_SWITCH", &opts, &dev, &env, &store, &|| false, &mut |_| {});
+        let res = run(
+            "DEV_SWITCH",
+            &opts,
+            &dev,
+            &env,
+            &store,
+            &|| false,
+            &mut |_| {},
+        );
         assert_eq!(res["status"], "succeeded", "res={res}");
         let urls = dev.opened_urls.borrow();
         assert!(
@@ -3458,7 +3435,8 @@ mod tests {
         let dev = FakeDevice::new();
         let signed_in = Rc::new(Cell::new(false));
         let dump_flag = signed_in.clone();
-        *dev.dump_handler.borrow_mut() = Some(Box::new(move |idx| match idx {
+        *dev.dump_handler.borrow_mut() = Some(Box::new(move |idx| {
+            match idx {
             0 => r#"<node class="android.widget.EditText" bounds="[100,400][900,500]" />"#
                 .to_owned(),
             1 => r#"<node text="Enter your password" class="android.widget.EditText" bounds="[100,400][900,500]" />"#
@@ -3469,6 +3447,7 @@ mod tests {
                     .to_owned()
             }
             _ => r#"<hierarchy><node text="Signed in us.2fa@gmail.com" /></hierarchy>"#.to_owned(),
+        }
         }));
         let acc_flag = signed_in.clone();
         *dev.accounts_handler.borrow_mut() = Some(Box::new(move || {
@@ -3496,9 +3475,9 @@ mod tests {
         let typed = dev.typed_texts.borrow();
         assert!(typed.iter().any(|text| text == "us.2fa@gmail.com"));
         assert!(typed.iter().any(|text| text == "secret"));
-        assert!(typed.iter().any(|text| {
-            text.len() == 6 && text.chars().all(|ch| ch.is_ascii_digit())
-        }));
+        assert!(typed
+            .iter()
+            .any(|text| { text.len() == 6 && text.chars().all(|ch| ch.is_ascii_digit()) }));
     }
 
     #[test]
@@ -3530,14 +3509,22 @@ mod tests {
             session_minutes: Some(1),
             ..Default::default()
         };
-        let res = run("DEV_BROWSER", &opts, &dev, &env, &store, &|| false, &mut |_| {});
+        let res = run(
+            "DEV_BROWSER",
+            &opts,
+            &dev,
+            &env,
+            &store,
+            &|| false,
+            &mut |_| {},
+        );
         assert_eq!(res["status"], "succeeded", "res={res}");
         let typed = dev.typed_texts.borrow();
         assert!(typed.iter().any(|text| text == "browser.user@gmail.com"));
         assert!(typed.iter().any(|text| text == "Pass4Browser!"));
-        assert!(typed.iter().any(|text| {
-            text.len() == 6 && text.chars().all(|ch| ch.is_ascii_digit())
-        }));
+        assert!(typed
+            .iter()
+            .any(|text| { text.len() == 6 && text.chars().all(|ch| ch.is_ascii_digit()) }));
     }
 
     #[test]

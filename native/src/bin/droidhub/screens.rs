@@ -52,7 +52,9 @@ fn run(
     if !matches!(stop.try_recv(), Err(mpsc::TryRecvError::Empty)) {
         return Ok(());
     }
-    let scrcpy = paths.scrcpy.ok_or("Укажите путь к scrcpy в диагностике USB")?;
+    let scrcpy = paths
+        .scrcpy
+        .ok_or("Укажите путь к scrcpy в диагностике USB")?;
     let mut cmd = Command::new(&scrcpy);
     super::tools::local(&mut cmd);
     super::tools::configure_scrcpy(&mut cmd, &scrcpy)?;

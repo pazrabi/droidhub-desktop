@@ -77,9 +77,7 @@ pub fn validate(req: &Value) -> Result<()> {
         Some("google_warmup") => {
             let account_ok = p["account_entry_id"].as_str().is_some_and(|s| {
                 s.is_empty()
-                    || (s.len() == 32
-                        && s.bytes()
-                            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+                    || (s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
             });
             let region_ok = p["region"]
                 .as_str()
@@ -102,9 +100,7 @@ pub fn validate(req: &Value) -> Result<()> {
         Some("account_warmup") => {
             let account_ok = p["account_entry_id"].as_str().is_some_and(|s| {
                 s.is_empty()
-                    || (s.len() == 32
-                        && s.bytes()
-                            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+                    || (s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
             });
             let platform_ok = p["platform"]
                 .as_str()
@@ -134,8 +130,10 @@ pub fn validate(req: &Value) -> Result<()> {
     if devices.is_empty() {
         return Err("Выберите устройство".into());
     }
-    if matches!(req["scenario"].as_str(), Some("google_warmup" | "account_warmup"))
-        && devices.len() != 1
+    if matches!(
+        req["scenario"].as_str(),
+        Some("google_warmup" | "account_warmup")
+    ) && devices.len() != 1
     {
         return Err("Для этого сценария выберите только одно устройство".into());
     }
@@ -590,10 +588,8 @@ pub(crate) fn worker(path: PathBuf, source: impl Read, mut out: impl Write) -> R
             } else if name == "settings_check" {
                 settings(false)?
             } else if name == "google_warmup" {
-                let lease = match crate::input::claim(
-                    &path.with_file_name("device-input"),
-                    serial,
-                ) {
+                let lease = match crate::input::claim(&path.with_file_name("device-input"), serial)
+                {
                     Ok(lease) => lease,
                     Err(_) => {
                         let fail_step = json!({
@@ -675,10 +671,8 @@ pub(crate) fn worker(path: PathBuf, source: impl Read, mut out: impl Write) -> R
                 }
                 result
             } else if name == "account_warmup" {
-                let lease = match crate::input::claim(
-                    &path.with_file_name("device-input"),
-                    serial,
-                ) {
+                let lease = match crate::input::claim(&path.with_file_name("device-input"), serial)
+                {
                     Ok(lease) => lease,
                     Err(_) => {
                         let fail_step = json!({
@@ -898,9 +892,7 @@ impl crate::google_warmup::WarmupDevice for AdbWarmupDevice<'_> {
             return Ok(());
         }
         let encoded = zeroize::Zeroizing::new(text.replace(' ', "%s"));
-        let timeout = (5.0 + text.chars().count() as f64 * 0.45)
-            .max(12.0)
-            .ceil() as u64;
+        let timeout = (5.0 + text.chars().count() as f64 * 0.45).max(12.0).ceil() as u64;
         let cmd = zeroize::Zeroizing::new(format!("input text {}", Device::shell_quote(&encoded)));
         self.device
             .leased_shell("input_text", &cmd, timeout, &self.lease, self.session)
@@ -922,11 +914,7 @@ impl crate::google_warmup::WarmupDevice for AdbWarmupDevice<'_> {
         )
     }
 
-    fn open_url(
-        &self,
-        url: &str,
-        package: Option<&str>,
-    ) -> std::result::Result<(), &'static str> {
+    fn open_url(&self, url: &str, package: Option<&str>) -> std::result::Result<(), &'static str> {
         if (self.stop)() {
             return Err("CANCELLED");
         }
@@ -975,24 +963,30 @@ impl crate::google_warmup::WarmupDevice for AdbWarmupDevice<'_> {
         region: &str,
         max_age_secs: i64,
     ) -> std::result::Result<(), &'static str> {
-        verify_warmup_country(&self.net_db, self.serial, region, max_age_secs, |step, arg| {
-            if (self.stop)() {
-                return Err("CANCELLED");
-            }
-            self.session.check()?;
-            let params = match arg {
-                Some(proxy) => json!({"proxy": proxy}),
-                None => Value::Null,
-            };
-            let bytes = self
-                .device
-                .read_in_session(step, &params, Some(self.session))?;
-            self.session.check()?;
-            if (self.stop)() {
-                return Err("CANCELLED");
-            }
-            Ok(bytes)
-        })
+        verify_warmup_country(
+            &self.net_db,
+            self.serial,
+            region,
+            max_age_secs,
+            |step, arg| {
+                if (self.stop)() {
+                    return Err("CANCELLED");
+                }
+                self.session.check()?;
+                let params = match arg {
+                    Some(proxy) => json!({"proxy": proxy}),
+                    None => Value::Null,
+                };
+                let bytes = self
+                    .device
+                    .read_in_session(step, &params, Some(self.session))?;
+                self.session.check()?;
+                if (self.stop)() {
+                    return Err("CANCELLED");
+                }
+                Ok(bytes)
+            },
+        )
     }
 }
 
@@ -1007,7 +1001,8 @@ impl crate::google_warmup::WarmupEnv for RuntimeWarmupEnv {
         entry_id: &str,
     ) -> std::result::Result<crate::google_warmup::AccountCredentials, &'static str> {
         use zeroize::Zeroize;
-        let mut entry = crate::vault::get(&self.vault_path, entry_id).map_err(|_| "ACCOUNT_NOT_ASSIGNED")?;
+        let mut entry =
+            crate::vault::get(&self.vault_path, entry_id).map_err(|_| "ACCOUNT_NOT_ASSIGNED")?;
         let folder_ok = matches!(
             entry["folder"].as_str(),
             Some("youtube" | "tiktok" | "instagram" | "google")
@@ -1019,18 +1014,9 @@ impl crate::google_warmup::WarmupEnv for RuntimeWarmupEnv {
                 .trim()
                 .to_owned(),
         );
-        let password = zeroize::Zeroizing::new(
-            entry["password"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned(),
-        );
-        let notes = zeroize::Zeroizing::new(
-            entry["notes"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned(),
-        );
+        let password =
+            zeroize::Zeroizing::new(entry["password"].as_str().unwrap_or_default().to_owned());
+        let notes = zeroize::Zeroizing::new(entry["notes"].as_str().unwrap_or_default().to_owned());
         if let Some(obj) = entry.as_object_mut() {
             for key in ["login", "password", "notes"] {
                 if let Some(Value::String(s)) = obj.get_mut(key) {
@@ -1069,9 +1055,7 @@ impl crate::google_warmup::WarmupEnv for RuntimeWarmupEnv {
             if now >= deadline {
                 return true;
             }
-            std::thread::sleep(
-                (deadline - now).min(std::time::Duration::from_millis(100)),
-            );
+            std::thread::sleep((deadline - now).min(std::time::Duration::from_millis(100)));
         }
     }
 
@@ -1142,7 +1126,10 @@ fn verify_warmup_country(
                     });
                 let vpn_ok = cached_vpn.is_some_and(|v| (v != 0) == vpn);
                 let proxy_ok = match observed.as_deref() {
-                    Some(obs) => !cached_proxy.is_empty() && cached_proxy == obs || profile.mode == "http_proxy" && profile.endpoint.as_str() == obs,
+                    Some(obs) => {
+                        !cached_proxy.is_empty() && cached_proxy == obs
+                            || profile.mode == "http_proxy" && profile.endpoint.as_str() == obs
+                    }
                     None => cached_proxy.is_empty(),
                 };
                 if fresh && last_error.is_empty() && vpn_ok && proxy_ok {
@@ -1671,11 +1658,12 @@ fn google_warmup_validation_and_network_verify_work() {
     });
     assert_eq!(res_mismatch, Err("NETWORK_COUNTRY_MISMATCH"));
 
-    let res_foreign = verify_warmup_country(&net_db, "A", "ANY_FOREIGN", 300, |step, _| match step {
-        "network" => Ok(net_ok.clone()),
-        "proxy_settings" => Ok(proxy_off.clone()),
-        _ => panic!("unexpected probe"),
-    });
+    let res_foreign =
+        verify_warmup_country(&net_db, "A", "ANY_FOREIGN", 300, |step, _| match step {
+            "network" => Ok(net_ok.clone()),
+            "proxy_settings" => Ok(proxy_off.clone()),
+            _ => panic!("unexpected probe"),
+        });
     assert!(res_foreign.is_ok());
     assert!(!country_matches("RU", "ANY_FOREIGN"));
     assert!(country_matches("DE", "ANY_FOREIGN"));

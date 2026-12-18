@@ -189,7 +189,14 @@ impl<'a> Device<'a> {
         lease: &crate::input::Lease,
         session: &Session,
     ) -> Probe<()> {
-        self.leased_shell_checked(action, command.to_owned(), timeout_secs, false, lease, session)
+        self.leased_shell_checked(
+            action,
+            command.to_owned(),
+            timeout_secs,
+            false,
+            lease,
+            session,
+        )
     }
     #[cfg(feature = "eframe")]
     fn manual_claimed(

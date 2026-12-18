@@ -1289,4 +1289,14 @@ mod tests {
             .unwrap();
         assert_eq!(version, "2.1.0");
     }
+
+    #[test]
+    fn corrupt_sqlite_file_fails_closed_without_overwriting() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("corrupt.sqlite3");
+        let garbage = b"not a valid sqlite database header!!";
+        std::fs::write(&path, garbage).unwrap();
+        assert!(Journal::open(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), garbage);
+    }
 }

@@ -416,8 +416,8 @@ impl PlanStore {
             }
             Err(_) => return Err(PlanError::Store(READ_ERROR.to_owned())),
         };
-        let value: serde_json::Value = serde_json::from_str(&raw)
-            .map_err(|_| PlanError::Store(READ_ERROR.to_owned()))?;
+        let value: serde_json::Value =
+            serde_json::from_str(&raw).map_err(|_| PlanError::Store(READ_ERROR.to_owned()))?;
         let object = value
             .as_object()
             .ok_or_else(|| PlanError::Store(FORMAT_ERROR.to_owned()))?;
@@ -439,8 +439,7 @@ impl PlanStore {
     fn write_all(&self, plans: &BTreeMap<String, PlanRecord>) -> Result<(), PlanError> {
         let bytes = serde_json::to_vec_pretty(plans)
             .map_err(|_| PlanError::Store(SAVE_ERROR.to_owned()))?;
-        write_atomic(&self.path, &bytes)
-            .map_err(|_| PlanError::Store(SAVE_ERROR.to_owned()))
+        write_atomic(&self.path, &bytes).map_err(|_| PlanError::Store(SAVE_ERROR.to_owned()))
     }
 
     fn lock(&self) -> Result<File, PlanError> {
@@ -492,10 +491,7 @@ impl PlanStore {
             if matches!(plan.status.as_str(), "completed" | "cancelled") {
                 continue;
             }
-            if account.is_empty()
-                || plan.device_id.is_empty()
-                || plan.target_days == 0
-            {
+            if account.is_empty() || plan.device_id.is_empty() || plan.target_days == 0 {
                 return Err(INVALID_ERROR.to_owned());
             }
             if plan.completed_days < plan.target_days {
@@ -521,9 +517,7 @@ impl PlanStore {
         force_session: bool,
         today: Option<&str>,
     ) -> Result<(u32, DayWarmupRule, bool), PlanError> {
-        let today_str = today
-            .map(str::to_owned)
-            .unwrap_or_else(today_string);
+        let today_str = today.map(str::to_owned).unwrap_or_else(today_string);
         self.with_edit(|plans| {
             let needs_new = match plans.get(account_entry_id) {
                 None => true,
@@ -598,9 +592,7 @@ impl PlanStore {
         tg_notify: bool,
         today: Option<&str>,
     ) -> Result<PlanRecord, String> {
-        let today_str = today
-            .map(str::to_owned)
-            .unwrap_or_else(today_string);
+        let today_str = today.map(str::to_owned).unwrap_or_else(today_string);
         let now_utc = Utc::now();
         let now_iso = now_rfc3339(now_utc);
         let mut recorded = self
@@ -701,15 +693,13 @@ impl PlanStore {
         today: Option<&str>,
     ) -> Result<Vec<PlanRecord>, String> {
         let current = now_utc.unwrap_or_else(Utc::now);
-        let today_str = today
-            .map(str::to_owned)
-            .unwrap_or_else(|| {
-                current
-                    .with_timezone(&Local)
-                    .date_naive()
-                    .format("%Y-%m-%d")
-                    .to_string()
-            });
+        let today_str = today.map(str::to_owned).unwrap_or_else(|| {
+            current
+                .with_timezone(&Local)
+                .date_naive()
+                .format("%Y-%m-%d")
+                .to_string()
+        });
         let mut due = Vec::new();
         for plan in self.unfinished()? {
             if plan.paused || !plan.auto_continue {
@@ -882,20 +872,29 @@ mod tests {
 
         let day2 = get_day_rule(2, 30);
         assert_eq!(day2.phase, "search_and_news");
-        assert_eq!((day2.search_count, day2.scroll_cycles, day2.session_minutes), (4, 4, 7));
+        assert_eq!(
+            (day2.search_count, day2.scroll_cycles, day2.session_minutes),
+            (4, 4, 7)
+        );
         assert!(day2.visit_news && !day2.visit_youtube && !day2.visit_maps);
         assert_eq!(get_day_rule(3, 30).phase, "search_and_news");
 
         let day4 = get_day_rule(4, 30);
         assert_eq!(day4.phase, "multi_service");
-        assert_eq!((day4.search_count, day4.scroll_cycles, day4.session_minutes), (4, 5, 10));
+        assert_eq!(
+            (day4.search_count, day4.scroll_cycles, day4.session_minutes),
+            (4, 5, 10)
+        );
         assert!(day4.visit_news && day4.visit_youtube && day4.visit_maps);
         assert!(!day4.visit_gmail && !day4.visit_play_store);
         assert_eq!(get_day_rule(5, 30).phase, "multi_service");
 
         let day6 = get_day_rule(6, 30);
         assert_eq!(day6.phase, "trust_building");
-        assert_eq!((day6.search_count, day6.scroll_cycles, day6.session_minutes), (6, 6, 12));
+        assert_eq!(
+            (day6.search_count, day6.scroll_cycles, day6.session_minutes),
+            (6, 6, 12)
+        );
         assert!(day6.visit_gmail && !day6.visit_play_store);
         let day14 = get_day_rule(14, 30);
         assert_eq!(day14.day, 14);
@@ -903,7 +902,14 @@ mod tests {
 
         let day15 = get_day_rule(15, 30);
         assert_eq!(day15.phase, "long_term_retention");
-        assert_eq!((day15.search_count, day15.scroll_cycles, day15.session_minutes), (6, 6, 14));
+        assert_eq!(
+            (
+                day15.search_count,
+                day15.scroll_cycles,
+                day15.session_minutes
+            ),
+            (6, 6, 14)
+        );
         assert!(day15.visit_gmail && day15.visit_play_store);
 
         for day in 1..=30 {
@@ -1315,10 +1321,9 @@ mod tests {
         assert!(!checkpoint.resumed);
         assert!(DateTime::parse_from_rfc3339(&checkpoint.created_at).is_ok());
 
-        let raw: Value = serde_json::from_slice(
-            &std::fs::read(checkpoint_path(&nested, device)).unwrap(),
-        )
-        .unwrap();
+        let raw: Value =
+            serde_json::from_slice(&std::fs::read(checkpoint_path(&nested, device)).unwrap())
+                .unwrap();
         for key in [
             "device_id",
             "account_login",

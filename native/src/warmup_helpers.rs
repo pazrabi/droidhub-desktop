@@ -50,9 +50,7 @@ pub fn extract_totp_secret(text: &str) -> Option<Zeroizing<String>> {
             .collect::<String>()
             .to_uppercase();
         let compact_len = compact.chars().count();
-        if (16..=64).contains(&compact_len)
-            && compact.chars().all(is_base32_upper)
-        {
+        if (16..=64).contains(&compact_len) && compact.chars().all(is_base32_upper) {
             return Some(Zeroizing::new(compact));
         }
         if let Some(candidate) = find_totp_candidate(cleaned_line) {
@@ -161,8 +159,7 @@ fn sha1_process(state: &mut [u32; 5], block: &[u8]) {
             (words[index - 3] ^ words[index - 8] ^ words[index - 14] ^ words[index - 16])
                 .rotate_left(1);
     }
-    let (mut a, mut b, mut c, mut d, mut e) =
-        (state[0], state[1], state[2], state[3], state[4]);
+    let (mut a, mut b, mut c, mut d, mut e) = (state[0], state[1], state[2], state[3], state[4]);
     for (index, &word) in words.iter().enumerate() {
         let (f, k) = match index {
             0..=19 => ((b & c) | ((!b) & d), 0x5A82_7999),
@@ -311,11 +308,7 @@ fn skip_whitespace(chars: &[char], index: &mut usize) {
     }
 }
 
-fn match_google_account(
-    chars: &[char],
-    start: usize,
-    kind: &[char],
-) -> Option<(String, usize)> {
+fn match_google_account(chars: &[char], start: usize, kind: &[char]) -> Option<(String, usize)> {
     let mut index = start + "Account".chars().count();
     skip_whitespace(chars, &mut index);
     if chars.get(index) != Some(&'{') {
@@ -324,7 +317,9 @@ fn match_google_account(
     index += 1;
     skip_whitespace(chars, &mut index);
     let name_prefix: Vec<char> = "name=".chars().collect();
-    if index + name_prefix.len() > chars.len() || chars[index..index + name_prefix.len()] != name_prefix[..] {
+    if index + name_prefix.len() > chars.len()
+        || chars[index..index + name_prefix.len()] != name_prefix[..]
+    {
         return None;
     }
     index += name_prefix.len();
@@ -379,9 +374,7 @@ pub fn detect_other_google_emails(xml_text: &str, target_email: &str) -> Vec<Str
     let n = chars.len();
     let mut others = Vec::new();
     let mut seen: Vec<String> = Vec::new();
-    let is_local = |c: char| {
-        c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '-')
-    };
+    let is_local = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '-');
     let mut index = 0;
     while index < n {
         let boundary_before = if index == 0 {
@@ -405,8 +398,8 @@ pub fn detect_other_google_emails(xml_text: &str, target_email: &str) -> Vec<Str
                     None
                 };
                 if let Some(end) = domain_end {
-                    let boundary_after = end == n
-                        || is_word_char(chars[end - 1]) != is_word_char(chars[end]);
+                    let boundary_after =
+                        end == n || is_word_char(chars[end - 1]) != is_word_char(chars[end]);
                     if boundary_after {
                         let found: String = chars[start..end].iter().collect();
                         let normalized = found.to_lowercase();
@@ -430,9 +423,7 @@ pub fn parse_screen_dimensions(wm_size_output: &str) -> (u32, u32) {
     let bytes = wm_size_output.as_bytes();
     let mut index = 0;
     while index < bytes.len() {
-        if bytes[index].is_ascii_digit()
-            && (index == 0 || !bytes[index - 1].is_ascii_digit())
-        {
+        if bytes[index].is_ascii_digit() && (index == 0 || !bytes[index - 1].is_ascii_digit()) {
             let start = index;
             let mut after_x = index;
             while after_x < bytes.len() && bytes[after_x].is_ascii_digit() {
@@ -610,9 +601,8 @@ fn scan_node_attributes(inner: &str) -> BTreeMap<String, String> {
             {
                 let quote = bytes[key_end + 1];
                 let value_start = key_end + 2;
-                if let Some(relative_end) = bytes[value_start..]
-                    .iter()
-                    .position(|&byte| byte == quote)
+                if let Some(relative_end) =
+                    bytes[value_start..].iter().position(|&byte| byte == quote)
                 {
                     let value_end = value_start + relative_end;
                     let key = &inner[key_start..key_end];
@@ -642,9 +632,7 @@ fn fallback_scan_ui_nodes(xml_text: &str) -> Vec<BTreeMap<String, String>> {
                 .next()
                 .is_some_and(is_word_char);
             if !next_is_word {
-                if let Some(relative_gt) = bytes[after_name..]
-                    .iter()
-                    .position(|&byte| byte == b'>')
+                if let Some(relative_gt) = bytes[after_name..].iter().position(|&byte| byte == b'>')
                 {
                     let gt = after_name + relative_gt;
                     let attrs = scan_node_attributes(&xml_text[after_name..gt]);
@@ -700,9 +688,9 @@ pub fn find_action_button(xml_text: &str, keywords: &[&str]) -> Option<(u32, u32
         if attrs.get("enabled").map(String::as_str) == Some("false") {
             continue;
         }
-        let Some((x1, y1, x2, y2)) = parse_bounds(
-            attrs.get("bounds").map(String::as_str).unwrap_or(""),
-        ) else {
+        let Some((x1, y1, x2, y2)) =
+            parse_bounds(attrs.get("bounds").map(String::as_str).unwrap_or(""))
+        else {
             continue;
         };
         let text = attrs
@@ -749,9 +737,9 @@ pub fn extract_content_edit_texts(xml_text: &str, screen_h: u32) -> Vec<(u32, u3
         if !class.contains("edittext") {
             continue;
         }
-        let Some((x1, y1, x2, y2)) = parse_bounds(
-            attrs.get("bounds").map(String::as_str).unwrap_or(""),
-        ) else {
+        let Some((x1, y1, x2, y2)) =
+            parse_bounds(attrs.get("bounds").map(String::as_str).unwrap_or(""))
+        else {
             continue;
         };
         if y2 <= 220 {
@@ -761,9 +749,15 @@ pub fn extract_content_edit_texts(xml_text: &str, screen_h: u32) -> Vec<(u32, u3
             .get("resource-id")
             .map(|value| value.to_lowercase())
             .unwrap_or_default();
-        if ["url_bar", "location_bar", "search_box", "toolbar", "omnibox"]
-            .iter()
-            .any(|ignored| resource_id.contains(ignored))
+        if [
+            "url_bar",
+            "location_bar",
+            "search_box",
+            "toolbar",
+            "omnibox",
+        ]
+        .iter()
+        .any(|ignored| resource_id.contains(ignored))
         {
             continue;
         }
@@ -955,18 +949,21 @@ mod tests {
             parse_screen_dimensions("Physical size: 1080x2400\nOverride size: 720x1600\n"),
             (1080, 2400)
         );
-        assert_eq!(parse_screen_dimensions("Physical size: 0x2400"), (720, 1600));
-        assert_eq!(parse_screen_dimensions("Physical size: 1080X2400"), (720, 1600));
+        assert_eq!(
+            parse_screen_dimensions("Physical size: 0x2400"),
+            (720, 1600)
+        );
+        assert_eq!(
+            parse_screen_dimensions("Physical size: 1080X2400"),
+            (720, 1600)
+        );
         assert_eq!(parse_screen_dimensions("ошибка"), (720, 1600));
         assert_eq!(parse_screen_dimensions(""), (720, 1600));
     }
 
     #[test]
     fn bounds_are_parsed_strictly() {
-        assert_eq!(
-            parse_bounds("  [10,20][30,40]  "),
-            Some((10, 20, 30, 40))
-        );
+        assert_eq!(parse_bounds("  [10,20][30,40]  "), Some((10, 20, 30, 40)));
         assert_eq!(parse_bounds("[10,20][10,40]"), None);
         assert_eq!(parse_bounds("[10,20][30,20]"), None);
         assert_eq!(parse_bounds("[10,20][30,40]x"), None);
@@ -976,7 +973,8 @@ mod tests {
 
     #[test]
     fn ui_nodes_decode_entities_and_fallback_on_truncated_xml() {
-        let xml = r#"<hierarchy><node text="A &amp; B &lt;C&gt;" bounds="[0,0][10,10]" /></hierarchy>"#;
+        let xml =
+            r#"<hierarchy><node text="A &amp; B &lt;C&gt;" bounds="[0,0][10,10]" /></hierarchy>"#;
         let nodes = iter_ui_nodes(xml);
         assert_eq!(nodes.len(), 1);
         assert_eq!(nodes[0].get("text").map(String::as_str), Some("A & B <C>"));
@@ -1041,13 +1039,19 @@ mod tests {
             <node index="0" text="Далее" resource-id="" class="android.widget.Button" content-desc="" enabled="true" bounds="[504,1392][680,1448]" />
         </hierarchy>"#;
         assert_eq!(extract_content_edit_texts(real_xml, 1600), vec![(360, 681)]);
-        assert_eq!(find_action_button(real_xml, &["Далее", "Next"]), Some((592, 1420)));
+        assert_eq!(
+            find_action_button(real_xml, &["Далее", "Next"]),
+            Some((592, 1420))
+        );
     }
 
     #[test]
     fn url_encode_query_matches_quote_plus() {
         assert_eq!(url_encode_query("hello world"), "hello+world");
-        assert_eq!(url_encode_query("Привет мир"), "%D0%9F%D1%80%D0%B8%D0%B2%D0%B5%D1%82+%D0%BC%D0%B8%D1%80");
+        assert_eq!(
+            url_encode_query("Привет мир"),
+            "%D0%9F%D1%80%D0%B8%D0%B2%D0%B5%D1%82+%D0%BC%D0%B8%D1%80"
+        );
         assert_eq!(url_encode_query("a+b&c/d?e=f"), "a%2Bb%26c%2Fd%3Fe%3Df");
         assert_eq!(url_encode_query("_.-~AZaz09"), "_.-~AZaz09");
         assert_eq!(url_encode_query("é"), "%C3%A9");

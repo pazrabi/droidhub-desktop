@@ -541,21 +541,35 @@ fn settings_preview_keeps_usb_visible_and_does_not_copy_paths() {
 fn gateway_opens_from_settings_without_leaving_dialog_behind() {
     let ctx = egui::Context::default();
     let mut park = Park::default();
-    let mut dialogs = Dialogs { open: true, ..Default::default() };
+    let mut dialogs = Dialogs {
+        open: true,
+        ..Default::default()
+    };
     let mut draw = |events| {
-        ctx.run(egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280., 900.))),
-            events,
-            ..Default::default()
-        }, |ctx| dialogs.show(ctx, &mut park, false))
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280., 900.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| dialogs.show(ctx, &mut park, false),
+        )
     };
     draw(vec![]);
     draw(vec![]);
-    let pos = draw(vec![]).shapes.iter().find_map(|s| match &s.shape {
-        egui::Shape::Text(t) if t.galley.text() == "Шлюз стенда…" =>
-            Some(t.pos + t.galley.size() * 0.5),
-        _ => None,
-    }).expect("gateway shortcut");
+    let pos = draw(vec![])
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Шлюз стенда…" => {
+                Some(t.pos + t.galley.size() * 0.5)
+            }
+            _ => None,
+        })
+        .expect("gateway shortcut");
     draw(vec![egui::Event::PointerMoved(pos)]);
     for pressed in [true, false] {
         draw(vec![egui::Event::PointerButton {

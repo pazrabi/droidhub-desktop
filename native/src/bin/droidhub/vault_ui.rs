@@ -438,6 +438,12 @@ impl Editor {
                             {
                                 ui.add_enabled(false, egui::Button::new(label));
                             }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.add_enabled(false, egui::Button::new("Удалить"));
+                                },
+                            );
                         });
                     }
                 })

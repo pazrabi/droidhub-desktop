@@ -69,23 +69,10 @@ const SEARCH_TOPICS: &[&str] = &[
     "музыкальные новинки",
 ];
 
-const LOGIN_NEXT_BUTTONS: &[&str] = &[
-    "Далее",
-    "Next",
-    "Продолжить",
-    "Continue",
-    "Вход",
-    "Войти",
-];
+const LOGIN_NEXT_BUTTONS: &[&str] = &["Далее", "Next", "Продолжить", "Continue", "Вход", "Войти"];
 
-const PASSWORD_NEXT_BUTTONS: &[&str] = &[
-    "Далее",
-    "Next",
-    "Войти",
-    "Sign in",
-    "Log in",
-    "Продолжить",
-];
+const PASSWORD_NEXT_BUTTONS: &[&str] =
+    &["Далее", "Next", "Войти", "Sign in", "Log in", "Продолжить"];
 
 pub fn platform_package(platform: &str) -> &str {
     match platform {
@@ -346,43 +333,65 @@ pub fn run(
         return build("cancelled", None, None, true, &steps, last_ok_step);
     }
 
-    let mut record = |step_id: &'static str, outcome: Result<bool, &'static str>| -> Result<(), Value> {
-        if cancelled() {
-            return Err(build("cancelled", Some(step_id), None, true, &steps, last_ok_step));
-        }
-        match outcome {
-            Ok(true) => {
-                let entry = json!({"id": step_id, "status": "succeeded"});
-                on_step(&entry);
-                steps.push(entry);
-                last_ok_step = Some(step_id);
-                Ok(())
-            }
-            Ok(false) => {
-                if cancelled() {
-                    return Err(build("cancelled", Some(step_id), None, true, &steps, last_ok_step));
-                }
-                let entry = json!({"id": step_id, "status": "failed"});
-                on_step(&entry);
-                steps.push(entry);
-                Err(build("failed", Some(step_id), None, true, &steps, last_ok_step))
-            }
-            Err(code) => {
-                let safe_retry = !is_unsafe_retry_code(code);
-                let entry = json!({"id": step_id, "status": "failed", "code": code});
-                on_step(&entry);
-                steps.push(entry);
-                Err(build(
-                    "failed",
+    let mut record =
+        |step_id: &'static str, outcome: Result<bool, &'static str>| -> Result<(), Value> {
+            if cancelled() {
+                return Err(build(
+                    "cancelled",
                     Some(step_id),
-                    Some(code),
-                    safe_retry,
+                    None,
+                    true,
                     &steps,
                     last_ok_step,
-                ))
+                ));
             }
-        }
-    };
+            match outcome {
+                Ok(true) => {
+                    let entry = json!({"id": step_id, "status": "succeeded"});
+                    on_step(&entry);
+                    steps.push(entry);
+                    last_ok_step = Some(step_id);
+                    Ok(())
+                }
+                Ok(false) => {
+                    if cancelled() {
+                        return Err(build(
+                            "cancelled",
+                            Some(step_id),
+                            None,
+                            true,
+                            &steps,
+                            last_ok_step,
+                        ));
+                    }
+                    let entry = json!({"id": step_id, "status": "failed"});
+                    on_step(&entry);
+                    steps.push(entry);
+                    Err(build(
+                        "failed",
+                        Some(step_id),
+                        None,
+                        true,
+                        &steps,
+                        last_ok_step,
+                    ))
+                }
+                Err(code) => {
+                    let safe_retry = !is_unsafe_retry_code(code);
+                    let entry = json!({"id": step_id, "status": "failed", "code": code});
+                    on_step(&entry);
+                    steps.push(entry);
+                    Err(build(
+                        "failed",
+                        Some(step_id),
+                        Some(code),
+                        safe_retry,
+                        &steps,
+                        last_ok_step,
+                    ))
+                }
+            }
+        };
 
     // 1. Transport check
     if let Err(res) = record(STEP_TRANSPORT, dev.check_transport().map(|()| true)) {
@@ -392,13 +401,16 @@ pub fn run(
     // 1.5. Network country preflight (optional)
     let required_country = options.required_country.trim();
     if !required_country.is_empty() {
-        let net_res = dev.check_network(required_country, 300).map(|()| true).map_err(|code| {
-            if is_unsafe_retry_code(code) {
-                code
-            } else {
-                NETWORK_COUNTRY_MISMATCH
-            }
-        });
+        let net_res = dev
+            .check_network(required_country, 300)
+            .map(|()| true)
+            .map_err(|code| {
+                if is_unsafe_retry_code(code) {
+                    code
+                } else {
+                    NETWORK_COUNTRY_MISMATCH
+                }
+            });
         if let Err(res) = record(STEP_NETWORK_PREFLIGHT, net_res) {
             return res;
         }
@@ -480,7 +492,14 @@ pub fn run(
     }
 
     if cancelled() || !env.sleep(3.0, cancelled) {
-        return build("cancelled", Some(STEP_AUTH), None, true, &steps, last_ok_step);
+        return build(
+            "cancelled",
+            Some(STEP_AUTH),
+            None,
+            true,
+            &steps,
+            last_ok_step,
+        );
     }
 
     // 4. Authentication
@@ -503,9 +522,9 @@ pub fn run(
 
     // 5. Behavioral warmup cycles
     let cycles = options.duration_cycles.clamp(1, 100);
-    let seed = device_id
-        .bytes()
-        .fold(env.now_secs().to_bits(), |acc, b| acc.wrapping_mul(31).wrapping_add(b as u64));
+    let seed = device_id.bytes().fold(env.now_secs().to_bits(), |acc, b| {
+        acc.wrapping_mul(31).wrapping_add(b as u64)
+    });
     let mut rng = Rng::new(seed);
 
     let warmup_outcome = (|| -> Result<bool, &'static str> {
@@ -597,7 +616,14 @@ pub fn run(
         return res;
     }
 
-    build("succeeded", Some(STEP_WARMUP), None, true, &steps, last_ok_step)
+    build(
+        "succeeded",
+        Some(STEP_WARMUP),
+        None,
+        true,
+        &steps,
+        last_ok_step,
+    )
 }
 
 #[cfg(test)]
@@ -769,7 +795,9 @@ mod tests {
         assert!(actions.iter().any(|a| a == "network:ANY_FOREIGN"));
         assert!(actions.iter().any(|a| a == "text:user@example.com"));
         assert!(actions.iter().any(|a| a == "text:secret123"));
-        assert!(actions.iter().any(|a| a.starts_with("url:https://www.google.com/search?q=")));
+        assert!(actions
+            .iter()
+            .any(|a| a.starts_with("url:https://www.google.com/search?q=")));
         assert_eq!(dev.swipes.get(), 4);
     }
 
