@@ -51,7 +51,14 @@ fn rejects_missing_empty_wrong_and_oversize_servers_without_adb() {
     assert!(!verified_server(&file));
 }
 
+pub const MAX_TYPED: usize = 300;
+
 pub enum Input {
+    Typed(Zeroizing<String>),
+    Edit {
+        code: u8,
+        shift: bool,
+    },
     Paste(String),
     Copy {
         cut: bool,
@@ -87,14 +94,32 @@ impl Input {
                     "copy"
                 }
             }
-            Self::SelectAll => {
+            Self::Typed(text) => {
+                if text.is_empty() || text.len() > MAX_TYPED || text.chars().any(char::is_control) {
+                    return Err("INVALID_TEXT");
+                }
+                b.push(1);
+                b.extend((text.len() as u32).to_be_bytes());
+                b.extend(text.as_bytes());
+                "text"
+            }
+            Self::SelectAll | Self::Edit { .. } => {
+                let (code, meta, kind) = match self {
+                    Self::SelectAll => (29u32, 0x1000u32, "select_all"),
+                    Self::Edit { code, shift }
+                        if matches!(code, 19..=22 | 61 | 66 | 67 | 92 | 93 | 112 | 122 | 123) =>
+                    {
+                        (u32::from(code), u32::from(shift), "key")
+                    }
+                    _ => return Err("INVALID_KEY"),
+                };
                 for action in [0, 1] {
                     b.extend([0, action]);
-                    b.extend(29u32.to_be_bytes());
+                    b.extend(code.to_be_bytes());
                     b.extend(0u32.to_be_bytes());
-                    b.extend(0x1000u32.to_be_bytes());
+                    b.extend(meta.to_be_bytes());
                 }
-                "select_all"
+                kind
             }
             Self::Scroll {
                 point: (x, y),
@@ -426,6 +451,13 @@ mod tests {
             video.write_all(&[0, 42]).unwrap();
             let (mut ctrl, second) = next();
             assert_eq!(service, second);
+            let mut typed = [0; 7];
+            ctrl.read_exact(&mut typed).unwrap();
+            assert_eq!(typed, [1, 0, 0, 0, 2, 0xd0, 0xaf]);
+            let mut keys = [0; 28];
+            ctrl.read_exact(&mut keys).unwrap();
+            assert_eq!(&keys[..14], &[0, 0, 0, 0, 0, 22, 0, 0, 0, 0, 0, 0, 0, 1]);
+            assert_eq!(&keys[14..], &[0, 1, 0, 0, 0, 22, 0, 0, 0, 0, 0, 0, 0, 1]);
             let mut b = [0; 2];
             ctrl.read_exact(&mut b).unwrap();
             assert_eq!(b, [8, 1]);
@@ -445,6 +477,22 @@ mod tests {
         let dir = temp.path().join("input");
         let (other, _keep) = session();
         assert_eq!(c.send(Input::SelectAll, &dir, &other).unwrap_err(), CHANGED);
+        assert!(c
+            .send(Input::Typed(Zeroizing::new("Я".into())), &dir, &guard)
+            .unwrap()
+            .is_none());
+        assert!(c
+            .send(
+                Input::Edit {
+                    code: 22,
+                    shift: true
+                },
+                &dir,
+                &guard
+            )
+            .unwrap()
+            .is_none());
+        assert!(crate::input::pending(&dir, "TEST1").unwrap().is_none());
         let text = c
             .send(Input::Copy { cut: false }, &dir, &guard)
             .unwrap()
@@ -457,5 +505,31 @@ mod tests {
         assert!(c.send(Input::SelectAll, &dir, &guard).is_err());
         assert!(crate::input::pending(&dir, "TEST1").unwrap().is_some());
         fixture.join().unwrap();
+    }
+}
+
+#[test]
+fn edit_keys_and_text_match_the_desktop_wire_format() {
+    let (kind, bytes) = Input::Edit {
+        code: 21,
+        shift: true,
+    }
+    .packet()
+    .unwrap();
+    assert_eq!(kind, "key");
+    assert_eq!(&bytes[..14], &[0, 0, 0, 0, 0, 21, 0, 0, 0, 0, 0, 0, 0, 1]);
+    assert_eq!(&bytes[14..], &[0, 1, 0, 0, 0, 21, 0, 0, 0, 0, 0, 0, 0, 1]);
+    assert!(Input::Edit {
+        code: 26,
+        shift: false
+    }
+    .packet()
+    .is_err());
+    let (kind, bytes) = Input::Typed(Zeroizing::new("Я🙂".into())).packet().unwrap();
+    assert_eq!(kind, "text");
+    assert_eq!(&bytes[..5], &[1, 0, 0, 0, 6]);
+    assert_eq!(&bytes[5..], "Я🙂".as_bytes());
+    for text in [String::new(), "x\ny".into(), "я".repeat(MAX_TYPED / 2 + 1)] {
+        assert!(Input::Typed(Zeroizing::new(text)).packet().is_err());
     }
 }

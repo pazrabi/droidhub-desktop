@@ -71,7 +71,11 @@ impl Inspector {
             return None;
         }
         self.active = self.active.min(slots.len() - 1);
-        for (binding, v) in slots.iter_mut() {
+        for (index, (binding, v)) in slots.iter_mut().enumerate() {
+            if index != self.active {
+                v.canvas_focus = None;
+                v.keyboard.clear();
+            }
             v.update_frame(ui, binding);
             fallback_to_frames(v);
             v.poll_command(ui);
@@ -296,7 +300,7 @@ impl Inspector {
                             }
                             return;
                         };
-                        if v.control().is_some(){ui.small("scrcpy · Unicode и прокрутка");}
+                        if v.control().is_some(){ui.small("scrcpy · клавиатура и прокрутка").on_hover_text("Нажмите на экран телефона для ввода. Shift со стрелками выделяет текст. Escape снимает фокус.");}
                         ui.add_enabled_ui(v.texture.is_some(), |ui| v.save_controls(ui));
                         if ui
                             .add_enabled(
@@ -322,9 +326,10 @@ impl Inspector {
                                 ui.selectable_value(&mut v.live, true, "Видео");
                             });
                         });
+                        let label = if v.control().is_some() {"Нажатия, свайпы и клавиатура"} else {"Нажатия и свайпы на этом экране"};
                         ui.add_enabled(
                             v.texture.is_some(),
-                            egui::Checkbox::new(&mut v.taps, "Нажатия и свайпы на этом экране"),
+                            egui::Checkbox::new(&mut v.taps, label),
                         ).on_hover_text("Правый щелчок — Назад. После щелчка по экрану ⌘V или Ctrl+V вставляет текст только на этот телефон.");
                     });
             });

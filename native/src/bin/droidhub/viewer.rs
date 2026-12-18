@@ -6,7 +6,12 @@
 use droidhub_core::usb::inspector::{Control, Input, MAX_PASTE};
 use droidhub_core::usb::{Device, Manual, Session};
 use eframe::egui::{self, Color32, RichText, TextureOptions};
-type CommandReply = (u64, String, Option<zeroize::Zeroizing<String>>);
+struct CommandReply {
+    generation: u64,
+    success: bool,
+    text: String,
+    copy: Option<zeroize::Zeroizing<String>>,
+}
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
@@ -70,7 +75,8 @@ pub struct Viewer {
     link: String,
     package: String,
     taps: bool,
-    canvas_focused: bool,
+    canvas_focus: Option<egui::Id>,
+    keyboard: Keyboard,
     pending_scroll: egui::Vec2,
     drag: Option<Gesture>,
     notice: String,
@@ -175,6 +181,13 @@ impl Viewer {
         }
     }
 
+    fn release_input(&mut self) {
+        self.canvas_focus = None;
+        self.keyboard.clear();
+        self.pending_scroll = egui::Vec2::ZERO;
+        self.drag = None;
+    }
+
     fn clear_frame(&mut self) {
         self.frame_at = None;
         self.pixels = None;
@@ -185,9 +198,7 @@ impl Viewer {
         self.link.clear();
         self.package.clear();
         self.taps = false;
-        self.canvas_focused = false;
-        self.pending_scroll = egui::Vec2::ZERO;
-        self.drag = None;
+        self.release_input();
         self.texture = None;
         self.png.clear();
         self.guard = None;
@@ -195,6 +206,7 @@ impl Viewer {
     }
 
     fn start(&mut self) {
+        self.release_input();
         if !self.live && self.request_tx.is_none() {
             let (request_tx, requests) = mpsc::sync_channel::<Request>(1);
             let (replies, reply_rx) = mpsc::channel::<Reply>();
@@ -407,6 +419,7 @@ impl Viewer {
                 &super::history::storage_dir().join("device-input"),
                 &guard,
             );
+            let success = result.is_ok();
             let (notice, copy) = match result {
                 Ok(copy) => (String::new(), copy),
                 Err("INPUT_OUTCOME_UNKNOWN") => (
@@ -415,7 +428,12 @@ impl Viewer {
                 ),
                 Err(_) => ("Не удалось передать команду scrcpy.".into(), None),
             };
-            let _ = tx.send((generation, notice, copy));
+            let _ = tx.send(CommandReply {
+                generation,
+                success,
+                text: notice,
+                copy,
+            });
             if let Some(ctx) = repaint {
                 ctx.request_repaint();
             }
@@ -447,6 +465,7 @@ impl Viewer {
                 &super::history::storage_dir().join("device-input"),
                 &guard,
             );
+            let success = outcome.is_ok();
             let text = match outcome {
                 Ok(()) => "Команда выполнена".into(),
                 Err("INPUT_OUTCOME_UNKNOWN") => {
@@ -461,16 +480,28 @@ impl Viewer {
                 Err("INVALID_URL") => "Укажите HTTP или HTTPS без логина и пароля".into(),
                 Err(e) => format!("Ошибка USB · {e}"),
             };
-            let _ = tx.send((generation, text, None));
+            let _ = tx.send(CommandReply {
+                generation,
+                success,
+                text,
+                copy: None,
+            });
         });
     }
     fn poll_command(&mut self, ui: &mut egui::Ui) {
         if let Some(rx) = &self.action {
             match rx.try_recv() {
-                Ok((generation, text, copy)) => {
+                Ok(CommandReply {
+                    generation,
+                    success,
+                    text,
+                    copy,
+                }) => {
                     if generation == self.generation {
                         if let Some(value) = copy {
-                            if self.canvas_focused
+                            if self
+                                .canvas_focus
+                                .is_some_and(|id| ui.memory(|m| m.has_focus(id)))
                                 && self.taps
                                 && ui.input(|i| i.focused && !i.pointer.any_pressed())
                                 && !egui::Popup::is_any_open(ui.ctx())
@@ -481,12 +512,18 @@ impl Viewer {
                                 ui.ctx().copy_text(value.to_string());
                             }
                         }
+                        if !success {
+                            self.keyboard.clear();
+                            self.pending_scroll = egui::Vec2::ZERO;
+                        }
                         self.notice = text
                     }
                     self.action = None
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.action = None;
+                    self.keyboard.clear();
+                    self.pending_scroll = egui::Vec2::ZERO;
                     self.notice = "Команда прервана".into()
                 }
                 Err(_) => ui.ctx().request_repaint_after(POLL_INTERVAL),
@@ -517,10 +554,12 @@ impl Viewer {
                     }
                 }
             });
-            ui.checkbox(
-                &mut self.taps,
-                "Передавать нажатия и свайпы по кадру на выбранный телефон",
-            );
+            let label = if self.control().is_some() {
+                "Передавать нажатия, свайпы и ввод с клавиатуры на выбранный телефон"
+            } else {
+                "Передавать нажатия и свайпы по кадру на выбранный телефон"
+            };
+            ui.checkbox(&mut self.taps, label);
             ui.collapsing("Текст, ссылки и приложения", |ui| {
                 ui.horizontal(|ui| {
                     ui.add(
@@ -605,10 +644,12 @@ impl Viewer {
             ui.colored_label(Color32::LIGHT_RED, message(code));
         }
         if selected.is_empty() {
+            self.release_input();
             ui.weak("Устройство не выбрано.");
             return;
         }
         let Some(texture) = self.texture.as_ref() else {
+            self.release_input();
             if self.started {
                 ui.weak("Ожидание кадра…");
             } else {
@@ -617,7 +658,7 @@ impl Viewer {
             return;
         };
         let Some(rect) = preview_rect(ui.available_rect_before_wrap(), texture.size_vec2()) else {
-            self.drag = None;
+            self.release_input();
             return;
         };
         let response = ui.put(
@@ -630,15 +671,62 @@ impl Viewer {
                     egui::Sense::hover()
                 }),
         );
-        if !active || !self.taps || !response.has_focus() {
-            self.canvas_focused = false;
+        let available = self.taps
+            && ui.input(|i| i.focused)
+            && !egui::Popup::is_any_open(ui.ctx())
+            && ui.memory(|m| m.top_modal_layer().is_none())
+            && self.guard.as_ref().is_some_and(|g| g.check().is_ok());
+        if !available || !active || !response.has_focus() || self.canvas_focus != Some(response.id)
+        {
+            self.canvas_focus = None;
+            self.keyboard.clear();
         }
-        if self.taps && active && response.clicked_by(egui::PointerButton::Primary) {
+        if !available {
+            self.release_input();
+            return;
+        }
+        if active && response.clicked_by(egui::PointerButton::Primary) {
             response.request_focus();
-            self.canvas_focused = true;
+            self.canvas_focus = Some(response.id);
         }
-        if self.taps
-            && response.hovered()
+        let focused = self.canvas_focus == Some(response.id);
+        let keys = focused
+            && !response.gained_focus()
+            && !response.dragged()
+            && !ui.input(|i| {
+                i.pointer.any_down() || i.pointer.any_pressed() || i.pointer.any_released()
+            })
+            && self.drag.is_none();
+        if focused && self.control().is_some() {
+            ui.memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    response.id,
+                    egui::EventFilter {
+                        tab: true,
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                        escape: false,
+                    },
+                )
+            });
+            if keys {
+                if !ui.input_mut(|i| self.keyboard.collect(&mut i.events)) {
+                    self.notice = "Ввод прерван. Проверьте текст на телефоне.".into();
+                    return;
+                }
+                if self.action.is_none() {
+                    if let Some(input) = self.keyboard.0.pop_front() {
+                        self.send_control(input);
+                        return;
+                    }
+                }
+            } else {
+                self.keyboard.clear();
+            }
+        } else {
+            self.keyboard.clear();
+        }
+        if response.hovered()
             && self.control().is_some()
             && !response.dragged()
             && self.drag.is_none()
@@ -649,10 +737,7 @@ impl Viewer {
         } else {
             self.pending_scroll = egui::Vec2::ZERO;
         }
-        if !self.taps
-            || self.action.is_some()
-            || !self.guard.as_ref().is_some_and(|g| g.check().is_ok())
-        {
+        if self.action.is_some() {
             self.drag = None;
             return;
         }
@@ -661,21 +746,7 @@ impl Viewer {
             self.send(Manual::Key(4));
             return;
         }
-        if self.canvas_focused
-            && response.has_focus()
-            && !response.gained_focus()
-            && !egui::Popup::is_any_open(ui.ctx())
-            && ui.memory(|m| m.top_modal_layer().is_none())
-            && !response.dragged()
-            && !response.clicked()
-            && self.drag.is_none()
-        {
-            if self.control().is_some() {
-                if let Some(input) = ui.input_mut(|i| canvas_shortcut(&mut i.events)) {
-                    self.send_control(input);
-                    return;
-                }
-            }
+        if keys && self.control().is_none() {
             if let Some(event) = ui.input_mut(|i| take_paste(&mut i.events)) {
                 match event {
                     Ok(text) => self.send(Manual::Text(text)),
@@ -748,7 +819,7 @@ impl Viewer {
                     ));
                 }
             }
-        } else if response.clicked() {
+        } else if response.clicked_by(egui::PointerButton::Primary) {
             if let Some((x, y)) = end {
                 self.send(Manual::Tap(x, y))
             }
@@ -862,7 +933,9 @@ fn target_size(width: u32, height: u32, limit: u32) -> (u32, u32) {
 
 fn message(code: &'static str) -> &'static str {
     match code {
-        "INSPECTOR_SERVER_INVALID" => "Сервер scrcpy изменился или недоступен. Проверьте его в настройках.",
+        "INSPECTOR_SERVER_INVALID" => {
+            "Сервер scrcpy изменился или недоступен. Проверьте его в настройках."
+        }
         "FFMPEG_MISSING" => "FFmpeg не найден. Укажите DROIDHUB_FFMPEG_PATH или выберите «Кадры».",
         "VIDEO_FAILED" => {
             "Видеопоток прерван. Проверьте поддержку screenrecord и FFmpeg или выберите «Кадры»."
@@ -1664,24 +1737,102 @@ fn save_png(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+fn edit_code(key: egui::Key) -> Option<u8> {
+    use egui::Key::*;
+    Some(match key {
+        Backspace => 67,
+        Delete => 112,
+        Enter => 66,
+        Tab => 61,
+        ArrowLeft => 21,
+        ArrowRight => 22,
+        ArrowUp => 19,
+        ArrowDown => 20,
+        Home => 122,
+        End => 123,
+        PageUp => 92,
+        PageDown => 93,
+        _ => return None,
+    })
+}
+
 fn canvas_shortcut(events: &mut Vec<egui::Event>) -> Option<Input> {
-    let i = events.iter().position(|e| match e {
+    let i = events.iter().position(|event| match event {
         egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) => true,
+        egui::Event::Text(text) => !text.is_empty() && !text.chars().any(char::is_control),
         egui::Event::Key {
-            key: egui::Key::A,
+            key,
             modifiers,
             pressed: true,
-            repeat: false,
+            repeat,
             ..
-        } => modifiers.command || modifiers.ctrl,
+        } => {
+            if modifiers.command || modifiers.ctrl || modifiers.mac_cmd {
+                *key == egui::Key::A && !repeat && !modifiers.alt && !modifiers.shift
+            } else {
+                !modifiers.alt && edit_code(*key).is_some()
+            }
+        }
         _ => false,
     })?;
     Some(match events.remove(i) {
         egui::Event::Copy => Input::Copy { cut: false },
         egui::Event::Cut => Input::Copy { cut: true },
-        egui::Event::Paste(s) => Input::Paste(s),
-        _ => Input::SelectAll,
+        egui::Event::Paste(text) => Input::Paste(text),
+        egui::Event::Text(text) => Input::Typed(zeroize::Zeroizing::new(text)),
+        egui::Event::Key {
+            key: egui::Key::A, ..
+        } => Input::SelectAll,
+        egui::Event::Key { key, modifiers, .. } => Input::Edit {
+            code: edit_code(key)?,
+            shift: modifiers.shift,
+        },
+        _ => unreachable!(),
     })
+}
+
+// Serialize quick keystrokes while the previous USB command is journalled.
+#[derive(Default)]
+struct Keyboard(std::collections::VecDeque<Input>);
+impl Keyboard {
+    fn clear(&mut self) {
+        use zeroize::Zeroize;
+        for action in self.0.drain(..) {
+            if let Input::Paste(mut text) = action {
+                text.zeroize();
+            }
+        }
+    }
+    fn collect(&mut self, events: &mut Vec<egui::Event>) -> bool {
+        const LIMIT: usize = 32;
+        use droidhub_core::usb::inspector::MAX_TYPED;
+        while let Some(action) = canvas_shortcut(events) {
+            if let Input::Typed(text) = &action {
+                if let Some(Input::Typed(last)) = self.0.back_mut() {
+                    if last.len() + text.len() <= MAX_TYPED {
+                        last.push_str(text);
+                        continue;
+                    }
+                }
+            }
+            let invalid = match &action {
+                Input::Typed(s) => s.len() > MAX_TYPED,
+                Input::Paste(s) => s.is_empty() || s.len() > MAX_PASTE,
+                _ => false,
+            };
+            self.0.push_back(action);
+            if invalid || self.0.len() > LIMIT {
+                self.clear();
+                return false;
+            }
+        }
+        true
+    }
+}
+impl Drop for Keyboard {
+    fn drop(&mut self) {
+        self.clear();
+    }
 }
 
 fn scroll_delta(events: &mut Vec<egui::Event>) -> Option<(f32, f32)> {
@@ -2159,4 +2310,119 @@ fn scrcpy_shortcuts_route_unicode_and_consume_only_one_action() {
         Some(Input::Copy { cut: true })
     ));
     assert!(events.is_empty());
+}
+
+#[cfg(test)]
+mod canvas_keyboard_tests {
+    use super::*;
+    use egui::{Event, Key, Modifiers};
+    fn key(key: Key, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn typed_text_is_ordered_with_shortcuts_and_shift_navigation() {
+        let mut events = vec![
+            Event::Text("A".into()),
+            Event::Text("б".into()),
+            key(Key::ArrowLeft, Modifiers::SHIFT),
+            Event::Copy,
+            key(Key::Backspace, Modifiers::NONE),
+            Event::Paste("🙂".into()),
+        ];
+        let mut queue = Keyboard::default();
+        assert!(queue.collect(&mut events));
+        assert!(events.is_empty());
+        assert!(matches!(queue.0.pop_front(),Some(Input::Typed(text)) if *text=="Aб"));
+        assert!(matches!(
+            queue.0.pop_front(),
+            Some(Input::Edit {
+                code: 21,
+                shift: true
+            })
+        ));
+        assert!(matches!(
+            queue.0.pop_front(),
+            Some(Input::Copy { cut: false })
+        ));
+        assert!(matches!(
+            queue.0.pop_front(),
+            Some(Input::Edit {
+                code: 67,
+                shift: false
+            })
+        ));
+        assert!(matches!(queue.0.pop_front(),Some(Input::Paste(text)) if text=="🙂"));
+        assert!(queue.0.is_empty());
+    }
+
+    #[test]
+    fn edit_mapping_preserves_local_shortcuts() {
+        use Key::*;
+        for (k, code) in [
+            (Backspace, 67),
+            (Delete, 112),
+            (Enter, 66),
+            (Tab, 61),
+            (ArrowLeft, 21),
+            (ArrowRight, 22),
+            (ArrowUp, 19),
+            (ArrowDown, 20),
+            (Home, 122),
+            (End, 123),
+            (PageUp, 92),
+            (PageDown, 93),
+        ] {
+            assert_eq!(edit_code(k), Some(code));
+            let mut local = vec![
+                key(k, Modifiers::CTRL),
+                key(k, Modifiers::ALT),
+                key(Escape, Modifiers::NONE),
+            ];
+            assert!(canvas_shortcut(&mut local).is_none());
+            assert_eq!(local.len(), 3);
+        }
+    }
+
+    #[test]
+    fn queued_keyboard_is_discarded_on_reconnect_and_command_failure() {
+        let mut v = Viewer::default();
+        v.select("A".into(), "1".into());
+        v.canvas_focus = Some(egui::Id::new("canvas"));
+        v.pending_scroll = egui::vec2(1., 2.);
+        assert!(v.keyboard.collect(&mut vec![Event::Text("first".into())]));
+        v.select("A".into(), "2".into());
+        assert!(v.keyboard.0.is_empty() && v.canvas_focus.is_none());
+        assert_eq!(v.pending_scroll, egui::Vec2::ZERO);
+        assert!(v.keyboard.collect(&mut vec![Event::Text("second".into())]));
+        let (tx, rx) = mpsc::channel();
+        v.action = Some(rx);
+        tx.send(CommandReply {
+            generation: v.generation,
+            success: false,
+            text: String::new(),
+            copy: None,
+        })
+        .unwrap();
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| v.poll_command(ui));
+        });
+        assert!(v.keyboard.0.is_empty() && v.action.is_none());
+    }
+
+    #[test]
+    fn queue_rejects_overflow_and_drops_partial_input() {
+        let mut keyboard = Keyboard::default();
+        assert!(!keyboard.collect(&mut vec![key(Key::Enter, Modifiers::NONE); 33]));
+        assert!(keyboard.0.is_empty());
+        assert!(!keyboard.collect(&mut vec![Event::Copy, Event::Text("x".repeat(301))]));
+        assert!(keyboard.0.is_empty());
+    }
 }
