@@ -692,3 +692,6 @@ fn vless_is_sent_only_to_v2box_as_a_single_argument() {
 #[cfg(feature = "eframe")]
 #[path = "v2box.rs"]
 mod v2box;
+
+#[cfg(feature = "eframe")]
+pub mod inspector;

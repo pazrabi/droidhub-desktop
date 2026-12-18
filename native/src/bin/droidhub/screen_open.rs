@@ -76,7 +76,29 @@ fn plan(
     (targets, message)
 }
 
+fn inspector_title(names: &[String]) -> String {
+    match names {
+        [] => "Экран телефона".into(),
+        [one] => format!("Управление: {one}"),
+        _ => format!("Управление ({}): {}", names.len(), names.join(" | ")),
+    }
+}
+
 impl Opening {
+    fn restart_slots(&mut self) {
+        let targets = self.slots.iter().flat_map(|(t, _)| t.clone()).collect();
+        self.embed(targets);
+    }
+
+    fn prune_slots(&mut self, rows: &[Value]) {
+        for i in (0..self.slots.len()).rev() {
+            if !self.slots[i].0.iter().all(|(s, t)| valid(rows, s, t)) {
+                self.slots.remove(i);
+                self.inspector.remove(i);
+            }
+        }
+    }
+
     fn notify(&mut self, text: String) {
         self.notice = (!text.is_empty()).then(|| (text, Instant::now()));
     }
@@ -194,13 +216,7 @@ impl Park {
         if !state.has_slots() {
             return false;
         }
-        let before = state.slots.len();
-        state
-            .slots
-            .retain(|(target, _)| target.iter().all(|(s, t)| valid(&self.rows, s, t)));
-        if state.slots.len() != before {
-            state.inspector = Default::default();
-        }
+        state.prune_slots(&self.rows);
         if let Some(since) = state.handoff {
             let mut blocked = Vec::new();
             state.slots.retain(|(target, _)| {
@@ -239,18 +255,42 @@ impl Park {
             return true;
         }
         let org = self.organizer.as_ref().unwrap();
+        let names: Vec<_> = state
+            .slots
+            .iter()
+            .flat_map(|(targets, _)| targets.keys())
+            .map(|serial| {
+                let alias = org.alias(serial);
+                if alias.is_empty() {
+                    serial.clone()
+                } else {
+                    alias
+                }
+            })
+            .collect();
         let mut close = false;
         let mut external = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.heading("Экран телефона");
-            close = ui.button("Закрыть экраны").clicked();
-            external = ui
-                .add_enabled(
-                    self.tools.paths.scrcpy.is_some(),
-                    egui::Button::new("Отдельные окна"),
-                )
-                .on_disabled_hover_text("Укажите путь к scrcpy в настройках")
-                .clicked();
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                close = ui.button("Закрыть экраны").clicked();
+                external = ui
+                    .add_enabled(
+                        self.tools.paths.scrcpy.is_some(),
+                        egui::Button::new("Отдельные окна").frame(false),
+                    )
+                    .on_disabled_hover_text("Укажите путь к scrcpy в настройках")
+                    .clicked();
+                let title = inspector_title(&names);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&title).font(super::chrome::bold(ui, 23.)),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(title);
+                });
+            });
         });
         if close {
             state.leave();
@@ -270,13 +310,16 @@ impl Park {
             state.external = targets;
             return true;
         }
-        if let Some(index) = state.inspector.show(ui, &mut state.slots, |s| org.alias(s)) {
+        if let Some(index) = state.inspector.show(ui, &mut state.slots, &names) {
             state.slots.remove(index);
             state.inspector.remove(index);
             if state.slots.is_empty() {
                 state.leave();
                 self.page = 0;
             }
+        } else if state.inspector.take_restart() {
+            state.restart_slots();
+            ui.ctx().request_repaint();
         }
         true
     }
@@ -426,4 +469,44 @@ fn pending_scrcpy_prevents_duplicate_inspector_without_changing_marks() {
     assert_eq!(park.page, 0);
     assert_eq!(park.selected.get("unrelated").unwrap(), "2");
     assert!(park.screens.active("Q", "1"));
+}
+
+#[test]
+fn inspector_title_preserves_the_slot_order() {
+    assert_eq!(inspector_title(&["Один".into()]), "Управление: Один");
+    assert_eq!(
+        inspector_title(&["Б".into(), "A".into()]),
+        "Управление (2): Б | A"
+    );
+}
+
+#[test]
+fn disconnected_slot_is_removed_without_rebinding_to_new_transport() {
+    let mut state = Opening::default();
+    state.embed(vec![("A".into(), "1".into()), ("B".into(), "2".into())]);
+    state.prune_slots(&[
+        serde_json::json!({"serial":"A","transport":"3","usb":"1","status":"ready"}),
+        serde_json::json!({"serial":"B","transport":"2","usb":"2","status":"ready"}),
+    ]);
+    assert_eq!(state.slots.len(), 1);
+    assert_eq!(state.slots[0].0["B"], "2");
+}
+
+#[test]
+fn restarting_the_inspector_preserves_slot_order_and_waits_for_old_streams() {
+    let mut state = Opening::default();
+    let targets = vec![("B".to_string(), "2".to_string()), ("A".into(), "1".into())];
+    state.embed(targets.clone());
+    state.handoff = None;
+    state.restart_slots();
+    assert!(state.handoff.is_some());
+    assert_eq!(state.count(), 2);
+    assert_eq!(
+        state
+            .slots
+            .iter()
+            .flat_map(|(t, _)| t.clone())
+            .collect::<Vec<_>>(),
+        targets
+    );
 }

@@ -1,13 +1,12 @@
 //! Живой предпросмотр экрана выбранного USB-устройства.
 //!
-//! Кадр забирается через `droidhub_core::usb::Device::read_in_session`
-//! и декодируется в фоновом потоке. Захват не начинается без явного
-//! «Запустить». Одновременно в работе не больше одного кадра, частота
-//! около одного кадра в секунду. При смене устройства/транспорта старые
-//! кадры отбрасываются, при ошибке предпросмотр останавливается.
+//! Инспектор открывает видео и при сбое декодера переключается на снимки.
+//! При смене устройства или транспорта отбрасываем прежний кадр и жесты.
 
+use droidhub_core::usb::inspector::{Control, Input, MAX_PASTE};
 use droidhub_core::usb::{Device, Manual, Session};
 use eframe::egui::{self, Color32, RichText, TextureOptions};
+type CommandReply = (u64, String, Option<zeroize::Zeroizing<String>>);
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
@@ -71,9 +70,11 @@ pub struct Viewer {
     link: String,
     package: String,
     taps: bool,
+    canvas_focused: bool,
+    pending_scroll: egui::Vec2,
     drag: Option<Gesture>,
     notice: String,
-    action: Option<Receiver<(u64, String)>>,
+    action: Option<Receiver<CommandReply>>,
     serial: Option<String>,
     transport: Option<String>,
     /// Поколение выбора: ответы с чужим токеном отбрасываются.
@@ -91,6 +92,7 @@ pub struct Viewer {
 impl Viewer {
     pub(super) fn opened() -> Self {
         let mut viewer = Self::default();
+        viewer.live = true;
         viewer.start();
         viewer
     }
@@ -109,7 +111,7 @@ impl Viewer {
         self.controls(ui, selected);
         self.inspector(ui);
         self.schedule();
-        self.preview(ui, selected);
+        self.preview(ui, selected, true);
         if self.started {
             ui.ctx().request_repaint_after(POLL_INTERVAL);
         }
@@ -183,6 +185,8 @@ impl Viewer {
         self.link.clear();
         self.package.clear();
         self.taps = false;
+        self.canvas_focused = false;
+        self.pending_scroll = egui::Vec2::ZERO;
         self.drag = None;
         self.texture = None;
         self.png.clear();
@@ -376,7 +380,54 @@ impl Viewer {
         }
     }
 
+    fn control(&self) -> Option<Arc<Control>> {
+        self.stream.as_ref()?.control()
+    }
+    fn accepts(&self, text: &str) -> bool {
+        if self.control().is_some() {
+            !text.is_empty() && text.len() <= MAX_PASTE
+        } else {
+            droidhub_core::usb::valid_text(text)
+        }
+    }
+    fn send_control(&mut self, input: Input) {
+        if self.action.is_some() {
+            return;
+        }
+        let (Some(c), Some(guard)) = (self.control(), self.guard.clone()) else {
+            return;
+        };
+        let generation = self.generation;
+        let (tx, rx) = mpsc::channel();
+        self.action = Some(rx);
+        let repaint = self.stream.as_ref().map(|s| s.repaint_context());
+        std::thread::spawn(move || {
+            let result = c.send(
+                input,
+                &super::history::storage_dir().join("device-input"),
+                &guard,
+            );
+            let (notice, copy) = match result {
+                Ok(copy) => (String::new(), copy),
+                Err("INPUT_OUTCOME_UNKNOWN") => (
+                    "Проверьте результат на телефоне и журнал ввода.".into(),
+                    None,
+                ),
+                Err(_) => ("Не удалось передать команду scrcpy.".into(), None),
+            };
+            let _ = tx.send((generation, notice, copy));
+            if let Some(ctx) = repaint {
+                ctx.request_repaint();
+            }
+        });
+    }
     fn send(&mut self, command: Manual) {
+        if self.control().is_some() {
+            if let Manual::Text(text) = command {
+                self.send_control(Input::Paste(text));
+                return;
+            }
+        }
         if self.action.is_some() {
             return;
         }
@@ -410,14 +461,26 @@ impl Viewer {
                 Err("INVALID_URL") => "Укажите HTTP или HTTPS без логина и пароля".into(),
                 Err(e) => format!("Ошибка USB · {e}"),
             };
-            let _ = tx.send((generation, text));
+            let _ = tx.send((generation, text, None));
         });
     }
     fn poll_command(&mut self, ui: &mut egui::Ui) {
         if let Some(rx) = &self.action {
             match rx.try_recv() {
-                Ok((generation, text)) => {
+                Ok((generation, text, copy)) => {
                     if generation == self.generation {
+                        if let Some(value) = copy {
+                            if self.canvas_focused
+                                && self.taps
+                                && ui.input(|i| i.focused && !i.pointer.any_pressed())
+                                && !egui::Popup::is_any_open(ui.ctx())
+                                && ui.memory(|m| m.top_modal_layer().is_none())
+                                && self.guard.as_ref().is_some_and(|g| g.check().is_ok())
+                                && self.texture.is_some()
+                            {
+                                ui.ctx().copy_text(value.to_string());
+                            }
+                        }
                         self.notice = text
                     }
                     self.action = None
@@ -536,7 +599,7 @@ impl Viewer {
             }
         });
     }
-    fn preview(&mut self, ui: &mut egui::Ui, selected: &BTreeMap<String, String>) {
+    fn preview(&mut self, ui: &mut egui::Ui, selected: &BTreeMap<String, String>, active: bool) {
         ui.separator();
         if let Some(code) = self.error {
             ui.colored_label(Color32::LIGHT_RED, message(code));
@@ -553,26 +616,73 @@ impl Viewer {
             }
             return;
         };
-        let size = texture.size_vec2();
-        let available = ui.available_size();
-        let scale = if available.x > 1.0 && available.y > 1.0 {
-            (available.x / size.x).min(available.y / size.y).min(1.0)
-        } else {
-            1.0
+        let Some(rect) = preview_rect(ui.available_rect_before_wrap(), texture.size_vec2()) else {
+            self.drag = None;
+            return;
         };
-        let target = egui::vec2((size.x * scale).max(1.0), (size.y * scale).max(1.0));
-        let response = ui.add(
+        let response = ui.put(
+            rect,
             egui::Image::new(egui::load::SizedTexture::from_handle(texture))
-                .fit_to_exact_size(target)
+                .fit_to_exact_size(rect.size())
                 .sense(if self.taps {
                     egui::Sense::click_and_drag()
                 } else {
                     egui::Sense::hover()
                 }),
         );
-        if !self.taps || self.action.is_some() {
+        if !active || !self.taps || !response.has_focus() {
+            self.canvas_focused = false;
+        }
+        if self.taps && active && response.clicked_by(egui::PointerButton::Primary) {
+            response.request_focus();
+            self.canvas_focused = true;
+        }
+        if self.taps
+            && response.hovered()
+            && self.control().is_some()
+            && !response.dragged()
+            && self.drag.is_none()
+        {
+            if let Some((x, y)) = ui.input_mut(|i| scroll_delta(&mut i.events)) {
+                self.pending_scroll += egui::vec2(x, y);
+            }
+        } else {
+            self.pending_scroll = egui::Vec2::ZERO;
+        }
+        if !self.taps
+            || self.action.is_some()
+            || !self.guard.as_ref().is_some_and(|g| g.check().is_ok())
+        {
             self.drag = None;
             return;
+        }
+        if response.secondary_clicked() {
+            self.drag = None;
+            self.send(Manual::Key(4));
+            return;
+        }
+        if self.canvas_focused
+            && response.has_focus()
+            && !response.gained_focus()
+            && !egui::Popup::is_any_open(ui.ctx())
+            && ui.memory(|m| m.top_modal_layer().is_none())
+            && !response.dragged()
+            && !response.clicked()
+            && self.drag.is_none()
+        {
+            if self.control().is_some() {
+                if let Some(input) = ui.input_mut(|i| canvas_shortcut(&mut i.events)) {
+                    self.send_control(input);
+                    return;
+                }
+            }
+            if let Some(event) = ui.input_mut(|i| take_paste(&mut i.events)) {
+                match event {
+                    Ok(text) => self.send(Manual::Text(text)),
+                    Err(()) => self.notice = "Вставка недоступна. Допустимо до 512 печатных ASCII-символов без апострофа и %s.".into(),
+                }
+                return;
+            }
         }
         let Ok(size) = self
             .pixels
@@ -581,7 +691,27 @@ impl Viewer {
         else {
             return;
         };
-        if response.drag_started() {
+        if response.hovered()
+            && self.control().is_some()
+            && !response.dragged()
+            && self.drag.is_none()
+        {
+            if let Some(point) = response
+                .hover_pos()
+                .and_then(|p| map_point(response.rect, p, size))
+            {
+                if self.pending_scroll != egui::Vec2::ZERO {
+                    let d = std::mem::take(&mut self.pending_scroll);
+                    self.send_control(Input::Scroll {
+                        point,
+                        size,
+                        delta: (d.x, d.y),
+                    });
+                    return;
+                }
+            }
+        }
+        if response.drag_started_by(egui::PointerButton::Primary) {
             self.drag = None;
             if let Some(start) = ui
                 .input(|i| i.pointer.press_origin())
@@ -598,10 +728,15 @@ impl Viewer {
                 }
             }
         }
-        let end = response
-            .interact_pointer_pos()
-            .and_then(|p| map_point(response.rect, p, size));
-        if response.drag_stopped() {
+        let end = response.interact_pointer_pos().and_then(|p| {
+            gesture_endpoint(
+                response.rect,
+                p,
+                size,
+                response.drag_stopped() && self.drag.is_some(),
+            )
+        });
+        if response.drag_stopped_by(egui::PointerButton::Primary) {
             if let (Some(d), Some((x, y))) = (self.drag.take(), end) {
                 if d.rect == response.rect && d.size == size && d.guard.check().is_ok() {
                     self.send(Manual::Swipe(
@@ -1528,6 +1663,152 @@ fn save_png(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+fn canvas_shortcut(events: &mut Vec<egui::Event>) -> Option<Input> {
+    let i = events.iter().position(|e| match e {
+        egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) => true,
+        egui::Event::Key {
+            key: egui::Key::A,
+            modifiers,
+            pressed: true,
+            repeat: false,
+            ..
+        } => modifiers.command || modifiers.ctrl,
+        _ => false,
+    })?;
+    Some(match events.remove(i) {
+        egui::Event::Copy => Input::Copy { cut: false },
+        egui::Event::Cut => Input::Copy { cut: true },
+        egui::Event::Paste(s) => Input::Paste(s),
+        _ => Input::SelectAll,
+    })
+}
+
+fn scroll_delta(events: &mut Vec<egui::Event>) -> Option<(f32, f32)> {
+    let mut sum = egui::Vec2::ZERO;
+    events.retain(|e| {
+        let egui::Event::MouseWheel {
+            unit,
+            delta,
+            modifiers,
+        } = e
+        else {
+            return true;
+        };
+        if modifiers.command || modifiers.ctrl || modifiers.alt || !delta.is_finite() {
+            return true;
+        }
+        let mut d = *delta;
+        if modifiers.shift && d.x == 0. {
+            d = egui::vec2(d.y, 0.);
+        }
+        sum += match unit {
+            egui::MouseWheelUnit::Point => egui::vec2(-d.x / 40., d.y / 80.),
+            egui::MouseWheelUnit::Line => egui::vec2(-d.x, d.y) * 0.8,
+            egui::MouseWheelUnit::Page => egui::vec2(-d.x, d.y),
+        };
+        false
+    });
+    (sum != egui::Vec2::ZERO).then_some((sum.x, sum.y))
+}
+
+fn take_paste(events: &mut Vec<egui::Event>) -> Option<Result<String, ()>> {
+    let index = events
+        .iter()
+        .position(|e| matches!(e, egui::Event::Paste(_)))?;
+    let egui::Event::Paste(text) = events.remove(index) else {
+        unreachable!()
+    };
+    Some(if droidhub_core::usb::valid_text(&text) {
+        Ok(text)
+    } else {
+        Err(())
+    })
+}
+
+fn gesture_endpoint(
+    rect: egui::Rect,
+    pos: egui::Pos2,
+    size: (u32, u32),
+    dragging: bool,
+) -> Option<(u32, u32)> {
+    if !rect.is_positive() || !pos.is_finite() {
+        return None;
+    }
+    map_point(rect, if dragging { rect.clamp(pos) } else { pos }, size)
+}
+
+#[test]
+fn canvas_paste_preserves_other_events_and_rejects_unsupported_text_whole() {
+    let mut events = vec![
+        egui::Event::Copy,
+        egui::Event::Paste("one two".into()),
+        egui::Event::Cut,
+    ];
+    assert_eq!(take_paste(&mut events), Some(Ok("one two".into())));
+    assert!(matches!(
+        events.as_slice(),
+        [egui::Event::Copy, egui::Event::Cut]
+    ));
+    assert!(take_paste(&mut events).is_none());
+    for text in ["", "hello\nworld", "Привет", "a%s", "a'b"] {
+        assert_eq!(
+            take_paste(&mut vec![egui::Event::Paste(text.into())]),
+            Some(Err(()))
+        );
+    }
+}
+
+#[test]
+fn only_a_swipe_started_on_canvas_can_end_outside_the_frame() {
+    let rect = egui::Rect::from_min_size(egui::pos2(10., 20.), egui::vec2(100., 200.));
+    for (point, expected) in [
+        (egui::pos2(-5., 120.), (0, 1000)),
+        (egui::pos2(160., 300.), (999, 1999)),
+        (egui::pos2(60., 0.), (500, 0)),
+    ] {
+        assert_eq!(
+            gesture_endpoint(rect, point, (1000, 2000), true),
+            Some(expected)
+        );
+        assert_eq!(gesture_endpoint(rect, point, (1000, 2000), false), None);
+    }
+}
+
+fn preview_rect(area: egui::Rect, size: egui::Vec2) -> Option<egui::Rect> {
+    if !area.is_positive() || !area.is_finite() || size.x <= 0. || size.y <= 0. {
+        return None;
+    }
+    let scale = (area.width() / size.x).min(area.height() / size.y);
+    Some(egui::Rect::from_center_size(area.center(), size * scale))
+}
+
+#[test]
+fn preview_centers_both_orientations_and_ignores_letterbox_input() {
+    let area = egui::Rect::from_min_size(egui::pos2(22., 18.), egui::vec2(600., 400.));
+    for (size, expected, outside) in [
+        (
+            egui::vec2(180., 360.),
+            egui::vec2(200., 400.),
+            area.left_center(),
+        ),
+        (
+            egui::vec2(1920., 960.),
+            egui::vec2(600., 300.),
+            area.center_top(),
+        ),
+    ] {
+        let rect = preview_rect(area, size).unwrap();
+        assert_eq!(rect.center(), area.center());
+        assert!((rect.size() - expected).length() < 0.001);
+        assert_eq!(map_point(rect, outside, (1080, 1920)), None);
+        assert_eq!(
+            map_point(rect, area.center(), (1080, 1920)),
+            Some((540, 960))
+        );
+    }
+    assert!(preview_rect(egui::Rect::NOTHING, egui::vec2(100., 100.)).is_none());
+}
+
 fn map_point(rect: egui::Rect, pos: egui::Pos2, (w, h): (u32, u32)) -> Option<(u32, u32)> {
     if !rect.contains(pos) || !rect.is_positive() || w == 0 || h == 0 {
         return None;
@@ -1843,3 +2124,38 @@ impl Wall {
 #[path = "inspector.rs"]
 mod inspector;
 pub(super) use inspector::Inspector;
+
+#[test]
+fn trackpad_preserves_axes_and_leaves_zoom_to_the_app() {
+    let wheel = |x, y, modifiers| egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(x, y),
+        modifiers,
+    };
+    let mut events = vec![
+        wheel(-10., 0., egui::Modifiers::NONE),
+        wheel(0., 20., egui::Modifiers::NONE),
+        wheel(0., 50., egui::Modifiers::COMMAND),
+    ];
+    assert_eq!(scroll_delta(&mut events), Some((0.25, 0.25)));
+    assert_eq!(events.len(), 1);
+    assert!(scroll_delta(&mut events).is_none());
+}
+#[test]
+fn scrcpy_shortcuts_route_unicode_and_consume_only_one_action() {
+    let mut events = vec![
+        egui::Event::Paste("Тест 👋".into()),
+        egui::Event::Copy,
+        egui::Event::Cut,
+    ];
+    assert!(matches!(canvas_shortcut(&mut events),Some(Input::Paste(s)) if s=="Тест 👋"));
+    assert!(matches!(
+        canvas_shortcut(&mut events),
+        Some(Input::Copy { cut: false })
+    ));
+    assert!(matches!(
+        canvas_shortcut(&mut events),
+        Some(Input::Copy { cut: true })
+    ));
+    assert!(events.is_empty());
+}

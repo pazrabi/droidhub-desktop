@@ -140,7 +140,10 @@ pub(super) fn active(serial: &str) -> bool {
     STREAMS.lock().unwrap().contains_key(serial)
 }
 
+type Channel = Arc<Mutex<Option<Arc<droidhub_core::usb::inspector::Control>>>>;
 pub struct Stream {
+    repaint: egui::Context,
+    channel: Channel,
     slot: Slot,
     stop: mpsc::Sender<()>,
     worker: Option<thread::JoinHandle<()>>,
@@ -157,18 +160,29 @@ impl Stream {
         let send = slot.clone();
         let (stop, rx) = mpsc::channel();
         let registration = Registration::new(&serial);
+        let channel = Channel::default();
+        let worker_channel = channel.clone();
+        let repaint = ctx.clone();
         let worker = thread::spawn(move || {
             let _registration = registration;
-            if let Err(e) = run(&serial, &tid, &send, &rx, &ctx, tile) {
+            if let Err(e) = run(&serial, &tid, &send, &rx, &ctx, tile, &worker_channel) {
                 *send.lock().unwrap() = Some(Err(e));
                 ctx.request_repaint();
             }
         });
         Self {
+            repaint,
+            channel,
             slot,
             stop,
             worker: Some(worker),
         }
+    }
+    pub fn repaint_context(&self) -> egui::Context {
+        self.repaint.clone()
+    }
+    pub fn control(&self) -> Option<Arc<droidhub_core::usb::inspector::Control>> {
+        self.channel.lock().ok()?.clone()
     }
     pub fn take(&self) -> Option<Output> {
         self.slot.lock().unwrap().take()
@@ -176,6 +190,9 @@ impl Stream {
 }
 impl Drop for Stream {
     fn drop(&mut self) {
+        if let Some(control) = self.control() {
+            control.close();
+        }
         let _ = self.stop.send(());
         if let Some(worker) = self.worker.take() {
             thread::spawn(move || {
@@ -191,6 +208,7 @@ fn run(
     rx: &mpsc::Receiver<()>,
     ctx: &egui::Context,
     tile: bool,
+    channel: &Channel,
 ) -> Result<()> {
     let path = super::tools::resolve(
         "ffmpeg",
@@ -205,8 +223,17 @@ fn run(
         if !matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)) {
             return Ok(());
         }
+        let server = std::env::var_os("DROIDHUB_INSPECTOR_SERVER");
+        let controlled = !tile && server.is_some();
         let mut socket = if tile {
             device.tile_stream(&session)?
+        } else if let Some(server) = server {
+            let (socket, control) =
+                device.inspector(session.clone(), Path::new(&server), || {
+                    !matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty))
+                })?;
+            *channel.lock().unwrap() = Some(control);
+            socket
         } else {
             device.video_stream(&session)?
         };
@@ -255,9 +282,9 @@ fn run(
             }
             if reader.is_finished()
                 || pump.is_finished()
-                || start.elapsed() > Duration::from_secs(185)
+                || (!controlled && start.elapsed() > Duration::from_secs(185))
             {
-                break if start.elapsed() >= Duration::from_secs(170) {
+                break if !controlled && start.elapsed() >= Duration::from_secs(170) {
                     Ok(true)
                 } else {
                     Err("VIDEO_FAILED")

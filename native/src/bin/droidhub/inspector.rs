@@ -10,6 +10,22 @@ pub(crate) struct Inspector {
     text: String,
     url: String,
     power: bool,
+    restart: bool,
+}
+
+fn slot_title(name: &str, serial: &str) -> String {
+    if name == serial {
+        return name.into();
+    }
+    let offset = serial.char_indices().rev().nth(3).map_or(0, |(at, _)| at);
+    format!("{name} ({})", &serial[offset..])
+}
+
+#[test]
+fn similar_phone_names_use_only_the_serial_suffix() {
+    assert_eq!(slot_title("Pixel", "ABCDE1234"), "Pixel (1234)");
+    assert_eq!(slot_title("Pixel", "ABC"), "Pixel (ABC)");
+    assert_eq!(slot_title("ABC", "ABC"), "ABC");
 }
 
 fn ready(viewer: &Viewer) -> bool {
@@ -19,7 +35,20 @@ fn ready(viewer: &Viewer) -> bool {
         && viewer.action.is_none()
 }
 
+fn fallback_to_frames(v: &mut Viewer) {
+    // Only decoder failures permit a fallback. USB identity errors must stop capture.
+    if v.live && !v.started && matches!(v.error, Some("FFMPEG_MISSING" | "VIDEO_FAILED")) {
+        v.live = false;
+        v.start();
+        v.notice = "Видео недоступно. Показываем отдельные кадры.".into();
+    }
+}
+
 impl Inspector {
+    pub(crate) fn take_restart(&mut self) -> bool {
+        std::mem::take(&mut self.restart)
+    }
+
     pub(crate) fn remove(&mut self, index: usize) {
         let active = if self.active == index {
             0
@@ -36,7 +65,7 @@ impl Inspector {
         &mut self,
         ui: &mut egui::Ui,
         slots: &mut [(Targets, Viewer)],
-        alias: impl Fn(&str) -> String,
+        names: &[String],
     ) -> Option<usize> {
         if slots.is_empty() {
             return None;
@@ -44,6 +73,7 @@ impl Inspector {
         self.active = self.active.min(slots.len() - 1);
         for (binding, v) in slots.iter_mut() {
             v.update_frame(ui, binding);
+            fallback_to_frames(v);
             v.poll_command(ui);
             v.schedule();
             if v.started {
@@ -60,30 +90,23 @@ impl Inspector {
             self.broadcast = false;
             self.power = false;
         }
-        let names = slots
-            .iter()
-            .map(|(binding, _)| {
-                let s = binding.first_key_value().unwrap().0;
-                let name = alias(s);
-                if name.is_empty() {
-                    s.clone()
-                } else {
-                    name
-                }
-            })
-            .collect::<Vec<_>>();
-        let command = self.panel(ui, slots, &names, all_ready);
+        let command = self.panel(ui, slots, names, all_ready);
+        if self.restart {
+            return None;
+        }
         if let Some(cmd) = command {
             self.power = false;
             for (i, (_, v)) in slots.iter_mut().enumerate() {
                 if (i == self.active || self.broadcast) && ready(v) {
-                    if let Some(action) = cmd.action((1, 1)) {
+                    if let GroupCommand::Text(text) = &cmd {
+                        v.send(super::Manual::Text(text.clone()));
+                    } else if let Some(action) = cmd.action((1, 1)) {
                         v.send(action);
                     }
                 }
             }
         }
-        self.frames(ui, slots, &names)
+        self.frames(ui, slots, names)
     }
     pub(crate) fn empty(ui: &mut egui::Ui) -> bool {
         ui.horizontal(|ui| {
@@ -216,7 +239,8 @@ impl Inspector {
                                     .font(super::super::chrome::bold(ui, 16.)),
                             );
                             let field = ui.text_edit_singleline(&mut self.text);
-                            let valid = droidhub_core::usb::valid_text(&self.text);
+                            let valid = !self.text.is_empty() && slots.get(self.active).is_some_and(|(_,v)|v.accepts(&self.text))
+                                && (!self.broadcast || slots.iter().all(|(_,v)|v.accepts(&self.text)));
                             if ui
                                 .add_enabled(
                                     valid,
@@ -231,7 +255,7 @@ impl Inspector {
                                 command = Some(GroupCommand::Text(std::mem::take(&mut self.text)));
                             }
                             if !self.text.is_empty() && !valid {
-                                ui.weak("До 512 печатных ASCII-символов без апострофа и %s.");
+                                ui.weak(if self.text.len()>super::MAX_PASTE {"Текст слишком длинный для scrcpy."}else{"Без scrcpy доступно до 512 печатных ASCII-символов без апострофа и %s."});
                             }
                             ui.separator();
                             ui.label(
@@ -260,7 +284,8 @@ impl Inspector {
                         ui.label(
                             egui::RichText::new("Поток").font(super::super::chrome::bold(ui, 16.)),
                         );
-                        let Some((binding, v)) = slots.get_mut(self.active) else {
+                        let idle = slots.iter().all(|(_, v)| v.action.is_none());
+                        let Some((_, v)) = slots.get_mut(self.active) else {
                             for label in ["Сохранить кадр…", "Перезапустить"]
                             {
                                 ui.add_enabled(
@@ -271,11 +296,36 @@ impl Inspector {
                             }
                             return;
                         };
-                        v.controls(ui, binding);
-                        ui.checkbox(&mut v.taps, "Нажатия и свайпы на этом экране");
-                        if v.texture.is_some() {
-                            v.save_controls(ui);
+                        if v.control().is_some(){ui.small("scrcpy · Unicode и прокрутка");}
+                        ui.add_enabled_ui(v.texture.is_some(), |ui| v.save_controls(ui));
+                        if ui
+                            .add_enabled(
+                                idle,
+                                egui::Button::new("Перезапустить")
+                                    .min_size(egui::vec2(ui.available_width(), 30.)),
+                            )
+                            .on_hover_text("Заново открыть все встроенные экраны в режиме видео")
+                            .clicked()
+                        {
+                            self.restart = true;
                         }
+                        ui.horizontal(|ui| {
+                            if v.started {
+                                if ui.button("Остановить").clicked() {
+                                    v.stop();
+                                }
+                            } else if ui.button("Запустить").clicked() {
+                                v.start();
+                            }
+                            ui.add_enabled_ui(!v.started, |ui| {
+                                ui.selectable_value(&mut v.live, false, "Кадры");
+                                ui.selectable_value(&mut v.live, true, "Видео");
+                            });
+                        });
+                        ui.add_enabled(
+                            v.texture.is_some(),
+                            egui::Checkbox::new(&mut v.taps, "Нажатия и свайпы на этом экране"),
+                        ).on_hover_text("Правый щелчок — Назад. После щелчка по экрану ⌘V или Ctrl+V вставляет текст только на этот телефон.");
                     });
             });
         command
@@ -292,25 +342,54 @@ impl Inspector {
             .inner_margin(10)
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
+                let multi = slots.len() > 1;
                 ui.columns(slots.len(), |cols| {
                     for (i, (col, (binding, v))) in cols.iter_mut().zip(slots).enumerate() {
-                        col.push_id(binding.first_key_value().unwrap().0, |ui| {
+                        let serial = binding.first_key_value().unwrap().0;
+                        col.push_id(serial, |ui| {
                             ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
                             let selected = ui
-                                .horizontal(|ui| {
-                                    if ui
-                                        .small_button("×")
-                                        .on_hover_text("Закрыть экран")
-                                        .clicked()
-                                    {
-                                        closed = Some(i);
-                                    }
-                                    ui.add(
-                                        egui::Button::selectable(self.active == i, &names[i])
-                                            .truncate(),
-                                    )
-                                    .clicked()
-                                })
+                                .allocate_ui_with_layout(
+                                    egui::vec2(ui.available_width(), 32.),
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if multi
+                                            && ui
+                                                .small_button("×")
+                                                .on_hover_text("Закрыть экран")
+                                                .clicked()
+                                        {
+                                            closed = Some(i);
+                                        }
+                                        if ui.available_width() > 145. {
+                                            ui.small(if !v.started {
+                                                "Остановлено".into()
+                                            } else if v.texture.is_none() {
+                                                "Запуск...".into()
+                                            } else if !v.live {
+                                                "Кадры".into()
+                                            } else if v.fps == 0 {
+                                                "Видео".into()
+                                            } else {
+                                                format!("{} FPS", v.fps)
+                                            });
+                                        }
+                                        ui.with_layout(
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                            |ui| {
+                                                ui.add(
+                                                    egui::Button::selectable(
+                                                        self.active == i,
+                                                        slot_title(&names[i], serial),
+                                                    )
+                                                    .truncate(),
+                                                )
+                                                .clicked()
+                                            },
+                                        )
+                                        .inner
+                                    },
+                                )
                                 .inner;
                             if closed.is_none()
                                 && (selected
@@ -323,7 +402,7 @@ impl Inspector {
                             if !v.notice.is_empty() {
                                 ui.small(&v.notice);
                             }
-                            v.preview(ui, binding);
+                            v.preview(ui, binding, self.active == i);
                         });
                     }
                 });
@@ -359,4 +438,30 @@ fn empty_inspector_cannot_dispatch_or_broadcast() {
     });
     assert!(!inspector.broadcast && !inspector.power);
     assert!(inspector.text.is_empty() && inspector.url.is_empty());
+}
+
+#[test]
+fn embedded_video_falls_back_only_for_decoder_failures() {
+    for code in [
+        "FFMPEG_MISSING",
+        "VIDEO_FAILED",
+        "TRANSPORT_CHANGED",
+        "SESSION_CHANGED",
+    ] {
+        let mut v = Viewer::opened();
+        assert!(v.live && v.started && v.request_tx.is_none());
+        v.stop();
+        v.error = Some(code);
+        fallback_to_frames(&mut v);
+        if matches!(code, "FFMPEG_MISSING" | "VIDEO_FAILED") {
+            assert!(v.started && !v.live && v.request_tx.is_some());
+            assert!(!v.notice.is_empty());
+            v.stop();
+            fallback_to_frames(&mut v);
+            assert!(!v.started);
+        } else {
+            assert!(!v.started && v.request_tx.is_none());
+            assert_eq!(v.error, Some(code));
+        }
+    }
 }
