@@ -49,6 +49,36 @@ pub(crate) struct Thumbnails {
     next_video: Option<Instant>,
 }
 
+pub(crate) enum Tile<'a> {
+    Frame(&'a egui::TextureHandle, bool),
+    Failed(&'static str),
+    Pending,
+}
+
+impl Tile<'_> {
+    pub(crate) fn status(&self) -> &'static str {
+        match self {
+            Self::Frame(_, true) => "Видео",
+            Self::Frame(_, false) => "Снимок",
+            Self::Failed(_) | Self::Pending => "Ожидание",
+        }
+    }
+
+    pub(crate) fn show(self, ui: &mut egui::Ui) {
+        match self {
+            Self::Frame(texture, _) => {
+                ui.add(egui::Image::new(texture).max_size(egui::vec2(148., 296.)));
+            }
+            Self::Failed(error) => {
+                ui.weak("Нет кадра").on_hover_text(message(error));
+            }
+            Self::Pending => {
+                ui.spinner();
+            }
+        }
+    }
+}
+
 impl Thumbnails {
     fn reconcile(&mut self, targets: &[Target]) {
         let active: BTreeMap<_, _> = targets.iter().cloned().collect();
@@ -211,7 +241,7 @@ impl Thumbnails {
         }
         ctx.request_repaint_after(POLL_INTERVAL);
     }
-    pub(crate) fn tile(&self, ui: &mut egui::Ui, serial: &str, tid: &str) -> Option<&'static str> {
+    pub(crate) fn tile(&self, serial: &str, tid: &str) -> Option<Tile<'_>> {
         if self.wall.active.get(serial).is_none_or(|t| t != tid) {
             return None;
         }
@@ -224,17 +254,12 @@ impl Thumbnails {
                     .get(serial)
                     .is_some_and(|f| frame_fresh(f.at, video) && f.session.check().is_ok()) =>
             {
-                ui.add(egui::Image::new(texture).max_size(egui::vec2(148., 296.)));
-                Some(if video { "Видео" } else { "Снимок" })
+                Some(Tile::Frame(texture, video))
             }
             Some(Err(e)) if !self.photos.iter().any(|p| p.target.0 == serial) => {
-                ui.weak("Нет кадра").on_hover_text(message(e));
-                Some("Ожидание")
+                Some(Tile::Failed(e))
             }
-            _ => {
-                ui.spinner();
-                Some("Ожидание")
-            }
+            _ => Some(Tile::Pending),
         }
     }
 }

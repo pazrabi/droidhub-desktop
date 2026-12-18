@@ -76,6 +76,108 @@ pub(super) fn theme(ctx: &egui::Context) {
         }
     });
 }
+const WARNING: C = C::from_rgb(226, 158, 91);
+
+pub(super) fn tile_title(
+    ui: &mut egui::Ui,
+    name: &str,
+    serial: &str,
+    ready: bool,
+    battery: Option<(u8, bool)>,
+    charge_hint: impl FnOnce() -> String,
+) -> egui::Response {
+    let (rect, hit) = ui.allocate_exact_size(vec2(148., 20.), egui::Sense::click());
+    let mut right = rect.right();
+    let mut tooltip = format!("{name} · {serial}");
+    if let Some((level, stale)) = battery {
+        let color = match level {
+            _ if stale => MUTED,
+            0..=15 => C::LIGHT_RED,
+            16..=30 => WARNING,
+            _ => MUTED,
+        };
+        let charge = ui.painter().text(
+            rect.right_center(),
+            Align2::RIGHT_CENTER,
+            format!("{level}%"),
+            FontId::proportional(14.),
+            color,
+        );
+        right = charge.left() - 6.;
+        if hit.hovered() {
+            tooltip.push_str(" · ");
+            tooltip.push_str(&charge_hint());
+        }
+    }
+    let text = RichText::new(name)
+        .font(bold(ui, 15.))
+        .color(if ready { TEXT } else { MUTED });
+    let mut bounds = rect;
+    bounds.set_right(right);
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(bounds)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    child.set_clip_rect(bounds.intersect(ui.clip_rect()));
+    child.add(egui::Label::new(text).truncate().selectable(false));
+    hit.on_hover_text(tooltip)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+pub(super) fn tile_status(
+    ui: &mut egui::Ui,
+    local: bool,
+    checked: &mut bool,
+    state: &str,
+    fallback: C,
+    badges: impl FnOnce(&mut egui::Ui),
+) -> (bool, egui::Response) {
+    let (changed, mut area) = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.;
+            ui.visuals_mut().widgets.inactive.corner_radius = 3.into();
+            ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1_f32, C::from_gray(86));
+            let changed = ui
+                .add_enabled(local, egui::Checkbox::without_text(checked))
+                .changed();
+            let mut area = ui.available_rect_before_wrap();
+            area.set_height(20.);
+            let remaining = ui
+                .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    badges(ui);
+                    ui.available_width()
+                })
+                .inner;
+            area.set_width(remaining);
+            (changed, area)
+        })
+        .inner;
+    let color = match state {
+        "Ожидание" | "Нет связи" | "Пауза" => MUTED,
+        "Нет допуска" => WARNING,
+        "Видео" | "Снимок" | "Готов" if *checked => C::from_rgb(75, 139, 244),
+        "Видео" | "Снимок" | "Готов" => C::from_rgb(94, 194, 138),
+        _ => fallback,
+    };
+    let font = FontId::proportional(14.);
+    let size = ui
+        .painter()
+        .layout_no_wrap(state.to_owned(), font.clone(), color)
+        .size();
+    if size.x + 27. > area.width() {
+        area = ui
+            .allocate_exact_size(vec2(148., 16.), egui::Sense::hover())
+            .0;
+    }
+    let hit = ui.interact(area, ui.next_auto_id().with("status"), egui::Sense::click());
+    let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
+    let end = area.right_center() - vec2(5., 0.);
+    painter.circle_filled(end - vec2(size.x + 7., 0.), 4., color);
+    painter.text(end, Align2::RIGHT_CENTER, state, font, color);
+    (changed, hit.on_hover_cursor(egui::CursorIcon::PointingHand))
+}
+
 pub(super) fn empty_grid(ui: &mut egui::Ui, empty: bool, height: f32) {
     let (heading, hint) = if empty {
         (
@@ -449,21 +551,30 @@ mod tests {
             let before = render(&mut park, vec![]);
             // The active Python PreviewGrid keeps the four actions on a single line.
             // Table-only controls and the demo storage notice must not displace them.
-            assert!(!before.iter().any(|(t, p)| (t == "В памяти" || t == "Экран телефона") && p.x > 216.));
+            assert!(!before
+                .iter()
+                .any(|(t, p)| (t == "В памяти" || t == "Экран телефона") && p.x > 216.));
             let toolbar_y = |name: &str| before.iter().find(|(t, _)| t == name).unwrap().1.y;
             assert!((toolbar_y("Таблица") - toolbar_y("USB…")).abs() < 3.);
             if width >= 1040. {
                 let mut last_x = 216.;
                 let mut line = None;
-                for name in ["Закрыть окна", "Прокси…", "Запустить сценарий…", "Открыть экраны"] {
+                for name in [
+                    "Закрыть окна",
+                    "Прокси…",
+                    "Запустить сценарий…",
+                    "Открыть экраны",
+                ] {
                     let pos = before.iter().find(|(t, _)| t == name).unwrap().1;
                     assert!(pos.x > last_x && pos.x < width - 260., "{name} {pos:?}");
                     assert!((pos.y - *line.get_or_insert(pos.y)).abs() <= 2., "{name}");
                     last_x = pos.x;
                 }
             }
+            let name = before.iter().find(|(t, _)| t == "Alpha").unwrap().1;
             let usb = before.iter().find(|(t, _)| t.trim() == "USB").unwrap().1;
-            let pos = usb + vec2(-16., 5.);
+            assert!(usb.x > name.x + 100.);
+            let pos = egui::pos2(name.x + 9., usb.y + 5.);
             for pressed in [true, false] {
                 render(
                     &mut park,
@@ -501,6 +612,40 @@ mod tests {
                     "{label}"
                 );
             }
+            park.card = None;
+            park.selected.clear();
+            for _ in 0..15 {
+                render(&mut park, vec![]);
+            }
+            let status = before.iter().find(|(t, _)| t == "Ожидание").unwrap().1 + vec2(4., 5.);
+            let pointer = |pos, pressed| {
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ]
+            };
+            render(&mut park, pointer(status, true));
+            park.rows[0]["transport"] = serde_json::json!("9");
+            render(&mut park, vec![]);
+            render(&mut park, pointer(status, false));
+            assert!(park.card.is_none() && park.selected.is_empty());
+            for down in [true, false] {
+                render(&mut park, pointer(status, down));
+            }
+            assert!(park.card.take().is_some() && park.selected.is_empty());
+            park.marks
+                .measured("A", "9", 100, std::time::Instant::now(), false);
+            let charged = render(&mut park, vec![]);
+            let battery = charged.iter().find(|(t, _)| t == "100%").unwrap().1 + vec2(4., 5.);
+            for down in [true, false] {
+                render(&mut park, pointer(battery, down));
+            }
+            assert!(park.card.take().is_some() && park.selected.is_empty());
         }
     }
     fn draw(park: &mut Park, ctx: &egui::Context, escape: bool) {
@@ -600,4 +745,35 @@ pub(super) fn surface() -> egui::Frame {
         .stroke(Stroke::new(1_f32, C::from_gray(46)))
         .corner_radius(11)
         .inner_margin(egui::Margin::symmetric(16, 12))
+}
+
+#[test]
+fn status_wraps_below_both_badges_without_clipping_or_widening_card() {
+    let ctx = egui::Context::default();
+    theme(&ctx);
+    let _ = ctx.run(Default::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.set_width(148.);
+            let mut checked = true;
+            let mut badge = Rect::NOTHING;
+            let (_, status) = tile_status(
+                ui,
+                true,
+                &mut checked,
+                "Переподключение",
+                MUTED,
+                |ui| {
+                    badge = ui.label("Hub").rect.union(ui.label("USB").rect);
+                },
+            );
+            assert!(status.rect.top() >= badge.bottom());
+            assert!(status.rect.width() <= 148.);
+            assert!(checked);
+            let (_, short) = tile_status(ui, true, &mut checked, "Готов", TEXT, |ui| {
+                badge = ui.label("USB").rect;
+            });
+            assert!(short.rect.right() <= badge.left());
+            assert!(short.rect.y_range().contains(badge.center().y));
+        });
+    });
 }

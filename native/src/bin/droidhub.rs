@@ -1207,7 +1207,7 @@ impl Park {
                             serial.to_owned()
                         } else if alias.is_empty() {
                             model.into()
-                        } else if alias == model || model == "—" {
+                        } else if !table || alias == model || model == "—" {
                             alias
                         } else {
                             format!("{alias} ({model})")
@@ -1264,35 +1264,24 @@ impl Park {
                             })
                             .show(ui, |ui| {
                                 ui.set_width(148.);
-                                ui.vertical(|ui| {
+                                ui.scope_builder(egui::UiBuilder::new().id_salt(keys[i]).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
                                     ui.spacing_mut().item_spacing.y=3.;
                                     let hub=inventory.charge(serial);
                                     let battery=self.marks.charge_value(serial,tid,hub);
-                                    let title=ui.horizontal(|ui|{
-                                        let width=if battery.is_some(){100.}else{148.};
-                                        let color = if field("status") == "ready" { Color32::from_gray(236) } else { Color32::from_gray(158) };
-                                        let title=ui.allocate_ui_with_layout(egui::vec2(width,20.),egui::Layout::left_to_right(egui::Align::Center),|ui|{
-                                            ui.add(egui::Label::new(RichText::new(&name).font(chrome::bold(ui,15.)).color(color)).truncate().sense(egui::Sense::click()))
-                                        }).inner.on_hover_text(format!("{name} · {serial}"));
-                                        if let Some((level,stale))=battery{
-                                            let color=match level{_ if stale=>Color32::GRAY,0..=15=>Color32::LIGHT_RED,16..=30=>Color32::GOLD,_=>Color32::LIGHT_GRAY};
-                                            ui.label(RichText::new(format!("{level}%")).small().color(color)).on_hover_text(self.marks.charge(serial,tid,hub));
-                                        }
-                                        title
-                                    }).inner;
-                                    let (check_changed,header)=ui.horizontal(|ui|{
-                                        ui.spacing_mut().item_spacing.x=3.;
-                                        ui.visuals_mut().widgets.inactive.corner_radius=3.into();
-                                        ui.visuals_mut().widgets.inactive.bg_stroke=egui::Stroke::new(1_f32,Color32::from_gray(86));
-                                        let changed=ui.add_enabled(local,egui::Checkbox::without_text(&mut checked)).changed();
-                                        if row["usb"].is_string() && row["missing"]!=true{
-                                            ui.label(RichText::new(" USB ").font(chrome::bold(ui,10.)).background_color(Color32::from_gray(50)));
-                                        }
+                                    let tile = if ready { self.thumbnails.tile(serial,tid) } else { None };
+                                    let state = tile.as_ref().map(|t| t.status()).unwrap_or_else(|| {
+                                        if self.demo && field("status") == "ready" { "Ожидание" } else { status }
+                                    });
+                                    let title = chrome::tile_title(ui, &name, serial, field("status") == "ready",
+                                        battery, || self.marks.charge(serial,tid,hub));
+                                    let usb = row["usb"].is_string() && row["missing"] != true;
+                                    let (check_changed, header) = chrome::tile_status(ui, local, &mut checked, state, color, |ui| {
                                         inventory.linked(ui,serial);
-                                        let width=ui.available_width().max(1.);
-                                        let (header,_)=ui.allocate_exact_size(egui::vec2(width,20.),egui::Sense::hover());
-                                        (changed,header)
-                                    }).inner;
+                                        if usb {
+                                            ui.label(RichText::new(" USB ").font(chrome::bold(ui,10.)).background_color(Color32::from_gray(46)));
+                                        }
+                                    });
+                                    let header = header.on_hover_text(format!("{state} · {}", self.marks.seen_at(serial)));
                                     if local && (check_changed || toggle == Some(i)) {
                                         if !check_changed {
                                             checked = !checked;
@@ -1316,10 +1305,10 @@ impl Park {
                                             egui::Layout::top_down(egui::Align::Center).with_main_align(egui::Align::Center),
                                         ));
                                     preview.set_clip_rect(rect.intersect(ui.clip_rect()));
-                                    let source=if ready{
+                                    if ready {
                                         candidates.add(serial,tid,checked,ui.is_rect_visible(rect.expand2(egui::vec2(8.,38.))));
-                                        self.thumbnails.tile(&mut preview,serial,tid)
-                                    }else{None};
+                                    }
+                                    if let Some(tile) = tile { tile.show(&mut preview); }
                                     if preview.min_rect().height() < 1. {
                                         let hint=match field("status") {
                                             "ready" => "Нет кадра",
@@ -1340,7 +1329,7 @@ impl Park {
                                             "{name} · {serial}\nUSB {} · ID {tid}",
                                             field("usb")
                                         ));
-                                    if response.clicked() || title.clicked() || focus == Some(i) {
+                                    if response.clicked() || title.clicked() || header.clicked() || focus == Some(i) {
                                         response.request_focus();
                                         self.current_row = Some(keys[i]);
                                         if local {
@@ -1349,7 +1338,7 @@ impl Park {
                                         ui.ctx().request_repaint();
                                     }
                                     if keyboard_target == Some(i) {
-                                        ui.scroll_to_rect(title.rect.union(header), None);
+                                        ui.scroll_to_rect(title.rect.union(header.rect), None);
                                     }
                                     if response.has_focus() {
                                         ui.memory_mut(|m| {
@@ -1371,15 +1360,8 @@ impl Park {
                                             egui::StrokeKind::Inside,
                                         );
                                     }
-                                    let screen=response.double_clicked() || title.double_clicked() || open==Some(i);
-                                    let state=source.unwrap_or(status);
-                                    let color=if checked && ready {Color32::from_rgb(100,161,255)}else{color};
-                                    let font=egui::FontId::proportional(12.);
-
-                                    let clipped=ui.painter().with_clip_rect(header.intersect(ui.clip_rect()));
-                                    clipped.circle_filled(header.left_center()+egui::vec2(4.,0.),2.5,color);
-                                    clipped.text(header.left_center()+egui::vec2(10.,0.),egui::Align2::LEFT_CENTER,state,font,color);
-                                    ui.interact(header,keys[i].with("status"),egui::Sense::hover()).on_hover_text(format!("{state} · {}",self.marks.seen_at(serial)));
+                                    let screen = response.double_clicked() || title.double_clicked()
+                                        || header.double_clicked() || open == Some(i);
                                     if fresh && ready && screen {
                                         self.card=None;
                                         self.opening.embed(vec![(serial.to_owned(),tid.to_owned())]);
