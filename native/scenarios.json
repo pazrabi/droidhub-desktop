@@ -186,6 +186,72 @@
           "label": "Отправлять уведомления и алерты в Telegram"
         }
       }
+    },
+    {
+      "id": "account_warmup",
+      "version": "1.2.0",
+      "title": "Прогрев аккаунтов",
+      "required_capabilities": [
+        "authorized_usb",
+        "usb_input"
+      ],
+      "max_targets": 1,
+      "parameters": {
+        "account_entry_id": {
+          "type": "str",
+          "default": "",
+          "pattern": "[0-9a-f]{32}",
+          "label": "ID записи в Хранилище"
+        },
+        "platform": {
+          "type": "str",
+          "default": "browser",
+          "pattern": "browser|youtube|telegram|vk|tiktok|instagram",
+          "choices": [
+            "browser",
+            "youtube",
+            "telegram",
+            "vk",
+            "tiktok",
+            "instagram"
+          ],
+          "label": "Площадка"
+        },
+        "duration_cycles": {
+          "type": "int",
+          "default": 5,
+          "minimum": 1,
+          "maximum": 100,
+          "label": "Циклов активности"
+        },
+        "required_country": {
+          "type": "str",
+          "default": "",
+          "pattern": "(?:[A-Z]{2}|ANY_FOREIGN)?",
+          "choices": [
+            "",
+            "ANY_FOREIGN",
+            "US",
+            "BG",
+            "DE",
+            "NL",
+            "GB",
+            "FR",
+            "IT",
+            "ES",
+            "PL",
+            "TR",
+            "KZ",
+            "FI",
+            "SE",
+            "CA",
+            "JP",
+            "SG",
+            "AU"
+          ],
+          "label": "Страна прокси"
+        }
+      }
     }
   ]
 }

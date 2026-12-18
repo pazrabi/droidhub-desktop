@@ -2848,7 +2848,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("archive.db");
         let db = create_fixture(&path);
-        for id in ["account_warmup"] {
+        for id in ["legacy_archive"] {
             insert_run(&db, id, id, "failed", 123, r#"{"login":"private"}"#);
             db.execute("INSERT INTO run_targets VALUES(?1,'USB1',0,'failed',?2)",rusqlite::params![id,r#"{"step":"auth","code":"AUTH_FAILED","last_ok_step":"private","safe_retry":true,"steps":[{"id":"auth","status":"failed","code":"AUTH_FAILED","raw":"private"}]}"#]).unwrap();
             insert_event(

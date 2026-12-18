@@ -4,7 +4,7 @@ use serde_json::Value;
 pub(super) const MAIN: [(&str,&str);5] = [
 ("full_diagnostics","USB, Android, экран, батарея, память, хранилище, сеть и проба управления."),
 ("package_check","Проверяет по имени пакета, установлено ли нужное приложение в основном профиле Android."),
-("account_warmup","Архив Desktop. Отчёты по телефонам, этапы и причины остановки. Только чтение."),
+("account_warmup","Выберите один телефон и аккаунт из Хранилища прямо в форме."),
 ("google_warmup","Многодневный прогрев Google-аккаунта с автоматическим дневным графиком, 2FA, контролем IP, активного аккаунта и алертами в Telegram."),
 ("phone_geo_setup","Автоматически настраивает часовой пояс, локаль и формат времени телефона под выбранное гео."),
 ];
@@ -16,7 +16,18 @@ pub(super) enum Card {
 }
 
 pub(super) fn archived(id: &str) -> bool {
-    matches!(id, "account_warmup")
+    !matches!(
+        id,
+        "full_diagnostics"
+            | "phone_diagnostics"
+            | "readiness"
+            | "usb_diagnostics"
+            | "package_check"
+            | "settings_check"
+            | "phone_geo_setup"
+            | "google_warmup"
+            | "account_warmup"
+    )
 }
 pub(super) fn card(scenarios: &[Value], key: &'static str) -> Card {
     if archived(key) {
@@ -200,9 +211,13 @@ fn catalog_return_restores_card_and_arrow_keys_wrap() {
     assert_eq!(draw(None, Some(egui::Key::Enter)), Some(Card::Run(google_pos)));
 
     let id = "account_warmup";
-    assert!(!scenarios.iter().any(|s| s["id"] == id));
+    assert!(scenarios.iter().any(|s| s["id"] == id));
     assert!(MAIN.iter().any(|(key, _)| *key == id));
+    let account_pos = scenarios
+        .iter()
+        .position(|s| s["id"] == id)
+        .unwrap();
     draw(Some(index(id)), None);
     draw(None, None);
-    assert_eq!(draw(None, Some(egui::Key::Enter)), Some(Card::Archive(id)));
+    assert_eq!(draw(None, Some(egui::Key::Enter)), Some(Card::Run(account_pos)));
 }

@@ -99,6 +99,24 @@ pub fn validate(req: &Value) -> Result<()> {
                 && p["force_session"].is_boolean()
                 && p["tg_notify"].is_boolean()
         }
+        Some("account_warmup") => {
+            let account_ok = p["account_entry_id"].as_str().is_some_and(|s| {
+                s.is_empty()
+                    || (s.len() == 32
+                        && s.bytes()
+                            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+            });
+            let platform_ok = p["platform"]
+                .as_str()
+                .is_some_and(crate::account_warmup::valid_platform);
+            let cycles_ok = p["duration_cycles"]
+                .as_u64()
+                .is_some_and(|c| (1..=100).contains(&c));
+            let country_ok = p["required_country"]
+                .as_str()
+                .is_some_and(crate::account_warmup::valid_required_country);
+            account_ok && platform_ok && cycles_ok && country_ok
+        }
         _ => false,
     };
     let (version, count) = match req["scenario"].as_str() {
@@ -106,6 +124,7 @@ pub fn validate(req: &Value) -> Result<()> {
         Some("full_diagnostics") => ("1.1.0", 2),
         Some("phone_geo_setup") => ("1.0.0", 1 + usize::from(p.get("check_network").is_some())),
         Some("google_warmup") => ("1.2.0", 7),
+        Some("account_warmup") => ("1.2.0", 4),
         _ => ("1.0.0", 1),
     };
     if !valid || req["version"] != version || p.as_object().is_none_or(|m| m.len() != count) {
@@ -115,8 +134,10 @@ pub fn validate(req: &Value) -> Result<()> {
     if devices.is_empty() {
         return Err("Выберите устройство".into());
     }
-    if req["scenario"] == "google_warmup" && devices.len() != 1 {
-        return Err("Для прогрева Google выберите только одно устройство".into());
+    if matches!(req["scenario"].as_str(), Some("google_warmup" | "account_warmup"))
+        && devices.len() != 1
+    {
+        return Err("Для этого сценария выберите только одно устройство".into());
     }
     let mut ids = std::collections::BTreeSet::new();
     for (serial, tid) in devices {
@@ -483,7 +504,7 @@ pub(crate) fn worker(path: PathBuf, source: impl Read, mut out: impl Write) -> R
             .collect();
         let limit = if matches!(
             req["scenario"].as_str(),
-            Some("settings_check" | "phone_geo_setup" | "google_warmup")
+            Some("settings_check" | "phone_geo_setup" | "google_warmup" | "account_warmup")
         ) || req["params"]["check_control"] == true
         {
             1
@@ -646,6 +667,85 @@ pub(crate) fn worker(path: PathBuf, source: impl Read, mut out: impl Write) -> R
                     &w_dev,
                     &w_env,
                     &plan_store,
+                    &stop,
+                    &mut notify,
+                );
+                if let Some(e) = error {
+                    return Err(e.into());
+                }
+                result
+            } else if name == "account_warmup" {
+                let lease = match crate::input::claim(
+                    &path.with_file_name("device-input"),
+                    serial,
+                ) {
+                    Ok(lease) => lease,
+                    Err(_) => {
+                        let fail_step = json!({
+                            "id": "transport",
+                            "status": "failed",
+                            "code": "INPUT_BUSY_OR_PENDING"
+                        });
+                        progress(std::slice::from_ref(&fail_step))?;
+                        return db
+                            .lock()
+                            .map_err(|_| "Журнал недоступен")?
+                            .record(
+                                &id,
+                                serial,
+                                &json!({
+                                    "device_id": serial,
+                                    "route": "usb",
+                                    "status": "failed",
+                                    "step": "transport",
+                                    "code": "INPUT_BUSY_OR_PENDING",
+                                    "safe_retry": false,
+                                    "steps": [fail_step],
+                                }),
+                            )
+                            .map_err(|e| e.to_string().into());
+                    }
+                };
+                let w_dev = AdbWarmupDevice {
+                    serial,
+                    device,
+                    session: &session,
+                    lease,
+                    net_db: path.with_file_name("network-module.sqlite3"),
+                    stop: &stop,
+                };
+                let w_env = RuntimeWarmupEnv {
+                    vault_path: path.with_file_name("vault.dhv"),
+                    tg_notify: false,
+                };
+                let options = crate::account_warmup::AccountWarmupOptions {
+                    account_entry_id: params["account_entry_id"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    platform: params["platform"].as_str().unwrap_or("browser").to_owned(),
+                    duration_cycles: params["duration_cycles"]
+                        .as_u64()
+                        .unwrap_or(5)
+                        .clamp(1, 100) as u32,
+                    required_country: params["required_country"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                };
+                let failed = std::cell::Cell::new(false);
+                let mut error = None;
+                let mut notify = |step: &Value| {
+                    if let Err(e) = progress(std::slice::from_ref(step)) {
+                        failed.set(true);
+                        error = Some(e);
+                    }
+                };
+                let result = crate::account_warmup::run(
+                    serial,
+                    &options,
+                    &w_dev,
+                    &w_env,
                     &stop,
                     &mut notify,
                 );
@@ -908,6 +1008,10 @@ impl crate::google_warmup::WarmupEnv for RuntimeWarmupEnv {
     ) -> std::result::Result<crate::google_warmup::AccountCredentials, &'static str> {
         use zeroize::Zeroize;
         let mut entry = crate::vault::get(&self.vault_path, entry_id).map_err(|_| "ACCOUNT_NOT_ASSIGNED")?;
+        let folder_ok = matches!(
+            entry["folder"].as_str(),
+            Some("youtube" | "tiktok" | "instagram" | "google")
+        );
         let login = zeroize::Zeroizing::new(
             entry["login"]
                 .as_str()
@@ -934,7 +1038,7 @@ impl crate::google_warmup::WarmupEnv for RuntimeWarmupEnv {
                 }
             }
         }
-        if login.is_empty() {
+        if !folder_ok || login.is_empty() {
             return Err("ACCOUNT_NOT_ASSIGNED");
         }
         let totp_secret = crate::warmup_helpers::extract_totp_secret(&notes);
@@ -1042,7 +1146,7 @@ fn verify_warmup_country(
                     None => cached_proxy.is_empty(),
                 };
                 if fresh && last_error.is_empty() && vpn_ok && proxy_ok {
-                    if cc.eq_ignore_ascii_case(region) {
+                    if country_matches(&cc, region) {
                         return Ok(());
                     } else {
                         return Err("NETWORK_COUNTRY_MISMATCH");
@@ -1088,11 +1192,26 @@ fn verify_warmup_country(
     {
         return Err(UNKNOWN);
     }
-    if exit.cc.eq_ignore_ascii_case(region) {
+    if country_matches(&exit.cc, region) {
         Ok(())
     } else {
         Err("NETWORK_COUNTRY_MISMATCH")
     }
+}
+
+fn country_matches(actual: &str, required: &str) -> bool {
+    let actual = actual.trim();
+    let required = required.trim();
+    if required.is_empty() {
+        return true;
+    }
+    if actual.is_empty() {
+        return false;
+    }
+    if required.eq_ignore_ascii_case("ANY_FOREIGN") {
+        return !actual.eq_ignore_ascii_case("RU");
+    }
+    actual.eq_ignore_ascii_case(required)
 }
 #[test]
 fn rejects_bad_request_before_connect() {
@@ -1161,7 +1280,7 @@ fn catalog_defaults_are_executable() {
             .collect();
         validate(&json!({"scenario":s["id"],"version":s["version"],"params":params,"bindings":{"A":"7"}})).unwrap();
     }
-    assert_eq!(ids.len(), 8);
+    assert_eq!(ids.len(), 9);
 }
 #[test]
 fn reject_unsupported_requests_before_usb() {
@@ -1551,4 +1670,45 @@ fn google_warmup_validation_and_network_verify_work() {
         _ => panic!("unexpected probe"),
     });
     assert_eq!(res_mismatch, Err("NETWORK_COUNTRY_MISMATCH"));
+
+    let res_foreign = verify_warmup_country(&net_db, "A", "ANY_FOREIGN", 300, |step, _| match step {
+        "network" => Ok(net_ok.clone()),
+        "proxy_settings" => Ok(proxy_off.clone()),
+        _ => panic!("unexpected probe"),
+    });
+    assert!(res_foreign.is_ok());
+    assert!(!country_matches("RU", "ANY_FOREIGN"));
+    assert!(country_matches("DE", "ANY_FOREIGN"));
+}
+
+#[test]
+fn account_warmup_validation_enforces_single_target_and_params() {
+    let valid_req = json!({
+        "scenario": "account_warmup",
+        "version": "1.2.0",
+        "params": {
+            "account_entry_id": "0123456789abcdef0123456789abcdef",
+            "platform": "youtube",
+            "duration_cycles": 5,
+            "required_country": "ANY_FOREIGN"
+        },
+        "bindings": {"A": "7"}
+    });
+    assert!(validate(&valid_req).is_ok());
+
+    let mut two_targets = valid_req.clone();
+    two_targets["bindings"] = json!({"A": "7", "B": "8"});
+    assert!(validate(&two_targets).is_err());
+
+    let mut bad_platform = valid_req.clone();
+    bad_platform["params"]["platform"] = json!("unknown_app");
+    assert!(validate(&bad_platform).is_err());
+
+    let mut bad_cycles = valid_req.clone();
+    bad_cycles["params"]["duration_cycles"] = json!(101);
+    assert!(validate(&bad_cycles).is_err());
+
+    let mut bad_country = valid_req;
+    bad_country["params"]["required_country"] = json!("germany");
+    assert!(validate(&bad_country).is_err());
 }

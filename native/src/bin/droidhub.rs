@@ -641,9 +641,9 @@ impl eframe::App for Park {
                                 .add(
                                     egui::Button::new(
                                         RichText::new(if available {
-                                            format!("• {name}")
+                                            format!("● {name}")
                                         } else {
-                                            format!("• {name} не найден")
+                                            format!("● {name} не найден")
                                         })
                                         .small()
                                         .color(

@@ -387,7 +387,7 @@ impl Actions {
                 self.account_picker = Some(picker);
             }
         }
-        let is_google_warmup = s["id"] == "google_warmup";
+        let requires_account = matches!(s["id"].as_str(), Some("google_warmup" | "account_warmup"));
         let max_targets = s["max_targets"].as_u64().unwrap_or(20) as usize;
         if s["id"] == "settings_check" || self.params["check_control"] == true {
             ui.label("Проверка откроет настройки Android на выбранных телефонах. Если предыдущий запуск настроек не подтверждён, программа только проверит открытое окно.");
@@ -430,7 +430,7 @@ impl Actions {
         let simulated = demo.is_some() && super::history::can_simulate(&request);
         let allowed = allowed && demo.is_none();
         let count = bindings.as_object().unwrap().len();
-        let account_ready = !is_google_warmup
+        let account_ready = !requires_account
             || self.params["account_entry_id"].as_str().is_some_and(|id| {
                 id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
             });
@@ -518,11 +518,11 @@ impl Actions {
                     "Этот сценарий работает максимум с {max_targets} телефоном за запуск (сейчас выбрано {count})."
                 ),
             );
-        } else if is_google_warmup && !account_ready {
+        } else if requires_account && !account_ready {
             ui.add_space(8.);
             ui.colored_label(
                 egui::Color32::from_rgb(240, 165, 82),
-                "Выберите Google-аккаунт кнопкой «Из Хранилища…» или укажите 32-символьный ID записи.",
+                "Выберите аккаунт кнопкой «Из Хранилища…» или укажите 32-символьный ID записи.",
             );
         }
         if let Some(history) = demo {
@@ -696,5 +696,42 @@ fn google_warmup_form_enforces_single_target_and_has_vault_picker() {
         });
     });
     assert!(hit_warning);
+    assert!(actions.plan.is_none());
+}
+
+#[test]
+fn account_warmup_form_enforces_single_target_and_requires_account_id() {
+    let mut actions = Actions::default();
+    actions.load_catalog();
+    let idx = actions
+        .catalog
+        .iter()
+        .position(|s| s["id"] == "account_warmup")
+        .unwrap();
+    actions.choose(idx);
+    assert_eq!(actions.catalog[idx]["max_targets"], 1);
+    let ctx = egui::Context::default();
+    let output = ctx.run(Default::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            actions.scripts(
+                ui,
+                &json!({"A": "1"}),
+                &Default::default(),
+                true,
+                None,
+                true,
+            );
+        });
+    });
+    let texts: Vec<String> = output
+        .shapes
+        .into_iter()
+        .filter_map(|s| match s.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.iter().any(|t| t == "Из Хранилища…"));
+    assert!(texts.iter().any(|t| t.contains("32-символьный ID записи")));
     assert!(actions.plan.is_none());
 }

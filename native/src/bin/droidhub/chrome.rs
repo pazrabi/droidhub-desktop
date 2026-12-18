@@ -296,12 +296,17 @@ fn row(ui: &mut egui::Ui, id: usize, title: &str, active: bool, count: usize) ->
         color,
     );
     if count > 0 {
+        let badge_color = if id == 4 {
+            C::from_rgb(75, 139, 244)
+        } else {
+            MUTED
+        };
         p.text(
             rect.right_center() - vec2(10., 0.),
             Align2::RIGHT_CENTER,
             count.to_string(),
             FontId::proportional(12.),
-            MUTED,
+            badge_color,
         );
     }
     response
@@ -355,6 +360,39 @@ fn adb_summary_counts_offline_and_network_before_usb() {
         adb_summary(&rows, 2, 3),
         "В списке ADB: 5 (USB: 1, по сети: 2, прочие: 2) | Окон scrcpy: 2 | В очереди: 3"
     );
+}
+
+#[test]
+fn sidebar_screen_badge_uses_accent_color() {
+    let ctx = egui::Context::default();
+    theme(&ctx);
+    let output = ctx.run(Default::default(), |ctx| {
+        egui::SidePanel::left("test_nav").show(ctx, |ui| {
+            row(ui, 0, "Парк", true, 3);
+            row(ui, 4, "Экран телефона", false, 2);
+        });
+    });
+    let mut found_park = None;
+    let mut found_screen = None;
+    for s in output.shapes {
+        if let egui::Shape::Text(t) = s.shape {
+            let text = t.galley.text();
+            let color = t
+                .galley
+                .job
+                .sections
+                .first()
+                .map(|sec| sec.format.color)
+                .unwrap_or(t.fallback_color);
+            if text == "3" {
+                found_park = Some(color);
+            } else if text == "2" {
+                found_screen = Some(color);
+            }
+        }
+    }
+    assert_eq!(found_park, Some(MUTED));
+    assert_eq!(found_screen, Some(C::from_rgb(75, 139, 244)));
 }
 impl Park {
     pub(super) fn footer_summary(&self) -> String {
