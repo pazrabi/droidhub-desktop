@@ -1,4 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+#[path = "droidhub/park_table.rs"]
+mod park_table;
 #[path = "droidhub/actions.rs"]
 mod actions;
 #[path = "droidhub/background.rs"]
@@ -150,6 +152,7 @@ struct Park {
     error: Option<String>,
     search: String,
     filter: ParkFilter,
+    table_view: bool,
     thumbnails: viewer::Thumbnails,
     pending: Option<mpsc::Receiver<io::Result<Vec<Value>>>>,
     updated: Option<Instant>,
@@ -824,7 +827,7 @@ impl Park {
                                 self.card = Some(card);
                             }
                         } else {
-                            ui.centered_and_justified(|ui| ui.weak("Выберите телефон в сетке"));
+                            ui.centered_and_justified(|ui| ui.weak("Выберите телефон в Парке"));
                         }
                     });
             });
@@ -910,6 +913,8 @@ impl Park {
                 field.response.surrender_focus();
                 focus_list = true;
             }
+            ui.selectable_value(&mut self.table_view, false, "Сетка");
+            ui.selectable_value(&mut self.table_view, true, "Таблица");
             org.toolbar(ui, &self.marks.all(&self.selected), &self.marks);
         });
         ui.add_space(10.);
@@ -1068,16 +1073,23 @@ impl Park {
             }
             return;
         }
-        let columns = park_columns(ui.available_width());
+        let table = self.table_view;
+        let columns = if table { 1 } else { park_columns(ui.available_width()) };
+        let width = if table { ui.available_width().max(461.) } else { 164. };
+        let page_rows = ((ui.available_height() - park_table::HEIGHT) / (park_table::HEIGHT + 2.)).floor().max(1.) as usize;
+        let mut occurrences = std::collections::HashMap::new();
         let keys: Vec<_> = visible_rows
             .iter()
             .map(|r| {
-                ui.make_persistent_id((
+                let id = ui.make_persistent_id((
                     "phone-row",
                     r["serial"].as_str(),
                     r["transport"].as_str(),
                     r["usb"].as_str(),
-                ))
+                ));
+                let n = occurrences.entry(id).or_insert(0usize);
+                *n += 1;
+                if *n == 1 { id } else { id.with(*n) }
             })
             .collect();
         let mut focus = focus_list.then_some(0usize);
@@ -1099,6 +1111,12 @@ impl Park {
                     if pressed(egui::Key::ArrowRight) {
                         focus = Some((i + 1).min(keys.len() - 1));
                     }
+                    if table && pressed(egui::Key::PageDown) {
+                        focus = Some((i + page_rows).min(keys.len() - 1));
+                    }
+                    if table && pressed(egui::Key::PageUp) {
+                        focus = Some(i.saturating_sub(page_rows));
+                    }
                     if pressed(egui::Key::Home) {
                         focus = Some(0);
                     }
@@ -1117,13 +1135,14 @@ impl Park {
         let keyboard_target = focus;
         let mut candidates = viewer::Candidates::default();
         let grid_height = ui.available_height();
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        let body = |ui: &mut egui::Ui| {
+            egui::ScrollArea::vertical().id_salt(("park-content", table)).show(ui, |ui| {
             let mut count = 0;
-            egui::Grid::new("park-tiles")
+            egui::Grid::new(("park-tiles",table))
                 .num_columns(columns)
-                .spacing([8., 8.])
-                .min_col_width(164.)
-                .max_col_width(164.)
+                .spacing([8., if table {2.} else {8.}])
+                .min_col_width(width)
+                .max_col_width(width)
                 .show(ui, |ui| {
                     for (i, row) in visible_rows.into_iter().enumerate() {
                         let field = |key: &str| row[key].as_str().unwrap_or("—");
@@ -1150,6 +1169,38 @@ impl Park {
                         };
                         let mut checked =
                             self.selected.contains_key(serial) || self.marks.checked(serial);
+                        if table {
+                            let state = match status {
+                                "Готов" => if inventory.charge(serial).is_some() {"✓ Готов · USB + Hub"} else {"✓ Готов · USB"}.to_owned(),
+                                "Нет связи" => "○ Нет связи".to_owned(),
+                                _ => format!("! {status}"),
+                            };
+                            let (response, check) = park_table::Row {
+                                name: &name, serial, status: &state, color, checked,
+                                charge: &self.marks.charge(serial, tid, inventory.charge(serial)),
+                                seen: self.marks.seen_at(serial),
+                            }.show(ui, width, keys[i]);
+                            if local && (toggle == Some(i) || (check && response.clicked() && !response.double_clicked())) {
+                                self.marks.mark(&mut self.selected,serial,ready_rows.get(serial),!checked);
+                            }
+                            if response.clicked() || focus == Some(i) {
+                                response.request_focus();
+                                if local { self.card = Some(card::Card::new(row)); }
+                            }
+                            if keyboard_target == Some(i) { ui.scroll_to_rect(response.rect, None); }
+                            if response.has_focus() {
+                                ui.memory_mut(|m| m.set_focus_lock_filter(keys[i], egui::EventFilter {
+                                    vertical_arrows: true, horizontal_arrows: true, ..Default::default()
+                                }));
+                            }
+                            if ready && (open == Some(i) || (!check && response.double_clicked())) {
+                                self.card = None;
+                                self.opening.embed(vec![(serial.to_owned(), tid.to_owned())]);
+                                self.page = 4;
+                            }
+                            ui.end_row();
+                            continue;
+                        }
                         egui::Frame::new()
                             .inner_margin(8)
                             .corner_radius(9)
@@ -1295,8 +1346,20 @@ impl Park {
                 let empty = self.rows.is_empty() && missing.is_empty() && !inventory.has_extra();
                 chrome::empty_grid(ui, empty, grid_height);
             }
-        });
+            });
+        };
+        if table {
+            egui::ScrollArea::horizontal().id_salt("park-table-x").show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.;
+                ui.set_width(width);
+                park_table::header(ui, width);
+                body(ui);
+            });
+        } else {
+            body(ui);
+        }
         if allowed
+            && !table
             && self.page == 0
             && self.error.is_none()
             && self
@@ -1542,6 +1605,37 @@ fn park_grid_focus_and_marks_are_independent() {
     assert_eq!(park.selected, BTreeMap::from([("B".into(), "8".into())]));
     draw(&mut park, Some(egui::Key::ArrowLeft), false);
     assert_eq!(park.selected.get("B").unwrap(), "8");
+
+    park.table_view = true;
+    draw(&mut park, None, true);
+    draw(&mut park, None, false);
+    draw(&mut park, Some(egui::Key::ArrowDown), false);
+    assert_eq!(park.selected.len(), 1);
+    draw(&mut park, Some(egui::Key::Space), false);
+    assert!(park.selected.is_empty());
+    draw(&mut park, Some(egui::Key::PageUp), false);
+    draw(&mut park, Some(egui::Key::Space), false);
+    assert_eq!(park.selected.get("A").unwrap(), "7");
+    park.search = "Beta".into();
+    draw(&mut park, None, false);
+    assert!(park.selected.is_empty());
+    park.search.clear();
+    park.table_view = false;
+    draw(&mut park, None, false);
+    assert_eq!(park.selected.get("A").unwrap(), "7");
+    park.table_view = true;
+    draw(&mut park, None, true);
+    let mut next = park.rows.clone();
+    next[0]["usb"] = json!("3");
+    for expected in ["reconnecting", "ready"] {
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok(next.clone())).unwrap();
+        park.pending = Some(rx);
+        park.poll(&ctx);
+        assert_eq!(park.rows[0]["status"], expected);
+        draw(&mut park, Some(egui::Key::Space), false);
+        assert!(park.selected.is_empty(), "old focus cannot select a replacement row");
+    }
 }
 
 #[test]
