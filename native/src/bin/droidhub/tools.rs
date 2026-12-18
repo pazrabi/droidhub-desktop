@@ -10,6 +10,54 @@ pub struct Paths {
     pub adb: Option<PathBuf>,
     pub scrcpy: Option<PathBuf>,
 }
+fn bundle_dir(exe: &Path) -> Option<PathBuf> {
+    let bin = exe.parent()?;
+    let contents = bin.parent()?;
+    if bin.file_name()? != "MacOS" || contents.file_name()? != "Contents" {
+        return None;
+    }
+    Some(contents.join("Resources/tools"))
+}
+
+fn bundled() -> Option<PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    bundle_dir(&std::env::current_exe().ok()?).filter(|d| d.is_dir())
+}
+
+pub(super) fn configure_scrcpy(cmd: &mut Command, path: &Path) -> Result<(), &'static str> {
+    if let Some(dir) = bundled().filter(|dir| dir.join("scrcpy") == path) {
+        let server = dir.join("scrcpy-server");
+        if !droidhub_core::usb::inspector::verified_server(&server) {
+            return Err("Повреждён встроенный scrcpy-server");
+        }
+        cmd.env("SCRCPY_SERVER_PATH", server);
+    }
+    Ok(())
+}
+
+// Check the same resolution used by Finder without opening the GUI or contacting ADB.
+pub(super) fn check_bundled() -> Result<(), &'static str> {
+    let dir = bundled().ok_or("Нет встроенных инструментов")?;
+    let paths = Tools::default().paths;
+    let adb = dir.join("adb");
+    let scrcpy = dir.join("scrcpy");
+    let decoder = decoder_path(&std::env::var("DROIDHUB_FFMPEG_PATH").unwrap_or_default())?;
+    let inspector = inspector_files().ok_or("Нет сервера")?;
+    if paths.adb.as_ref() != Some(&adb)
+        || paths.scrcpy.as_ref() != Some(&scrcpy)
+        || decoder != dir.join("ffmpeg")
+        || inspector.server != dir.join("scrcpy-server")
+    {
+        return Err("Выбраны внешние инструменты");
+    }
+    configure_scrcpy(&mut Command::new(&scrcpy), &scrcpy)?;
+    droidhub_core::verify_package::verify(dir.ancestors().nth(3).ok_or("Неверный пакет")?, false)
+        .map_err(|_| "Не удалось подтвердить пакет")?;
+    Ok(())
+}
+
 pub(super) fn resolve(name: &str, input: &str) -> Result<Option<PathBuf>, &'static str> {
     if !input.trim().is_empty() {
         let path = Path::new(input.trim());
@@ -38,6 +86,14 @@ pub(super) fn resolve(name: &str, input: &str) -> Result<Option<PathBuf>, &'stat
             return Err("Укажите исполняемый файл .exe");
         }
         return Ok(Some(path.into()));
+    }
+    if let Some(dir) = bundled() {
+        let path = dir.join(name);
+        return resolve(
+            name,
+            path.to_str()
+                .ok_or("Путь к приложению должен быть в UTF-8.")?,
+        );
     }
     let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     let mut dirs: Vec<_> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
@@ -388,10 +444,13 @@ pub(super) struct InspectorFiles {
 
 static INSPECTOR: std::sync::LazyLock<std::sync::RwLock<Option<InspectorFiles>>> =
     std::sync::LazyLock::new(|| {
-        let config = std::env::var_os("DROIDHUB_INSPECTOR_SERVER").map(|server| InspectorFiles {
-            server: server.into(),
-            decoder: None,
-        });
+        let config = std::env::var_os("DROIDHUB_INSPECTOR_SERVER")
+            .map(PathBuf::from)
+            .or_else(|| bundled().map(|dir| dir.join("scrcpy-server")))
+            .map(|server| InspectorFiles {
+                server,
+                decoder: None,
+            });
         std::sync::RwLock::new(config)
     });
 
@@ -444,6 +503,14 @@ fn find_server(scrcpy: Option<&Path>, custom: &str) -> Result<PathBuf, &'static 
             );
         }
         return Ok(path.into());
+    }
+    if let Some(dir) = bundled() {
+        return find_server(
+            None,
+            dir.join("scrcpy-server")
+                .to_str()
+                .ok_or("Некорректный путь")?,
+        );
     }
     let exe = std::env::current_exe().ok();
     let tools = exe.as_deref().and_then(Path::parent).map(|p| {
@@ -572,4 +639,15 @@ fn inspector_checks_installed_files_offline() {
         .write_all(&[0])
         .unwrap();
     assert!(!droidhub_core::usb::inspector::verified_server(&jar));
+}
+
+#[test]
+fn bundle_paths_follow_moved_app_only() {
+    let root = std::env::temp_dir().join("Новая папка/Телефоны.app/Contents");
+    assert_eq!(
+        bundle_dir(&root.join("MacOS/droidhub")),
+        Some(root.join("Resources/tools"))
+    );
+    assert!(bundle_dir(&root.join("debug/droidhub")).is_none());
+    assert!(bundle_dir(Path::new("target/MacOS/droidhub")).is_none());
 }

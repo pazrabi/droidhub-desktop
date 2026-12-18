@@ -12,7 +12,7 @@ const ERROR: &str = "VIDEO_FAILED";
 const UNKNOWN: &str = "INPUT_OUTCOME_UNKNOWN";
 pub const MAX_PASTE: usize = (1 << 18) - 14;
 const MAX_COPY: usize = (1 << 18) - 5;
-const SERVER: &str = "764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc536";
+use crate::verify_package::SCRCPY_SERVER_SHA256 as SERVER;
 
 const SERVER_LIMIT: u64 = 1 << 20;
 

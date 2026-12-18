@@ -1434,6 +1434,14 @@ fn dock_uses_droidhub_artwork() {
 fn main() -> eframe::Result {
     droidhub_core::verify_package::retain_revision();
     let cli: Vec<_> = std::env::args_os().skip(1).collect();
+    if cli.len() == 1 && cli[0] == "--check-bundled-tools" {
+        if let Err(message) = tools::check_bundled() {
+            eprintln!("{message}");
+            std::process::exit(1);
+        }
+        println!(r#"{{"ok":true,"bundled_tools":4}}"#);
+        return Ok(());
+    }
     match droidhub_core::maintenance::dispatch(&cli) {
         Ok(true) => return Ok(()),
         Ok(false) => {}

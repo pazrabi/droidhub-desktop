@@ -14,6 +14,42 @@ use std::{
     path::Path,
 };
 
+pub(crate) const SCRCPY_SERVER_SHA256: &str =
+    "764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc536";
+pub const MAC_TOOLS: [&str; 4] = ["adb", "scrcpy", "ffmpeg", "scrcpy-server"];
+
+/// Collect only a flat, complete tool set. Never follow links or run the files.
+pub fn tool_manifest(dir: &Path) -> io::Result<Value> {
+    let bad = || invalid("Неверный комплект инструментов DroidHub");
+    if !dir.symlink_metadata()?.is_dir() || fs::read_dir(dir)?.count() != MAC_TOOLS.len() {
+        return Err(bad());
+    }
+    let mut tools = Map::new();
+    for name in MAC_TOOLS {
+        let path = dir.join(name);
+        let meta = path.symlink_metadata().map_err(unreadable)?;
+        if !meta.is_file() || meta.len() == 0 {
+            return Err(bad());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if name != "scrcpy-server" && meta.permissions().mode() & 0o111 == 0 {
+                return Err(bad());
+            }
+        }
+        let digest = sha256(&path, None, VERSION)?;
+        if name == "scrcpy-server" && digest != SCRCPY_SERVER_SHA256 {
+            return Err(invalid("Не подтверждён scrcpy-server 5.0.1"));
+        }
+        tools.insert(
+            name.into(),
+            serde_json::json!({"size":meta.len(),"sha256":digest}),
+        );
+    }
+    Ok(Value::Object(tools))
+}
+
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const PROGRAMS: [&str; 2] = ["droidhub", "droidhub-core"];
 const MAX_PASSPORT: u64 = 64 * 1024;
@@ -354,6 +390,13 @@ fn verify_impl(
         .get("sha256")
         .and_then(Value::as_object)
         .ok_or_else(|| invalid("Паспорт сборки не содержит контрольных сумм"))?;
+    let tools = resources.join("tools");
+    let bundled = passport.contains_key("tools");
+    if bundled || tools.try_exists()? {
+        if !cfg!(target_os = "macos") || !bundled || passport["tools"] != tool_manifest(&tools)? {
+            return Err(invalid("Инструменты не совпадают с паспортом сборки"));
+        }
+    }
     let names = program_names();
     let sealed = passport.contains_key("macos_seal");
     if sealed && (!cfg!(target_os = "macos") || passport["macos_seal"] != "codesign-v1") {
@@ -406,6 +449,14 @@ fn verify_impl(
     }
     #[cfg(target_os = "macos")]
     {
+        if bundled {
+            checked.extend(
+                MAC_TOOLS
+                    .iter()
+                    .filter(|n| **n != "scrcpy-server")
+                    .map(|n| tools.join(n)),
+            );
+        }
         verify_mac(root, &checked, require_signature, version)?;
     }
     Ok(serde_json::json!({
@@ -415,7 +466,7 @@ fn verify_impl(
         "arch": env::consts::ARCH,
         "profile": profile,
         "signature_checked": cfg!(target_os = "macos") && require_signature,
-        "files_verified": names.len(),
+        "files_verified": names.len() + if bundled {MAC_TOOLS.len()} else {0},
         "revision_verified": revision.is_some(),
     }))
 }
