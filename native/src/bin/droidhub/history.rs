@@ -497,6 +497,10 @@ impl History {
         }
     }
 
+    pub(super) fn trigger_queue_refresh(&mut self) {
+        self.queue.next = None;
+    }
+
     pub(super) fn render_report(
         &mut self,
         ui: &mut egui::Ui,
@@ -582,13 +586,20 @@ impl History {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 8.;
             ui.horizontal_wrapped(|ui| {
-                super::chrome::pill(
+                super::chrome::status_pill(
                     ui,
                     status_title(&detail.status),
-                    status_color(&detail.status),
-                    crate::chrome::colors().control,
-                    crate::chrome::colors().line,
+                    status_kind(&detail.status),
                 );
+                if active {
+                    if let Some(elapsed) = elapsed_label(detail.created_at) {
+                        ui.label(
+                            RichText::new(format!("Идёт {elapsed}"))
+                                .font(egui::FontId::monospace(12.5))
+                                .color(crate::chrome::colors().text),
+                        );
+                    }
+                }
                 report_identity(ui, &detail, native);
                 super::chrome::trailing(ui, |ui| {
                     if native
@@ -606,70 +617,40 @@ impl History {
             });
             report_summary(ui, &detail);
             if active && total_t > 0 {
-                ui.add(
-                    egui::ProgressBar::new((total_t - running_t) as f32 / total_t as f32)
-                        .text(format!("Выполнено {} из {total_t}", total_t - running_t)),
-                );
+                let (frac, label) = smart_progress(&detail);
+                super::chrome::progress_bar(ui, frac, &label);
             }
             if total_t > 1 {
                 ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    let mut filter = self.target_filter;
-                    for (value, label, n) in [
-                        (TargetFilter::All, "Все", total_t),
-                        (TargetFilter::Running, "В работе", running_t),
-                        (TargetFilter::Failed, "Сбои", failed_t),
-                        (TargetFilter::Done, "Готово", done_t),
-                    ] {
-                        let selected = filter == value;
-                        let text =
-                            RichText::new(format!("{label}  {n}"))
-                                .size(12.5)
-                                .color(if selected {
-                                    crate::chrome::colors().text
-                                } else {
-                                    crate::chrome::colors().muted
-                                });
-                        if ui
-                            .add(
-                                egui::Button::new(text)
-                                    .fill(if selected {
-                                        crate::chrome::colors().control
-                                    } else {
-                                        egui::Color32::TRANSPARENT
-                                    })
-                                    .stroke(if selected {
-                                        egui::Stroke::new(1_f32, crate::chrome::colors().line)
-                                    } else {
-                                        egui::Stroke::NONE
-                                    })
-                                    .corner_radius(6),
-                            )
-                            .clicked()
-                        {
-                            filter = value;
-                        }
-                    }
-                    self.target_filter = filter;
-                });
+                render_target_filters(
+                    ui,
+                    &mut self.target_filter,
+                    total_t,
+                    running_t,
+                    failed_t,
+                    done_t,
+                );
             }
         });
-        ui.add_space(6.);
+        ui.add_space(8.);
         manual_note(ui, &detail);
         for target in detail
             .targets
             .iter()
             .filter(|t| self.target_filter.accepts(&t.status))
         {
-            if target_card(ui, &detail, target, native) {
-                self.detached_retry = Some((id.clone(), target.device_id.clone()));
-            }
             if let Err(err) =
                 show_target_warmup_actions(ui, &self.path, &detail, target, rows, native)
             {
                 self.error = Some(err);
             }
-            ui.add_space(4.);
+            if target_card(ui, &detail, target, native, true) {
+                self.detached_retry = Some((id.clone(), target.device_id.clone()));
+            }
+            ui.add_space(6.);
+        }
+        if !detail.events.is_empty() {
+            render_event_feed(ui, &detail.events, &detail.run_id);
         }
         false
     }
@@ -684,24 +665,6 @@ impl History {
         tab: &mut usize,
         schedule: &super::schedule_ui::Panel,
     ) {
-        super::chrome::toolbar(ui, |ui| {
-            ui.label(RichText::new("Активные сценарии").font(super::chrome::bold(ui, 19.)));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add(crate::chrome::primary("Выбрать сценарий").min_size(egui::vec2(160., 30.)))
-                    .clicked()
-                {
-                    *tab = 1;
-                }
-                if ui
-                    .add_enabled(allowed, egui::Button::new("Обновить"))
-                    .clicked()
-                {
-                    self.queue.next = None;
-                }
-            });
-        });
-        ui.add_space(6.);
         let scheduled = if allowed {
             schedule.activity(&alias)
         } else {
@@ -721,26 +684,62 @@ impl History {
                 .filter(|r| r.status == "queued")
                 .count();
             let cancelling = self.queue.rows.iter().filter(|r| r.cancelling).count();
-            super::chrome::surface().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 14.;
-                    ui.label(RichText::new(format!("В работе: {running}")).strong());
-                    ui.separator();
-                    ui.weak(format!("В очереди: {queued}"));
-                    ui.separator();
-                    ui.weak(format!("По расписанию: {}", scheduled.len()));
-                    if cancelling > 0 {
-                        ui.separator();
-                        ui.colored_label(
-                            crate::chrome::colors().error,
-                            format!("Отменяются: {cancelling}"),
+            super::chrome::surface()
+                .inner_margin(egui::Margin::symmetric(14, 9))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 12.;
+                        ui.label(
+                            RichText::new(format!("● В работе: {running}"))
+                                .font(super::chrome::bold(ui, 13.))
+                                .color(if running > 0 {
+                                    crate::chrome::colors().text
+                                } else {
+                                    crate::chrome::colors().muted
+                                }),
                         );
-                    }
+                        ui.separator();
+                        ui.weak(format!("В очереди: {queued}"));
+                        ui.separator();
+                        ui.weak(format!("По расписанию: {}", scheduled.len()));
+                        if cancelling > 0 {
+                            ui.separator();
+                            ui.colored_label(
+                                crate::chrome::colors().error,
+                                format!("× Отменяются: {cancelling}"),
+                            );
+                        }
+                    });
                 });
-            });
-            ui.add_space(4.);
+            ui.add_space(6.);
         }
+        let has_active_items = allowed && (!self.queue.rows.is_empty() || !scheduled.is_empty());
+        let split = has_active_items && ui.available_width() >= 900.;
+
+        if split {
+            let left_w = (ui.available_width() * 0.37).clamp(310., 400.);
+            let mut open_report_id = None;
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.;
+                ui.vertical(|ui| {
+                    ui.set_width(left_w);
+                    open_report_id = self.queue.show(ui, actions, allowed, &alias, &scheduled);
+                });
+                if open_report_id.is_none() {
+                    ui.vertical(|ui| {
+                        ui.set_width(ui.available_width());
+                        self.render_live_monitor(ui, actions, rows, &alias, tab);
+                    });
+                }
+            });
+            if let Some(id) = open_report_id {
+                actions.open_report(Self::following(&id));
+                *tab = 3;
+            }
+            return;
+        }
+
         if let Some(id) = self.queue.show(ui, actions, allowed, &alias, &scheduled) {
             actions.open_report(Self::following(&id));
             *tab = 3;
@@ -750,6 +749,18 @@ impl History {
             self.monitor = None;
             return;
         }
+        ui.add_space(8.);
+        self.render_live_monitor(ui, actions, rows, &alias, tab);
+    }
+
+    fn render_live_monitor(
+        &mut self,
+        ui: &mut egui::Ui,
+        actions: &mut super::actions::Actions,
+        rows: &[serde_json::Value],
+        alias: &impl Fn(&str) -> String,
+        tab: &mut usize,
+    ) {
         if self.queue.selected.is_none()
             && self.queue.schedule_selection.is_none()
             && !self.queue.rows.is_empty()
@@ -775,24 +786,35 @@ impl History {
         monitor.poll_active(ui.ctx());
         monitor.label_targets(true, rows, alias);
         let Some(detail) = monitor.detail.clone() else {
+            super::chrome::surface().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.weak("Загрузка телеметрии запуска…");
+            });
             return;
         };
-        ui.add_space(8.);
+        let active = matches!(detail.status.as_str(), "queued" | "running");
         super::chrome::surface().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 8.;
             ui.horizontal_wrapped(|ui| {
                 ui.label(
-                    RichText::new(format!("Наблюдение · {}", scenario_title(&detail.scenario)))
-                        .font(super::chrome::bold(ui, 15.5)),
+                    RichText::new(scenario_title(&detail.scenario))
+                        .font(super::chrome::bold(ui, 16.)),
                 );
-                super::chrome::pill(
+                super::chrome::status_pill(
                     ui,
                     status_title(&detail.status),
-                    status_color(&detail.status),
-                    crate::chrome::colors().control,
-                    crate::chrome::colors().line,
+                    status_kind(&detail.status),
                 );
+                if active {
+                    if let Some(elapsed) = elapsed_label(detail.created_at) {
+                        ui.label(
+                            RichText::new(format!("Идёт {elapsed}"))
+                                .font(egui::FontId::monospace(12.))
+                                .color(crate::chrome::colors().muted),
+                        );
+                    }
+                }
                 super::chrome::trailing(ui, |ui| {
                     if ui.button("В отдельном окне").clicked() {
                         self.detached = Some(detail.clone());
@@ -825,61 +847,28 @@ impl History {
                 .filter(|t| matches!(t.status.as_str(), "succeeded" | "skipped"))
                 .count();
             if total > 0 {
-                ui.add(
-                    egui::ProgressBar::new((total - running) as f32 / total as f32)
-                        .text(format!("Выполнено {} из {total}", total - running)),
-                );
+                let (frac, label) = smart_progress(&detail);
+                super::chrome::progress_bar(ui, frac, &label);
+            }
+            for target in &detail.targets {
+                if let Err(err) =
+                    show_target_warmup_actions(ui, &monitor.path, &detail, target, rows, true)
+                {
+                    monitor.error = Some(err);
+                }
             }
             if total > 1 {
-                ui.horizontal_wrapped(|ui| {
-                    for (value, label, n) in [
-                        (TargetFilter::All, "Все", total),
-                        (TargetFilter::Running, "В работе", running),
-                        (TargetFilter::Failed, "Сбои", failed),
-                        (TargetFilter::Done, "Готово", done),
-                    ] {
-                        let selected = monitor.target_filter == value;
-                        let text =
-                            RichText::new(format!("{label}  {n}"))
-                                .size(12.5)
-                                .color(if selected {
-                                    crate::chrome::colors().text
-                                } else {
-                                    crate::chrome::colors().muted
-                                });
-                        if ui
-                            .add(
-                                egui::Button::new(text)
-                                    .fill(if selected {
-                                        crate::chrome::colors().control
-                                    } else {
-                                        egui::Color32::TRANSPARENT
-                                    })
-                                    .stroke(if selected {
-                                        egui::Stroke::new(1_f32, crate::chrome::colors().line)
-                                    } else {
-                                        egui::Stroke::NONE
-                                    })
-                                    .corner_radius(6),
-                            )
-                            .clicked()
-                        {
-                            monitor.target_filter = value;
-                        }
-                    }
-                });
+                render_target_filters(ui, &mut monitor.target_filter, total, running, failed, done);
             }
             for target in detail
                 .targets
                 .iter()
                 .filter(|t| monitor.target_filter.accepts(&t.status))
             {
-                let _ = target_card(ui, &detail, target, true);
-                if let Err(err) =
-                    show_target_warmup_actions(ui, &monitor.path, &detail, target, rows, true)
-                {
-                    monitor.error = Some(err);
-                }
+                let _ = target_card(ui, &detail, target, true, false);
+            }
+            if !detail.events.is_empty() {
+                render_event_feed(ui, &detail.events, &detail.run_id);
             }
         });
     }
@@ -2063,7 +2052,14 @@ impl<const N: usize> RunList<N> {
             egui::Sense::focusable_noninteractive(),
         );
         let text = ui.visuals().text_color();
-        let muted = ui.visuals().weak_text_color();
+        let muted = crate::chrome::colors().muted;
+        ui.painter()
+            .rect_filled(header, 6., crate::chrome::colors().control);
+        ui.painter().hline(
+            header.x_range(),
+            header.bottom(),
+            egui::Stroke::new(1_f32, crate::chrome::colors().line),
+        );
         paint_cells(
             ui,
             header,
@@ -2071,6 +2067,7 @@ impl<const N: usize> RunList<N> {
             self.widths,
             muted,
             muted,
+            true,
         );
         if len == 0 {
             return (None, false);
@@ -2144,16 +2141,19 @@ impl<const N: usize> RunList<N> {
                     egui::Sense::click() - egui::Sense::focusable_noninteractive(),
                 );
                 let active = selected == Some(pos);
-                if active || response.hovered() || pos % 2 == 1 {
+                if active || response.hovered() {
                     let fill = if active {
                         ui.visuals().selection.bg_fill
-                    } else if response.hovered() {
-                        ui.visuals().widgets.hovered.bg_fill
                     } else {
-                        ui.visuals().faint_bg_color
+                        crate::chrome::colors().hover
                     };
-                    ui.painter().rect_filled(rect, 5., fill);
+                    ui.painter().rect_filled(rect, 6., fill);
                 }
+                ui.painter().hline(
+                    rect.x_range(),
+                    rect.bottom(),
+                    egui::Stroke::new(1_f32, crate::chrome::colors().line.gamma_multiply(0.45)),
+                );
                 if active {
                     let bar = egui::Rect::from_min_size(
                         egui::pos2(rect.left() + 2., rect.center().y - 7.),
@@ -2169,7 +2169,7 @@ impl<const N: usize> RunList<N> {
                     tooltip.push('\n');
                     tooltip.push_str(&note);
                 }
-                paint_cells(ui, rect, entry.cells, self.widths, color, status);
+                paint_cells(ui, rect, entry.cells, self.widths, color, status, false);
                 if response.clicked() && self.enabled {
                     focus.request_focus();
                     choose = Some(pos);
@@ -2189,19 +2189,26 @@ fn paint_cells<const N: usize>(
     widths: [f32; N],
     text: Color32,
     status: Color32,
+    heading: bool,
 ) {
     let mut x = rect.left();
-    let font = egui::TextStyle::Body.resolve(ui.style());
     for (col, (value, part)) in cells.into_iter().zip(widths).enumerate() {
         let w = part * rect.width();
         let color = if col == 2 { status } else { text };
-        let mut job = egui::text::LayoutJob::simple_singleline(value, font.clone(), color);
-        job.wrap = egui::text::TextWrapping::truncate_at_width((w - 10.).max(1.));
+        let font = if heading {
+            super::chrome::bold(ui, 12.5)
+        } else if col == 3 {
+            egui::FontId::monospace(12.5)
+        } else {
+            egui::TextStyle::Body.resolve(ui.style())
+        };
+        let mut job = egui::text::LayoutJob::simple_singleline(value, font, color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width((w - 12.).max(1.));
         let galley = ui.painter().layout_job(job);
         let left = if col == 3 {
             x + (w - galley.size().x) / 2.
         } else {
-            x + 5.
+            x + 8.
         };
         ui.painter().galley(
             egui::pos2(left, rect.center().y - galley.size().y / 2.),
@@ -2504,13 +2511,205 @@ fn phone_title(serial: &str, alias: &str, rows: &[serde_json::Value]) -> String 
     }
 }
 
-fn target_card(ui: &mut egui::Ui, detail: &RunDetail, target: &TargetInfo, native: bool) -> bool {
+fn render_target_filters(
+    ui: &mut egui::Ui,
+    current: &mut TargetFilter,
+    total: usize,
+    running: usize,
+    failed: usize,
+    done: usize,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.;
+        for (value, label, n) in [
+            (TargetFilter::All, "Все", total),
+            (TargetFilter::Running, "В работе", running),
+            (TargetFilter::Failed, "Сбои", failed),
+            (TargetFilter::Done, "Готово", done),
+        ] {
+            let selected = *current == value;
+            let text_color = if selected {
+                crate::chrome::colors().text
+            } else if value == TargetFilter::Failed && n > 0 {
+                crate::chrome::colors().error
+            } else {
+                crate::chrome::colors().muted
+            };
+            let text = RichText::new(format!("{label}  {n}"))
+                .size(12.5)
+                .color(text_color);
+            if ui
+                .add(
+                    egui::Button::new(text)
+                        .fill(if selected {
+                            crate::chrome::colors().control
+                        } else {
+                            egui::Color32::TRANSPARENT
+                        })
+                        .stroke(if selected {
+                            egui::Stroke::new(1_f32, crate::chrome::colors().line)
+                        } else {
+                            egui::Stroke::NONE
+                        })
+                        .corner_radius(6),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                *current = value;
+            }
+        }
+    });
+}
+
+fn elapsed_label(created_at_ms: i64) -> Option<String> {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    if created_at_ms <= 0 || now_ms < created_at_ms {
+        return None;
+    }
+    let secs = ((now_ms - created_at_ms) / 1000) as u64;
+    let h = secs / 3600;
+    let m = (secs % 3600) / 60;
+    let s = secs % 60;
+    if h > 0 {
+        Some(format!("{h:02}:{m:02}:{s:02}"))
+    } else {
+        Some(format!("{m:02}:{s:02}"))
+    }
+}
+
+fn expected_step_count(scenario: &str) -> usize {
+    match scenario {
+        "google_warmup" => 6,
+        "account_warmup" => 5,
+        "full_diagnostics" => 8,
+        "phone_diagnostics" => 6,
+        "readiness" => 4,
+        "usb_diagnostics" => 4,
+        "phone_geo_setup" => 3,
+        "package_check" | "settings_check" => 3,
+        _ => 4,
+    }
+}
+
+fn smart_progress(detail: &RunDetail) -> (f32, String) {
+    let total = detail.targets.len();
+    let running = detail
+        .targets
+        .iter()
+        .filter(|t| matches!(t.status.as_str(), "queued" | "running"))
+        .count();
+    let completed = total.saturating_sub(running);
+    if total == 1 && running == 1 {
+        let target = &detail.targets[0];
+        let expected = expected_step_count(&detail.scenario);
+        let done_steps = detail
+            .events
+            .iter()
+            .filter(|e| e.step_id.is_some() && matches!(e.status.as_str(), "succeeded" | "skipped"))
+            .map(|e| e.step_id.as_deref().unwrap_or_default())
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        let current_step = target
+            .progress
+            .as_ref()
+            .map(|(s, _)| step_title(s))
+            .or_else(|| target.step.as_deref().map(step_title));
+        let frac = ((done_steps as f32 + 0.35) / expected.max(done_steps + 1) as f32).min(0.95);
+        let label = match current_step {
+            Some(step) => format!("Этап: {step} · выполнено {done_steps} из {expected}"),
+            None if target.status == "queued" => "Ожидает в очереди…".to_owned(),
+            None => format!("Выполняется · шагов: {done_steps}/{expected}"),
+        };
+        return (frac, label);
+    }
+    let frac = if total == 0 {
+        0.0
+    } else {
+        completed as f32 / total as f32
+    };
+    (frac, format!("Выполнено {completed} из {total}"))
+}
+
+fn render_event_feed(ui: &mut egui::Ui, events: &[EventInfo], run_id: &str) {
+    ui.add_space(4.);
+    egui::CollapsingHeader::new(
+        RichText::new(format!("Лента событий ({})", events.len()))
+            .font(super::chrome::bold(ui, 13.))
+            .color(crate::chrome::colors().muted),
+    )
+    .id_salt(("event-feed", run_id))
+    .default_open(false)
+    .show(ui, |ui| {
+        egui::Frame::new()
+            .fill(crate::chrome::colors().inset)
+            .stroke(egui::Stroke::new(1_f32, crate::chrome::colors().line))
+            .corner_radius(8)
+            .inner_margin(10)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                egui::ScrollArea::vertical()
+                    .id_salt(("event-feed-scroll", run_id))
+                    .max_height(180.)
+                    .show(ui, |ui| {
+                        for ev in events.iter().rev().take(30) {
+                            let time = chrono::DateTime::from_timestamp_millis(ev.created_at)
+                                .map(|utc| {
+                                    utc.with_timezone(&chrono::Local)
+                                        .format("%H:%M:%S")
+                                        .to_string()
+                                })
+                                .unwrap_or_else(|| "—".into());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(time)
+                                        .font(egui::FontId::monospace(11.5))
+                                        .color(crate::chrome::colors().muted),
+                                );
+                                let mark = match ev.status.as_str() {
+                                    "succeeded" => "●",
+                                    "failed" | "cancelled" => "×",
+                                    "running" => "›",
+                                    _ => "○",
+                                };
+                                ui.colored_label(
+                                    status_color(&ev.status),
+                                    format!("{mark} {}", status_title(&ev.status)),
+                                );
+                                if let Some(step) = &ev.step_id {
+                                    ui.label(step_title(step));
+                                }
+                                if let Some(code) = &ev.code {
+                                    ui.label(
+                                        RichText::new(code)
+                                            .font(egui::FontId::monospace(11.5))
+                                            .color(crate::chrome::colors().muted),
+                                    );
+                                }
+                            });
+                        }
+                    });
+            });
+    });
+}
+
+fn target_card(
+    ui: &mut egui::Ui,
+    detail: &RunDetail,
+    target: &TargetInfo,
+    native: bool,
+    elevated: bool,
+) -> bool {
     ui.push_id((&detail.run_id, &target.device_id), |ui| {
-        let mut frame = super::chrome::surface().fill(crate::chrome::colors().canvas);
+        let mut frame = super::chrome::surface().fill(if elevated {
+            crate::chrome::colors().surface
+        } else {
+            crate::chrome::colors().canvas
+        });
         if target.status == "failed" {
             frame = frame.stroke(egui::Stroke::new(
                 1_f32,
-                crate::chrome::colors().error.gamma_multiply(0.45),
+                crate::chrome::colors().error.gamma_multiply(0.5),
             ));
         }
         frame
@@ -2541,14 +2740,7 @@ fn target_header(ui: &mut egui::Ui, detail: &RunDetail, t: &TargetInfo, native: 
             ui.weak(format!("Заряд {level}%"));
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let color = status_color(&t.status);
-            egui::Frame::new()
-                .fill(color.gamma_multiply(0.13))
-                .corner_radius(5)
-                .inner_margin(egui::Margin::symmetric(8, 3))
-                .show(ui, |ui| {
-                    ui.colored_label(color, status_title(&t.status));
-                });
+            super::chrome::status_pill(ui, status_title(&t.status), status_kind(&t.status));
         });
     });
     if retryable(detail, t) {
@@ -2614,40 +2806,55 @@ fn show_target_warmup_actions(
         if let Some(cp) =
             droidhub_core::google_warmup_store::get_checkpoint(base_dir, &target.device_id)
         {
-            egui::Frame::group(ui.style())
-                .fill(crate::chrome::colors().surface)
-                .stroke(egui::Stroke::new(1.0_f32, crate::chrome::colors().line))
+            let mut resume_err = None;
+            egui::Frame::new()
+                .fill(crate::chrome::colors().control)
+                .stroke(egui::Stroke::new(
+                    1.2_f32,
+                    crate::chrome::colors().warning.gamma_multiply(0.65),
+                ))
                 .corner_radius(8)
                 .inner_margin(12)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.colored_label(
-                        crate::chrome::colors().warning,
-                        "Ожидание подтверждения на телефоне",
-                    );
+                    ui.horizontal_wrapped(|ui| {
+                        super::chrome::status_pill(
+                            ui,
+                            "Ожидание подтверждения на телефоне",
+                            super::chrome::StatusKind::Warning,
+                        );
+                        super::chrome::trailing(ui, |ui| {
+                            if !cp.resumed
+                                && ui
+                                    .add(crate::chrome::primary(
+                                        RichText::new("Продолжить")
+                                            .font(super::chrome::bold(ui, 13.5)),
+                                    ))
+                                    .clicked()
+                                && !droidhub_core::google_warmup_store::mark_checkpoint_resumed(
+                                    base_dir,
+                                    &target.device_id,
+                                )
+                            {
+                                resume_err = Some(
+                                    "Не удалось отправить сигнал продолжения для чекпоинта."
+                                        .to_owned(),
+                                );
+                            }
+                        });
+                    });
                     if !cp.message.is_empty() {
+                        ui.add_space(4.);
                         ui.label(&cp.message);
                     }
                     if cp.resumed {
+                        ui.add_space(4.);
                         ui.weak("Сигнал «Продолжить» отправлен, сценарий возобновляет работу…");
-                    } else if ui
-                        .add(crate::chrome::primary(
-                            RichText::new("Продолжить").font(super::chrome::bold(ui, 15.)),
-                        ))
-                        .clicked()
-                    {
-                        if !droidhub_core::google_warmup_store::mark_checkpoint_resumed(
-                            base_dir,
-                            &target.device_id,
-                        ) {
-                            return Err(
-                                "Не удалось отправить сигнал продолжения для чекпоинта.".to_owned()
-                            );
-                        }
                     }
-                    Ok::<(), String>(())
-                })
-                .inner?;
+                });
+            if let Some(err) = resume_err {
+                return Err(err);
+            }
         }
     }
 
@@ -2777,7 +2984,7 @@ fn draw_snapshot(
     report_summary(ui, detail);
     manual_note(ui, detail);
     for target in &detail.targets {
-        if target_card(ui, detail, target, native) {
+        if target_card(ui, detail, target, native, true) {
             *retry = Some((detail.run_id.clone(), target.device_id.clone()));
         }
     }
@@ -2863,6 +3070,16 @@ fn status_title(status: &str) -> &str {
         "running" => "Выполняется",
         "queued" => "В очереди",
         other => other,
+    }
+}
+
+fn status_kind(status: &str) -> super::chrome::StatusKind {
+    match status {
+        "succeeded" => super::chrome::StatusKind::Good,
+        "failed" => super::chrome::StatusKind::Error,
+        "partial" => super::chrome::StatusKind::Warning,
+        "running" => super::chrome::StatusKind::Running,
+        _ => super::chrome::StatusKind::Muted,
     }
 }
 
@@ -3726,6 +3943,37 @@ mod tests {
         assert_eq!(detail.events.len(), 100);
         assert!(!detail.has_older_events);
         assert!(!detail.has_newer_events);
+    }
+
+    #[test]
+    fn smart_progress_tracks_steps_for_single_device_runs() {
+        let detail = RunDetail {
+            scenario: "google_warmup".into(),
+            status: "running".into(),
+            targets: vec![TargetInfo {
+                device_id: "SER1".into(),
+                status: "running".into(),
+                progress: Some(("auth".into(), "running".into())),
+                ..Default::default()
+            }],
+            events: vec![
+                EventInfo {
+                    step_id: Some("account_lookup".into()),
+                    status: "succeeded".into(),
+                    ..Default::default()
+                },
+                EventInfo {
+                    step_id: Some("env_check".into()),
+                    status: "succeeded".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let (frac, label) = smart_progress(&detail);
+        assert!(frac > 0.3 && frac < 0.9, "unexpected frac: {frac}");
+        assert!(label.contains("Авторизация"), "label: {label}");
+        assert!(label.contains("2 из 6"), "label: {label}");
     }
 
     #[test]

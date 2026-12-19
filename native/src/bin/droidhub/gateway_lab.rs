@@ -173,7 +173,7 @@ impl Lab {
     }
     pub(super) fn show(&mut self, ctx: &egui::Context) -> bool {
         let mut close = false;
-        let dialog = egui::Modal::new("gateway_lab".into()).show(ctx, |ui| {
+        let dialog = crate::chrome::modal("gateway_lab").show(ctx, |ui| {
             ui.set_width(700.);
             ui.set_max_height(ctx.screen_rect().height() - 50.);
             ui.heading("Шлюз стенда · Симуляция");
@@ -318,7 +318,7 @@ impl Lab {
             });
         });
         if let Some((i, _, block)) = self.confirm {
-            let confirm = egui::Modal::new("lab_confirm".into()).show(ctx, |ui| {
+            let confirm = crate::chrome::modal("lab_confirm").show(ctx, |ui| {
                 let op = if block {
                     "Заблокировать интернет"
                 } else {

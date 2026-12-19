@@ -20,38 +20,38 @@ pub(crate) struct Palette {
     pub(crate) text: C,
 }
 const DARK: Palette = Palette {
-    canvas: C::from_gray(18),
-    inset: C::from_gray(13),
-    sidebar: C::from_gray(23),
-    surface: C::from_gray(29),
-    control: C::from_gray(38),
-    hover: C::from_gray(47),
-    line: C::from_gray(45),
+    canvas: C::from_gray(16),
+    inset: C::from_gray(12),
+    sidebar: C::from_gray(20),
+    surface: C::from_gray(26),
+    control: C::from_gray(35),
+    hover: C::from_gray(45),
+    line: C::from_gray(44),
     selected: C::from_gray(50),
-    primary: C::from_gray(238),
-    accent: C::from_gray(242),
-    good: C::from_gray(226),
-    error: C::from_rgb(220, 114, 110),
-    warning: C::from_gray(172),
-    muted: C::from_gray(164),
+    primary: C::from_gray(240),
+    accent: C::from_gray(244),
+    good: C::from_gray(228),
+    error: C::from_rgb(224, 108, 104),
+    warning: C::from_gray(214),
+    muted: C::from_gray(152),
     text: C::from_gray(238),
 };
 const LIGHT: Palette = Palette {
-    canvas: C::from_gray(245),
+    canvas: C::from_gray(246),
     inset: C::from_gray(236),
-    sidebar: C::from_gray(252),
+    sidebar: C::from_gray(251),
     surface: C::from_gray(255),
     control: C::from_gray(248),
-    hover: C::from_gray(236),
-    line: C::from_gray(214),
-    selected: C::from_gray(228),
-    primary: C::from_gray(26),
-    accent: C::from_gray(22),
-    good: C::from_gray(34),
-    error: C::from_rgb(176, 52, 48),
-    warning: C::from_gray(96),
-    muted: C::from_gray(96),
-    text: C::from_gray(26),
+    hover: C::from_gray(238),
+    line: C::from_gray(220),
+    selected: C::from_gray(232),
+    primary: C::from_gray(24),
+    accent: C::from_gray(20),
+    good: C::from_gray(32),
+    error: C::from_rgb(178, 48, 44),
+    warning: C::from_gray(44),
+    muted: C::from_gray(106),
+    text: C::from_gray(24),
 };
 thread_local! {
     static CURRENT: std::cell::Cell<&'static Palette> = const { std::cell::Cell::new(&DARK) };
@@ -83,14 +83,14 @@ pub(crate) fn destructive(text: &str) -> egui::Button<'static> {
 pub(crate) fn destructive_if(enabled: bool, text: &str) -> egui::Button<'static> {
     if enabled {
         egui::Button::new(RichText::new(text).color(colors().error))
-            .fill(colors().control)
+            .fill(colors().error.gamma_multiply(0.08))
             .stroke(Stroke::new(1_f32, colors().error.gamma_multiply(0.45)))
-            .corner_radius(7)
+            .corner_radius(6)
     } else {
         egui::Button::new(RichText::new(text).color(colors().muted))
             .fill(colors().control)
             .stroke(Stroke::new(1_f32, colors().line))
-            .corner_radius(7)
+            .corner_radius(6)
     }
 }
 
@@ -103,12 +103,12 @@ pub(crate) fn primary_if(enabled: bool, text: impl Into<RichText>) -> egui::Butt
         egui::Button::new(text.into().color(colors().canvas))
             .fill(colors().primary)
             .stroke(Stroke::NONE)
-            .corner_radius(7)
+            .corner_radius(6)
     } else {
         egui::Button::new(text.into().color(colors().muted))
             .fill(colors().control)
             .stroke(Stroke::new(1_f32, colors().line))
-            .corner_radius(7)
+            .corner_radius(6)
     }
 }
 
@@ -127,7 +127,7 @@ pub(crate) fn segmented<T: Copy + PartialEq>(
     egui::Frame::new()
         .fill(colors().inset)
         .stroke(Stroke::new(1_f32, colors().line))
-        .corner_radius(8)
+        .corner_radius(7)
         .inner_margin(egui::Margin::same(2))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -149,7 +149,7 @@ pub(crate) fn segmented<T: Copy + PartialEq>(
                         } else {
                             Stroke::NONE
                         })
-                        .corner_radius(6)
+                        .corner_radius(5)
                         .min_size(vec2(0., 26.));
                     let mut resp = ui.add(btn);
                     if let Some(hint) = hint {
@@ -170,12 +170,168 @@ pub(crate) fn segmented<T: Copy + PartialEq>(
 }
 
 pub(crate) fn modal(id: impl Into<egui::Id>) -> egui::Modal {
-    let scrim = if colors().canvas.r() < 128 {
-        C::from_black_alpha(155)
+    let dark = colors().canvas.r() < 128;
+    let scrim = if dark {
+        C::from_black_alpha(165)
     } else {
-        C::from_black_alpha(75)
+        C::from_black_alpha(80)
     };
-    egui::Modal::new(id.into()).backdrop_color(scrim)
+    let frame = egui::Frame::new()
+        .fill(colors().surface)
+        .stroke(Stroke::new(1_f32, colors().line))
+        .corner_radius(12)
+        .inner_margin(18)
+        .shadow(egui::epaint::Shadow {
+            offset: [0, 10],
+            blur: 28,
+            spread: 0,
+            color: C::from_black_alpha(if dark { 140 } else { 36 }),
+        });
+    egui::Modal::new(id.into())
+        .backdrop_color(scrim)
+        .frame(frame)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StatusKind {
+    Good,
+    Running,
+    Warning,
+    Error,
+    Muted,
+}
+
+pub(crate) fn status_pill(ui: &mut egui::Ui, text: &str, kind: StatusKind) -> egui::Response {
+    let (mark, fg, bg, border) = match kind {
+        StatusKind::Good => ("● ", colors().good, colors().control, colors().line),
+        StatusKind::Running => (
+            "● ",
+            colors().text,
+            colors().control,
+            colors().muted.gamma_multiply(0.7),
+        ),
+        StatusKind::Warning => (
+            "◎ ",
+            colors().warning,
+            colors().control,
+            colors().warning.gamma_multiply(0.5),
+        ),
+        StatusKind::Error => (
+            "× ",
+            colors().error,
+            colors().error.gamma_multiply(0.11),
+            colors().error.gamma_multiply(0.45),
+        ),
+        StatusKind::Muted => ("○ ", colors().muted, colors().inset, colors().line),
+    };
+    let label = format!("{mark}{text}");
+    let font = bold(ui, 11.5);
+    let galley = ui.painter().layout_no_wrap(label, font, fg);
+    let size = galley.size() + vec2(14., 6.);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        p.rect_filled(rect, 5., bg);
+        p.rect_stroke(
+            rect,
+            5.,
+            Stroke::new(1_f32, border),
+            egui::StrokeKind::Inside,
+        );
+        p.galley(rect.center() - galley.size() * 0.5, galley, fg);
+    }
+    resp
+}
+
+pub(crate) fn progress_bar(ui: &mut egui::Ui, fraction: f32, label: &str) {
+    let frac = fraction.clamp(0.0, 1.0);
+    let pct = format!("{}%", (frac * 100.0).round() as u32);
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 5.;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(label).size(12.5).color(colors().muted));
+            trailing(ui, |ui| {
+                ui.label(
+                    RichText::new(pct)
+                        .font(FontId::monospace(12.))
+                        .color(colors().text),
+                );
+            });
+        });
+        let (rect, _) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 6.), egui::Sense::hover());
+        if ui.is_rect_visible(rect) {
+            let p = ui.painter();
+            p.rect_filled(rect, 3., colors().inset);
+            p.rect_stroke(
+                rect,
+                3.,
+                Stroke::new(1_f32, colors().line),
+                egui::StrokeKind::Inside,
+            );
+            let fill_w = (rect.width() * frac).max(if frac > 0.0 { 6. } else { 0. });
+            if fill_w > 0.0 {
+                let fill =
+                    Rect::from_min_size(rect.min, vec2(fill_w.min(rect.width()), rect.height()));
+                p.rect_filled(fill, 3., colors().primary);
+            }
+        }
+    });
+}
+
+pub(crate) fn checkbox(ui: &mut egui::Ui, enabled: bool, checked: &mut bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(
+        vec2(18., 20.),
+        if enabled {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        },
+    );
+    if enabled && resp.clicked() {
+        *checked = !*checked;
+    }
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let center = rect.center();
+        let box_rect = Rect::from_center_size(center, vec2(15., 15.));
+        if *checked {
+            let fill = if enabled {
+                colors().primary
+            } else {
+                colors().muted
+            };
+            p.rect_filled(box_rect, 4., fill);
+            p.add(egui::Shape::line(
+                vec![
+                    center + vec2(-3.8, 0.2),
+                    center + vec2(-1.0, 3.0),
+                    center + vec2(4.0, -2.8),
+                ],
+                Stroke::new(1.7_f32, colors().canvas),
+            ));
+        } else {
+            let border = if !enabled {
+                colors().line.gamma_multiply(0.6)
+            } else if resp.hovered() {
+                colors().muted
+            } else {
+                colors().line
+            };
+            p.rect_filled(box_rect, 4., colors().control);
+            p.rect_stroke(
+                box_rect,
+                4.,
+                Stroke::new(1_f32, border),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
 }
 
 pub(crate) fn pill(ui: &mut egui::Ui, text: &str, fg: C, bg: C, border: C) -> egui::Response {
@@ -195,6 +351,41 @@ pub(crate) fn pill(ui: &mut egui::Ui, text: &str, fg: C, bg: C, border: C) -> eg
         p.galley(rect.center() - galley.size() * 0.5, galley, fg);
     }
     resp
+}
+
+pub(crate) fn labeled_checkbox(
+    ui: &mut egui::Ui,
+    enabled: bool,
+    checked: &mut bool,
+    label: impl Into<String>,
+) -> bool {
+    let text = label.into();
+    let before = *checked;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 7.;
+        checkbox(ui, enabled, checked);
+        let color = if enabled {
+            colors().text
+        } else {
+            colors().muted
+        };
+        let resp = ui.add(
+            egui::Label::new(RichText::new(text).size(13.5).color(color))
+                .sense(if enabled {
+                    egui::Sense::click()
+                } else {
+                    egui::Sense::hover()
+                })
+                .selectable(false),
+        );
+        if enabled {
+            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            if resp.clicked() {
+                *checked = !*checked;
+            }
+        }
+    });
+    *checked != before
 }
 
 fn preference() -> std::path::PathBuf {
@@ -220,51 +411,108 @@ pub(super) fn initial_theme(ctx: &egui::Context) {
     );
 }
 
-// Use a system face for titles, retaining egui's glyph fallbacks and headless defaults.
+// Use crisp native system faces (Regular, Medium, Bold, Mono), retaining egui fallbacks.
 fn install_titles(ctx: &egui::Context) {
-    #[cfg(target_os = "macos")]
-    let paths = [
-        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
-        "/System/Library/Fonts/Supplemental/Verdana Bold.ttf",
-    ];
-    #[cfg(windows)]
-    let paths = [
-        r"C:\Windows\Fonts\segoeuib.ttf",
-        r"C:\Windows\Fonts\arialbd.ttf",
-    ];
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let paths = [
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-    ];
-    let Some(data) = paths.iter().find_map(|path| std::fs::read(path).ok()) else {
-        return;
-    };
     let mut defs = egui::FontDefinitions::default();
+    let mut loaded_any = false;
+
     #[cfg(target_os = "macos")]
-    let regular = "/System/Library/Fonts/Supplemental/Arial.ttf";
-    #[cfg(windows)]
-    let regular = r"C:\Windows\Fonts\segoeui.ttf";
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let regular = "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf";
-    if let Ok(data) = std::fs::read(regular) {
-        defs.font_data
-            .insert("dh-body".into(), egui::FontData::from_owned(data).into());
-        defs.families
-            .entry(egui::FontFamily::Proportional)
-            .or_default()
-            .insert(0, "dh-body".into());
+    {
+        if let Ok(mono) = std::fs::read("/System/Library/Fonts/SFNSMono.ttf") {
+            defs.font_data
+                .insert("dh-mono".into(), egui::FontData::from_owned(mono).into());
+            defs.families
+                .entry(egui::FontFamily::Monospace)
+                .or_default()
+                .insert(0, "dh-mono".into());
+            loaded_any = true;
+        }
+        if let Ok(ttc) = std::fs::read("/System/Library/Fonts/HelveticaNeue.ttc") {
+            let shared: std::sync::Arc<[u8]> = ttc.into();
+            let mut regular = egui::FontData::from_owned(shared.to_vec());
+            regular.index = 0;
+            let mut medium = egui::FontData::from_owned(shared.to_vec());
+            medium.index = 10;
+            let mut bold_face = egui::FontData::from_owned(shared.to_vec());
+            bold_face.index = 1;
+
+            defs.font_data.insert("dh-body".into(), regular.into());
+            defs.font_data.insert("dh-medium".into(), medium.into());
+            defs.font_data.insert("dh-title".into(), bold_face.into());
+
+            let prop = defs
+                .families
+                .entry(egui::FontFamily::Proportional)
+                .or_default();
+            if defs.font_data.contains_key("dh-mono") {
+                prop.insert(0, "dh-mono".into());
+            }
+            prop.insert(0, "dh-body".into());
+
+            let mut med_chain = defs.families[&egui::FontFamily::Proportional].clone();
+            med_chain.insert(0, "dh-medium".into());
+            defs.families
+                .insert(egui::FontFamily::Name("dh-medium".into()), med_chain);
+
+            let mut bold_chain = defs.families[&egui::FontFamily::Proportional].clone();
+            bold_chain.insert(0, "dh-title".into());
+            defs.families
+                .insert(egui::FontFamily::Name("dh-title".into()), bold_chain);
+            loaded_any = true;
+        }
     }
-    let mut names = defs.families[&egui::FontFamily::Proportional].clone();
-    defs.font_data
-        .insert("dh-title".into(), egui::FontData::from_owned(data).into());
-    names.insert(0, "dh-title".into());
-    defs.families
-        .insert(egui::FontFamily::Name("dh-title".into()), names);
+
+    if !loaded_any {
+        #[cfg(target_os = "macos")]
+        let paths = [
+            "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+            "/System/Library/Fonts/Supplemental/Verdana Bold.ttf",
+        ];
+        #[cfg(windows)]
+        let paths = [
+            r"C:\Windows\Fonts\segoeuib.ttf",
+            r"C:\Windows\Fonts\arialbd.ttf",
+        ];
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let paths = [
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        ];
+        let Some(data) = paths.iter().find_map(|path| std::fs::read(path).ok()) else {
+            return;
+        };
+        #[cfg(target_os = "macos")]
+        let regular = "/System/Library/Fonts/Supplemental/Arial.ttf";
+        #[cfg(windows)]
+        let regular = r"C:\Windows\Fonts\segoeui.ttf";
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let regular = "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf";
+        if let Ok(data) = std::fs::read(regular) {
+            defs.font_data
+                .insert("dh-body".into(), egui::FontData::from_owned(data).into());
+            defs.families
+                .entry(egui::FontFamily::Proportional)
+                .or_default()
+                .insert(0, "dh-body".into());
+        }
+        let mut names = defs.families[&egui::FontFamily::Proportional].clone();
+        defs.font_data
+            .insert("dh-title".into(), egui::FontData::from_owned(data).into());
+        names.insert(0, "dh-title".into());
+        defs.families
+            .insert(egui::FontFamily::Name("dh-title".into()), names);
+    }
+
     ctx.set_fonts(defs);
 }
 
 pub(super) fn bold(ui: &egui::Ui, size: f32) -> FontId {
+    if size < 16.5 {
+        let med = egui::FontFamily::Name("dh-medium".into());
+        if ui.fonts(|f| f.families().contains(&med)) {
+            return FontId::new(size, med);
+        }
+    }
     let family = egui::FontFamily::Name("dh-title".into());
     if ui.fonts(|f| f.families().contains(&family)) {
         FontId::new(size, family)
@@ -343,7 +591,7 @@ fn apply_theme(ctx: &egui::Context, light: bool) {
         w.weak_bg_fill = fill;
         w.bg_stroke = Stroke::new(1_f32, border);
         w.fg_stroke.color = colors().text;
-        w.corner_radius = 4.into();
+        w.corner_radius = 6.into();
         w.expansion = 0.;
     }
     ctx.set_visuals(v);
@@ -384,7 +632,7 @@ pub(super) fn tile_title(
             rect.right_center(),
             Align2::RIGHT_CENTER,
             format!("{level}%"),
-            FontId::proportional(12.5),
+            FontId::monospace(11.5),
             color,
         );
         right = charge.left() - 6.;
@@ -421,12 +669,10 @@ pub(super) fn tile_status(
 ) -> (bool, egui::Response) {
     let (changed, mut area) = ui
         .horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.;
-            ui.visuals_mut().widgets.inactive.corner_radius = 4.into();
-            ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1_f32, colors().line);
-            let changed = ui
-                .add_enabled(local, egui::Checkbox::without_text(checked))
-                .changed();
+            ui.spacing_mut().item_spacing.x = 4.;
+            let before = *checked;
+            checkbox(ui, local, checked);
+            let changed = *checked != before;
             let mut area = ui.available_rect_before_wrap();
             area.set_height(20.);
             let remaining = ui
@@ -459,7 +705,7 @@ pub(super) fn tile_status(
     let hit = ui.interact(area, ui.next_auto_id().with("status"), egui::Sense::click());
     let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
     let end = area.right_center() - vec2(2., 0.);
-    let dot_center = end - vec2(size.x + 6., 0.);
+    let dot_center = end - vec2(size.x + 8., 0.);
     if state == "Нет допуска" || state == "Переподключение" {
         painter.circle_stroke(dot_center, 2.8, Stroke::new(1.3_f32, color));
     } else {
@@ -749,15 +995,40 @@ impl Park {
             self.page = 0;
             self.card = None;
         }
-        egui::SidePanel::left("navigation")
+        if !self.settings.open
+            && !self.settings.paths
+            && self.wizard.is_none()
+            && !self.settings.help
+            && !self.settings.lab_open()
+            && !self.passport
+            && !ctx.wants_keyboard_input()
+            && !egui::Popup::is_any_open(ctx)
+        {
+            let nav_key = ctx.input_mut(|i| {
+                let mods = egui::Modifiers::COMMAND;
+                [
+                    (egui::Key::Num1, 0),
+                    (egui::Key::Num2, 1),
+                    (egui::Key::Num3, 2),
+                    (egui::Key::Num4, 3),
+                    (egui::Key::Num5, 4),
+                ]
+                .into_iter()
+                .find(|(k, _)| i.consume_key(mods, *k))
+                .map(|(_, idx)| idx)
+            });
+            if let Some(idx) = nav_key {
+                self.page = idx;
+            }
+        }
+        let panel_resp = egui::SidePanel::left("navigation")
             .exact_width(204.)
             .resizable(false)
             .show_separator_line(false)
             .frame(
                 egui::Frame::new()
                     .fill(colors().sidebar)
-                    .inner_margin(egui::Margin::symmetric(10, 14))
-                    .stroke(Stroke::new(1_f32, colors().line)),
+                    .inner_margin(egui::Margin::symmetric(10, 14)),
             )
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 4.;
@@ -814,6 +1085,12 @@ impl Park {
                     ui.separator();
                 });
             });
+        let r = panel_resp.response.rect;
+        ctx.layer_painter(panel_resp.response.layer_id).vline(
+            r.right() - 0.5,
+            r.y_range(),
+            Stroke::new(1_f32, colors().line),
+        );
     }
 }
 
@@ -1272,5 +1549,19 @@ fn normal_text_has_contrast_in_both_themes() {
             let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
             assert!(ratio >= 4.5, "{fg:?} on {bg:?}: {ratio}");
         }
+        assert!(
+            palette.warning.r().abs_diff(palette.muted.r()) >= 40,
+            "warning must be visually distinct from muted"
+        );
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let ctx = egui::Context::default();
+        install_titles(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            let families = ctx.fonts(|f| f.families());
+            assert!(families.contains(&egui::FontFamily::Name("dh-medium".into())));
+            assert!(families.contains(&egui::FontFamily::Name("dh-title".into())));
+        });
     }
 }

@@ -222,15 +222,27 @@ impl Editor {
         if self.leave.is_none() {
             return;
         }
-        let modal = egui::Modal::new(egui::Id::new("vault-leave")).show(ctx, |ui| {
-            ui.heading("В Хранилище есть несохранённые изменения");
+        let modal = crate::chrome::modal("vault-leave").show(ctx, |ui| {
+            ui.set_width(380.);
+            ui.label(
+                RichText::new("В Хранилище есть несохранённые изменения")
+                    .font(crate::chrome::bold(ui, 16.5)),
+            );
+            ui.add_space(6.);
             ui.label("Если продолжить, изменения записи будут потеряны.");
-            ui.horizontal(|ui| {
-                if ui.button("Вернуться к редактированию").clicked() {
-                    return Some(false);
-                }
-                if ui.button("Отменить изменения").clicked() {
+            ui.add_space(10.);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add(crate::chrome::destructive("Отменить изменения"))
+                    .clicked()
+                {
                     return Some(true);
+                }
+                if ui
+                    .add(crate::chrome::primary("Вернуться к редактированию"))
+                    .clicked()
+                {
+                    return Some(false);
                 }
                 None
             })
@@ -267,14 +279,24 @@ impl Editor {
             return;
         }
         if self.pending.is_some() {
-            egui::Modal::new("vault-discard".into()).show(ui.ctx(), |ui| {
-                ui.heading("Отменить несохранённые изменения?");
-                ui.horizontal(|ui| {
-                    if ui.button("Отменить изменения").clicked() {
+            crate::chrome::modal("vault-discard").show(ui.ctx(), |ui| {
+                ui.set_width(380.);
+                ui.label(
+                    RichText::new("Отменить несохранённые изменения?")
+                        .font(crate::chrome::bold(ui, 16.5)),
+                );
+                ui.add_space(10.);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(crate::chrome::destructive("Отменить изменения"))
+                        .clicked()
+                    {
                         let action = self.pending.take().unwrap();
                         self.clear_form();
                         self.apply(action, store, ui.ctx());
-                    } else if ui.button("Вернуться к редактированию").clicked()
+                    } else if ui
+                        .add(crate::chrome::primary("Вернуться к редактированию"))
+                        .clicked()
                     {
                         self.pending = None;
                     }
@@ -442,30 +464,24 @@ impl Editor {
         };
         self.status(ui);
         if self.editing {
-            let modal = crate::chrome::modal("vault-editor")
-                .frame(
-                    egui::Frame::window(&ui.ctx().style())
-                        .fill(crate::chrome::colors().surface)
-                        .inner_margin(18),
-                )
-                .show(ui.ctx(), |ui| {
-                    ui.set_width((ui.ctx().screen_rect().width() - 64.).clamp(420., 540.));
-                    if matches!(store, Store::Demo(_)) {
-                        ui.colored_label(
-                            crate::chrome::colors().warning,
-                            "Демо · не вводите настоящие пароли и адреса прокси.",
-                        );
-                        ui.add_space(4.);
-                    }
-                    egui::ScrollArea::vertical()
-                        .id_salt(("vault-fields", self.generation))
-                        .max_height((ui.ctx().screen_rect().height() - 150.).max(100.))
-                        .show(ui, |ui| self.form(ui, &mut action));
-                    if self.message.as_ref().is_some_and(|(error, _)| *error) {
-                        self.status(ui);
-                    }
-                    self.form_buttons(ui, &mut action);
-                });
+            let modal = crate::chrome::modal("vault-editor").show(ui.ctx(), |ui| {
+                ui.set_width((ui.ctx().screen_rect().width() - 64.).clamp(420., 540.));
+                if matches!(store, Store::Demo(_)) {
+                    ui.colored_label(
+                        crate::chrome::colors().warning,
+                        "Демо · не вводите настоящие пароли и адреса прокси.",
+                    );
+                    ui.add_space(4.);
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt(("vault-fields", self.generation))
+                    .max_height((ui.ctx().screen_rect().height() - 150.).max(100.))
+                    .show(ui, |ui| self.form(ui, &mut action));
+                if self.message.as_ref().is_some_and(|(error, _)| *error) {
+                    self.status(ui);
+                }
+                self.form_buttons(ui, &mut action);
+            });
             if modal.backdrop_response.clicked() && action.is_none() {
                 action = Some(self.cancel_action());
             }

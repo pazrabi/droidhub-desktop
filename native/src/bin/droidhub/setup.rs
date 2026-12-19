@@ -354,12 +354,18 @@ impl Wizard {
         let initialized = park.updated.is_some() && !self.checking;
         let failed = park.error.is_some() && !self.checking;
         let mut close = false;
-        let modal = egui::Modal::new("connect-usb".into()).show(ctx, |ui| {
+        let modal = crate::chrome::modal("connect-usb").show(ctx, |ui| {
             ui.set_width(600.);
             ui.horizontal(|ui| {
-                ui.heading("Подключение телефонов по USB");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    close = ui.button("Закрыть").clicked();
+                ui.label(
+                    egui::RichText::new("Подключение телефонов по USB")
+                        .font(crate::chrome::bold(ui, 18.)),
+                );
+                crate::chrome::trailing(ui, |ui| {
+                    close = ui
+                        .add_sized([28., 28.], egui::Button::new("×").frame(false))
+                        .on_hover_text("Закрыть · Esc")
+                        .clicked();
                 });
             });
             ui.separator();

@@ -206,9 +206,11 @@ impl Picker {
         self.observe(rows);
         let mut apply = false;
         let mut dismiss = false;
-        let modal = egui::Modal::new("scenario-phones".into()).show(ctx, |ui| {
-            ui.set_width(410.);
-            ui.heading("Телефоны для диагностики");
+        let modal = crate::chrome::modal("scenario-phones").show(ctx, |ui| {
+            ui.set_width(420.);
+            ui.label(
+                egui::RichText::new("Телефоны для сценария").font(crate::chrome::bold(ui, 17.5)),
+            );
             ui.separator();
             if self.phones.is_empty() {
                 ui.label("Нет доступных телефонов для диагностики.");

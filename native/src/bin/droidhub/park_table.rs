@@ -65,10 +65,12 @@ fn cells(ui: &Ui, rect: Rect, labels: [&str; 6], status: Color32, heading: bool)
         };
         let font = if heading {
             super::chrome::bold(ui, 12.5)
+        } else if matches!(i, 2 | 4 | 5) {
+            FontId::monospace(12.5)
         } else {
             FontId::proportional(13.5)
         };
-        let color = if heading || i == 2 {
+        let color = if heading || matches!(i, 2 | 5) {
             crate::chrome::colors().muted
         } else if i == 3 {
             status

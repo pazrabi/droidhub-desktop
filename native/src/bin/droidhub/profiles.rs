@@ -411,13 +411,13 @@ impl Profiles {
         }
         if self.pending.is_some() {
             let modal =
-                egui::Modal::new("cascade-confirm".into()).show(ui.ctx(), |ui| self.pending_ui(ui));
+                crate::chrome::modal("cascade-confirm").show(ui.ctx(), |ui| self.pending_ui(ui));
             if modal.should_close() {
                 self.pending = None;
             }
         }
         if self.draft.is_some() {
-            egui::Modal::new("cascade-edit".into()).show(ui.ctx(), |ui| {
+            crate::chrome::modal("cascade-edit").show(ui.ctx(), |ui| {
                 ui.set_width(550.);
                 if ui.input(|i| i.key_pressed(egui::Key::Escape))
                     && !egui::Popup::is_any_open(ui.ctx())

@@ -515,19 +515,39 @@ impl Organizer {
             return;
         }
         let mut open = true;
-        egui::Window::new("Сохранённые группы телефонов")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .default_width(670.)
-            .vscroll(true)
-            .max_height(435.)
-            .show(ctx, |ui| {
-                self.manage_body(ui, selected, marks);
+        let modal = crate::chrome::modal("saved-groups").show(ctx, |ui| {
+            ui.set_width((ctx.screen_rect().width() - 64.).clamp(480., 660.));
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("Сохранённые группы телефонов")
+                        .font(crate::chrome::bold(ui, 18.)),
+                );
+                crate::chrome::trailing(ui, |ui| {
+                    if ui
+                        .add_sized([28., 28.], egui::Button::new("×").frame(false))
+                        .on_hover_text("Закрыть · Esc")
+                        .clicked()
+                    {
+                        open = false;
+                    }
+                });
+            });
+            ui.add_space(6.);
+            egui::ScrollArea::vertical()
+                .max_height((ctx.screen_rect().height() - 180.).clamp(220., 420.))
+                .show(ui, |ui| {
+                    self.manage_body(ui, selected, marks);
+                });
+            ui.add_space(8.);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Закрыть").clicked() {
-                    self.dialog = false;
+                    open = false;
                 }
             });
+        });
+        if modal.should_close() {
+            open = false;
+        }
         self.dialog &= open && !ctx.input(|i| i.key_pressed(egui::Key::Escape));
         if !self.dialog {
             self.confirm_delete = None;

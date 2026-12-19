@@ -341,9 +341,10 @@ impl Park {
         let n = targets.len();
         let mut accept = false;
         let mut cancel = false;
-        let modal=egui::Modal::new("screen-open".into()).show(ctx,|ui|{
+        let modal=crate::chrome::modal("screen-open").show(ctx,|ui|{
             ui.set_max_width(440.);
-            ui.heading("Открытие экранов");
+            ui.label(egui::RichText::new("Открытие экранов").font(crate::chrome::bold(ui, 17.5)));
+            ui.add_space(6.);
             ui.label(format!("Доступно по USB: {n} устройств."));
             ui.label("Во встроенном режиме можно открыть до 3 устройств бок о бок. Открыть все выбранные устройства в отдельных окнах?");
             self.opening.notice(ui);
@@ -351,9 +352,10 @@ impl Park {
                 else if self.tools.paths.scrcpy.is_none(){Some("scrcpy не найден. Проверьте путь в настройках.")}
                 else if !self.screens.fits(&targets){Some("Лимит открытых окон — 20. Уменьшите выбор или закройте лишние окна.")}
                 else {None};
-            if let Some(text)=error {ui.colored_label(crate::chrome::colors().warning,text);}
-            ui.horizontal(|ui|{
-                accept=ui.add_enabled(error.is_none(),egui::Button::new("Да, открыть в отдельных окнах")).clicked();
+            if let Some(text)=error {ui.colored_label(crate::chrome::colors().error,text);}
+            ui.add_space(8.);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                accept=ui.add_enabled(error.is_none(),crate::chrome::primary_if(error.is_none(),"Да, открыть в отдельных окнах")).clicked();
                 cancel=ui.button("Нет, изменить выбор").clicked();
             });
         });

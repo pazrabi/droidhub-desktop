@@ -118,49 +118,63 @@ impl Dialogs {
                 )
             });
             let mut close = false;
-            egui::Window::new("Настройка путей к утилитам")
-                .open(&mut self.paths)
-                .collapsible(false)
-                .resizable(false)
-                .default_width(568.)
-                .show(ctx, |ui| {
-                    for (name, input) in [("adb", &mut *adb), ("scrcpy", &mut *scrcpy)] {
-                        ui.strong(format!("Путь к исполняемому файлу {name}:"));
-                        ui.add(
-                            egui::TextEdit::singleline(input)
-                                .desired_width(f32::INFINITY)
-                                .hint_text("Автопоиск"),
-                        );
-                        ui.add_space(6.);
-                    }
-                    if let Some(msg) = self.path_error {
-                        ui.colored_label(crate::chrome::colors().error, msg);
-                    }
-                    if park.tools.busy() {
-                        ctx.request_repaint_after(std::time::Duration::from_millis(100));
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        close = ui.button("Отмена").clicked();
-                        if ui
-                            .add_enabled(
-                                !park.tools.busy(),
-                                egui::Button::new("Сохранить и проверить"),
-                            )
-                            .clicked()
-                        {
-                            match park
-                                .tools
-                                .save_paths(adb.trim().into(), scrcpy.trim().into())
-                            {
-                                Ok(()) => {
-                                    park.refresh(ctx);
-                                    close = true;
-                                }
-                                Err(e) => self.path_error = Some(e),
-                            }
-                        }
+            let modal = crate::chrome::modal("utility-paths").show(ctx, |ui| {
+                ui.set_width(540.);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Настройка путей к утилитам")
+                            .font(super::chrome::bold(ui, 17.5)),
+                    );
+                    super::chrome::trailing(ui, |ui| {
+                        close = ui
+                            .add_sized([28., 28.], egui::Button::new("×").frame(false))
+                            .on_hover_text("Закрыть · Esc")
+                            .clicked();
                     });
                 });
+                ui.add_space(8.);
+                for (name, input) in [("adb", &mut *adb), ("scrcpy", &mut *scrcpy)] {
+                    ui.weak(format!("Путь к исполняемому файлу {name}"));
+                    ui.add(
+                        egui::TextEdit::singleline(input)
+                            .margin(egui::Margin::symmetric(8, 6))
+                            .desired_width(f32::INFINITY)
+                            .hint_text("Автопоиск"),
+                    );
+                    ui.add_space(6.);
+                }
+                if let Some(msg) = self.path_error {
+                    ui.colored_label(crate::chrome::colors().error, msg);
+                }
+                if park.tools.busy() {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                }
+                ui.add_space(6.);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_enabled(
+                            !park.tools.busy(),
+                            crate::chrome::primary_if(!park.tools.busy(), "Сохранить и проверить"),
+                        )
+                        .clicked()
+                    {
+                        match park
+                            .tools
+                            .save_paths(adb.trim().into(), scrcpy.trim().into())
+                        {
+                            Ok(()) => {
+                                park.refresh(ctx);
+                                close = true;
+                            }
+                            Err(e) => self.path_error = Some(e),
+                        }
+                    }
+                    close |= ui.button("Отмена").clicked();
+                });
+            });
+            if modal.should_close() {
+                close = true;
+            }
             self.paths &= !close;
         }
         if !self.paths || !allowed {
@@ -176,7 +190,7 @@ impl Dialogs {
         }
         if self.open {
             let modal_w = (ctx.screen_rect().width() - 48.).clamp(480., 660.);
-            let scroll_h = (ctx.screen_rect().height() - 142.).clamp(230., 680.);
+            let scroll_h = (ctx.screen_rect().height() - 180.).clamp(230., 560.);
             let scrim = if crate::chrome::colors().canvas.r() < 128 {
                 egui::Color32::from_black_alpha(155)
             } else {
@@ -512,45 +526,63 @@ impl Dialogs {
         }
         self.open &= !close;
         let mut dismiss = false;
-        egui::Window::new("Справка DroidHub")
-            .open(&mut self.help)
-            .default_size([730., 510.])
-            .min_size([590., 390.])
-            .collapsible(false)
-            .show(ctx, |ui| {
-                let mut changed = false;
-                ui.horizontal_wrapped(|ui| {
-                    ui.heading("Справка");
-                    for (idx, (title, _)) in HELP.iter().enumerate() {
-                        changed |= ui.selectable_value(&mut self.topic, idx, *title).changed();
-                    }
-                });
-                ui.separator();
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    let mut scroll = egui::ScrollArea::vertical()
-                        .max_height((ui.available_height() - 52.).max(240.))
-                        .auto_shrink([false, false]);
-                    if changed {
-                        scroll = scroll.vertical_scroll_offset(0.);
-                    }
-                    scroll.show(ui, |ui| {
-                        let text = egui::RichText::new(HELP[self.topic].1);
-                        ui.add(
-                            egui::Label::new(if self.topic == 0 {
-                                text.monospace()
-                            } else {
-                                text
-                            })
-                            .selectable(true)
-                            .wrap(),
-                        );
+        if self.help {
+            let help_w = (ctx.screen_rect().width() - 64.).clamp(520., 720.);
+            let help_h = (ctx.screen_rect().height() - 160.).clamp(240., 460.);
+            let modal = crate::chrome::modal("help-dialog").show(ctx, |ui| {
+                ui.set_width(help_w);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Справка").font(super::chrome::bold(ui, 19.)));
+                    super::chrome::trailing(ui, |ui| {
+                        dismiss |= ui
+                            .add_sized([28., 28.], egui::Button::new("×").frame(false))
+                            .on_hover_text("Закрыть · Esc")
+                            .clicked();
                     });
                 });
+                ui.add_space(6.);
+                let changed = super::chrome::segmented(
+                    ui,
+                    &mut self.topic,
+                    &[
+                        (0, HELP[0].0, None),
+                        (1, HELP[1].0, None),
+                        (2, HELP[2].0, None),
+                    ],
+                );
+                ui.add_space(8.);
+                super::chrome::surface()
+                    .fill(crate::chrome::colors().canvas)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let mut scroll = egui::ScrollArea::vertical()
+                            .max_height(help_h)
+                            .auto_shrink([false, false]);
+                        if changed {
+                            scroll = scroll.vertical_scroll_offset(0.);
+                        }
+                        scroll.show(ui, |ui| {
+                            let text = egui::RichText::new(HELP[self.topic].1);
+                            ui.add(
+                                egui::Label::new(if self.topic == 0 {
+                                    text.monospace()
+                                } else {
+                                    text
+                                })
+                                .selectable(true)
+                                .wrap(),
+                            );
+                        });
+                    });
+                ui.add_space(8.);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    dismiss = ui.button("Закрыть").clicked()
+                    dismiss |= ui.button("Закрыть").clicked()
                 });
             });
+            if modal.should_close() {
+                dismiss = true;
+            }
+        }
         self.help &= !dismiss;
         if !self.help {
             self.topic = 0;
