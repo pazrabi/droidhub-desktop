@@ -886,12 +886,8 @@ impl Park {
                                         } else {
                                             egui::Color32::TRANSPARENT
                                         })
-                                        .stroke(if active {
-                                            egui::Stroke::new(1_f32, crate::chrome::colors().line)
-                                        } else {
-                                            egui::Stroke::NONE
-                                        })
-                                        .corner_radius(7),
+                                        .stroke(egui::Stroke::NONE)
+                                        .corner_radius(6),
                                     )
                                     .clicked()
                                 {
@@ -921,11 +917,7 @@ impl Park {
                                     } else {
                                         egui::Color32::TRANSPARENT
                                     })
-                                    .stroke(if active {
-                                        egui::Stroke::new(1_f32, crate::chrome::colors().line)
-                                    } else {
-                                        egui::Stroke::NONE
-                                    })
+                                    .stroke(egui::Stroke::NONE)
                                     .corner_radius(6),
                                 )
                                 .clicked()
@@ -1378,12 +1370,8 @@ impl Park {
                             } else {
                                 egui::Color32::TRANSPARENT
                             })
-                            .stroke(if selected {
-                                egui::Stroke::new(1_f32, crate::chrome::colors().line)
-                            } else {
-                                egui::Stroke::NONE
-                            })
-                            .corner_radius(7)
+                            .stroke(egui::Stroke::NONE)
+                            .corner_radius(6)
                             .min_size(egui::vec2(0., 28.)),
                     )
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1882,11 +1870,15 @@ impl Park {
                                     ui.end_row();
                                     continue;
                                 }
+                                let is_inspected =
+                                    self.card.is_some() && self.current_row == Some(keys[i]);
                                 let card_out = egui::Frame::new()
                                     .inner_margin(9)
                                     .corner_radius(10)
                                     .fill(if checked {
                                         ui.visuals().selection.bg_fill
+                                    } else if is_inspected {
+                                        crate::chrome::colors().control
                                     } else {
                                         crate::chrome::colors().surface
                                     })
@@ -2089,16 +2081,11 @@ impl Park {
                                         )
                                         .inner
                                     });
-                                let (active_card, hovered_card) = card_out.inner;
-                                let border = if active_card || hovered_card || checked {
-                                    egui::Stroke::new(1_f32, crate::chrome::colors().muted)
-                                } else {
-                                    egui::Stroke::new(1_f32, crate::chrome::colors().line)
-                                };
+                                let _ = card_out.inner;
                                 ui.painter().rect_stroke(
                                     card_out.response.rect,
                                     10.,
-                                    border,
+                                    egui::Stroke::new(1_f32, crate::chrome::colors().line),
                                     egui::StrokeKind::Inside,
                                 );
                                 if (i + 1) % columns == 0 {

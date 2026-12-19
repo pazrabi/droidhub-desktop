@@ -287,14 +287,6 @@ pub(super) fn show(
                         .response
                         .interact(egui::Sense::click())
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if click.hovered() || card_out.inner.hovered() {
-                        col.painter().rect_stroke(
-                            card_out.response.rect,
-                            10.,
-                            egui::Stroke::new(1_f32, crate::chrome::colors().muted),
-                            egui::StrokeKind::Inside,
-                        );
-                    }
                     let button = card_out.inner;
                     if restore == Some(index) {
                         button.request_focus();

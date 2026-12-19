@@ -2154,14 +2154,6 @@ impl<const N: usize> RunList<N> {
                     rect.bottom(),
                     egui::Stroke::new(1_f32, crate::chrome::colors().line.gamma_multiply(0.45)),
                 );
-                if active {
-                    let bar = egui::Rect::from_min_size(
-                        egui::pos2(rect.left() + 2., rect.center().y - 7.),
-                        egui::vec2(2.5, 14.),
-                    );
-                    ui.painter()
-                        .rect_filled(bar, 1.5, crate::chrome::colors().primary);
-                }
                 let color = text;
                 let status = entry.status;
                 let mut tooltip = entry.cells.join(" · ");
@@ -2546,11 +2538,7 @@ fn render_target_filters(
                         } else {
                             egui::Color32::TRANSPARENT
                         })
-                        .stroke(if selected {
-                            egui::Stroke::new(1_f32, crate::chrome::colors().line)
-                        } else {
-                            egui::Stroke::NONE
-                        })
+                        .stroke(egui::Stroke::NONE)
                         .corner_radius(6),
                 )
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
