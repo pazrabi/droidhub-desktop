@@ -377,23 +377,51 @@ fn line<const N: usize>(
     fractions: [f32; N],
     header: bool,
 ) {
-    ui.horizontal(|ui| {
-        let usable = (width - ui.spacing().item_spacing.x * (N - 1) as f32).max(0.);
-        for (i, (field, fraction)) in fields.into_iter().zip(fractions).enumerate() {
-            let text = egui::RichText::new(&field);
-            let text = if header { text.strong() } else { text };
-            let align = if i == 2 {
-                egui::Align::Center
-            } else {
-                egui::Align::Min
-            };
-            ui.add_sized(
-                [usable * fraction, 22.],
-                egui::Label::new(text).truncate().halign(align),
-            )
-            .on_hover_text(field);
-        }
-    });
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 32.), egui::Sense::hover());
+    if header {
+        ui.painter()
+            .rect_filled(rect, 6., crate::chrome::colors().control);
+        ui.painter().hline(
+            rect.x_range(),
+            rect.bottom(),
+            egui::Stroke::new(1_f32, crate::chrome::colors().line),
+        );
+    } else {
+        ui.painter().hline(
+            rect.x_range(),
+            rect.bottom(),
+            egui::Stroke::new(1_f32, crate::chrome::colors().line.gamma_multiply(0.5)),
+        );
+    }
+    let mut x = rect.left();
+    for (i, (field, fraction)) in fields.into_iter().zip(fractions).enumerate() {
+        let w = width * fraction;
+        let cell =
+            egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(w, rect.height()));
+        let font = if header {
+            crate::chrome::bold(ui, 12.5)
+        } else if i == 0 || i == 2 {
+            egui::FontId::monospace(12.5)
+        } else {
+            egui::FontId::proportional(13.5)
+        };
+        let color = if header || i == 2 {
+            crate::chrome::colors().muted
+        } else {
+            ui.visuals().text_color()
+        };
+        let mut job = egui::text::LayoutJob::simple_singleline(field, font, color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width((w - 14.).max(1.));
+        let galley = ui.painter().layout_job(job);
+        ui.painter()
+            .with_clip_rect(cell.intersect(ui.clip_rect()))
+            .galley(
+                egui::pos2(cell.left() + 8., cell.center().y - galley.size().y * 0.5),
+                galley,
+                color,
+            );
+        x += w;
+    }
 }
 
 impl Workspace {
@@ -404,58 +432,54 @@ impl Workspace {
         alias: impl Fn(&str) -> String,
         charge: impl Fn(&str, &str) -> String,
     ) {
-        let width = (ui.available_width() - 30.).max(1.);
+        let width = ui.available_width().max(1.);
         if !self.targets.is_empty() {
-            const COLUMNS: [f32; 4] = [0.35, 0.22, 0.13, 0.30];
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                line(
-                    ui,
-                    width,
-                    ["Устройство / ID", "Модель", "Заряд", "Связь и готовность"].map(String::from),
-                    COLUMNS,
-                    true,
-                );
-                ui.separator();
-                egui::ScrollArea::vertical()
-                    .id_salt("targets")
-                    .min_scrolled_height(72.)
-                    .max_height(84.)
-                    .show(ui, |ui| {
-                        ui.set_min_height(70.);
-                        for serial in &self.order {
-                            let Some(tid) = self.targets.get(serial) else {
-                                continue;
-                            };
-                            let label = device_label(serial, &alias(serial));
-                            let row = rows.iter().find(|r| {
-                                r["serial"] == *serial
-                                    && r["transport"] == *tid
-                                    && r["status"] == "ready"
-                            });
-                            let model = row
-                                .and_then(|r| r["model"].as_str())
-                                .filter(|s| !s.is_empty())
-                                .unwrap_or("—");
-                            let battery = row
-                                .and_then(|r| r["battery"].as_u64())
-                                .filter(|v| *v <= 100)
-                                .map(|v| format!("{v}%"))
-                                .unwrap_or_else(|| charge(serial, tid));
-                            let status = if row.is_none() {
-                                "USB недоступен"
-                            } else {
-                                "Готов · USB"
-                            };
-                            line(
-                                ui,
-                                width,
-                                [label, model.into(), battery, status.into()],
-                                COLUMNS,
-                                false,
-                            );
-                        }
-                    });
-            });
+            const COLUMNS: [f32; 4] = [0.34, 0.24, 0.14, 0.28];
+            line(
+                ui,
+                width,
+                ["Устройство / ID", "Модель", "Заряд", "Состояние"].map(String::from),
+                COLUMNS,
+                true,
+            );
+            egui::ScrollArea::vertical()
+                .id_salt("targets")
+                .max_height(132.)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for serial in &self.order {
+                        let Some(tid) = self.targets.get(serial) else {
+                            continue;
+                        };
+                        let label = device_label(serial, &alias(serial));
+                        let row = rows.iter().find(|r| {
+                            r["serial"] == *serial
+                                && r["transport"] == *tid
+                                && r["status"] == "ready"
+                        });
+                        let model = row
+                            .and_then(|r| r["model"].as_str())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("—");
+                        let battery = row
+                            .and_then(|r| r["battery"].as_u64())
+                            .filter(|v| *v <= 100)
+                            .map(|v| format!("{v}%"))
+                            .unwrap_or_else(|| charge(serial, tid));
+                        let status = if row.is_none() {
+                            "USB недоступен"
+                        } else {
+                            "● Готов · USB"
+                        };
+                        line(
+                            ui,
+                            width,
+                            [label, model.into(), battery, status.into()],
+                            COLUMNS,
+                            false,
+                        );
+                    }
+                });
         }
         if !self.excluded.is_empty() {
             ui.strong(format!(

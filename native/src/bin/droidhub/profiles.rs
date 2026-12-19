@@ -218,62 +218,129 @@ impl Profiles {
 
     fn table(ui: &mut egui::Ui, rows: &[Row], selected: Option<&str>) -> Option<(String, bool)> {
         let mut choice = None;
-        super::chrome::surface().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            egui::ScrollArea::both()
+        super::chrome::surface().inner_margin(10).show(ui, |ui| {
+            let total_w = ui.available_width().max(640.);
+            ui.set_width(total_w);
+            let fracs = [0.22, 0.14, 0.22, 0.22, 0.10, 0.10];
+            let headings = [
+                "Название",
+                "Протокол",
+                "Мост (Entry)",
+                "Выход (Exit)",
+                "Страна",
+                "Активен",
+            ];
+            let (head_rect, _) =
+                ui.allocate_exact_size(egui::vec2(total_w, 34.), egui::Sense::hover());
+            ui.painter()
+                .rect_filled(head_rect, 6., crate::chrome::colors().control);
+            ui.painter().hline(
+                head_rect.x_range(),
+                head_rect.bottom(),
+                egui::Stroke::new(1_f32, crate::chrome::colors().line),
+            );
+            let mut x = head_rect.left();
+            for (label, frac) in headings.iter().zip(fracs) {
+                let w = total_w * frac;
+                let cell = egui::Rect::from_min_size(
+                    egui::pos2(x, head_rect.top()),
+                    egui::vec2(w, head_rect.height()),
+                );
+                ui.painter()
+                    .with_clip_rect(cell.intersect(ui.clip_rect()))
+                    .text(
+                        cell.left_center() + egui::vec2(8., 0.),
+                        egui::Align2::LEFT_CENTER,
+                        *label,
+                        super::chrome::bold(ui, 12.5),
+                        crate::chrome::colors().muted,
+                    );
+                x += w;
+            }
+            if rows.is_empty() {
+                ui.add_space(36.);
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        RichText::new("Нет сохранённых каскадов")
+                            .font(super::chrome::bold(ui, 15.)),
+                    );
+                    ui.add_space(4.);
+                    ui.weak("Нажмите «Добавить каскад…», чтобы создать первый профиль.");
+                });
+                ui.add_space(36.);
+                return;
+            }
+            egui::ScrollArea::vertical()
                 .id_salt("profiles_list")
                 .max_height(240.)
-                .auto_shrink([false, false])
+                .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    egui::Grid::new("profile_columns")
-                        .striped(true)
-                        .spacing([12., 6.])
-                        .show(ui, |ui| {
-                            let widths = [156., 104., 145., 145., 66., 72.];
-                            for (label, width) in [
-                                "Название",
-                                "Протокол",
-                                "Мост (Entry)",
-                                "Выход (Exit)",
-                                "Страна",
-                                "Активен",
-                            ]
-                            .into_iter()
-                            .zip(widths)
-                            {
-                                ui.add_sized(
-                                    [width, 24.],
-                                    egui::Label::new(RichText::new(label).weak()),
+                    for row in rows {
+                        let (rect, resp) =
+                            ui.allocate_exact_size(egui::vec2(total_w, 34.), egui::Sense::click());
+                        let is_selected = selected == Some(row.id.as_str());
+                        if is_selected {
+                            ui.painter()
+                                .rect_filled(rect, 6., ui.visuals().selection.bg_fill);
+                        } else if resp.hovered() {
+                            ui.painter()
+                                .rect_filled(rect, 6., crate::chrome::colors().hover);
+                        }
+                        ui.painter().hline(
+                            rect.x_range(),
+                            rect.bottom(),
+                            egui::Stroke::new(
+                                1_f32,
+                                crate::chrome::colors().line.gamma_multiply(0.5),
+                            ),
+                        );
+                        let cells = [
+                            row.name.clone(),
+                            protocol_title(&row.protocol).to_owned(),
+                            format!("{}:{}", dash(&row.entry_host), row.entry_port),
+                            format!("{}:{}", dash(&row.exit_host), row.exit_port),
+                            dash(&row.country).to_owned(),
+                            if row.is_active { "Да" } else { "Нет" }.to_owned(),
+                        ];
+                        let mut x = rect.left();
+                        for (i, (value, frac)) in cells.into_iter().zip(fracs).enumerate() {
+                            let w = total_w * frac;
+                            let cell = egui::Rect::from_min_size(
+                                egui::pos2(x, rect.top()),
+                                egui::vec2(w, rect.height()),
+                            );
+                            let font = if matches!(i, 2 | 3) {
+                                egui::FontId::monospace(12.5)
+                            } else {
+                                egui::FontId::proportional(13.5)
+                            };
+                            let color = if i == 5 && !row.is_active {
+                                crate::chrome::colors().muted
+                            } else {
+                                ui.visuals().text_color()
+                            };
+                            let mut job =
+                                egui::text::LayoutJob::simple_singleline(value, font, color);
+                            job.wrap =
+                                egui::text::TextWrapping::truncate_at_width((w - 14.).max(1.));
+                            let galley = ui.painter().layout_job(job);
+                            ui.painter()
+                                .with_clip_rect(cell.intersect(ui.clip_rect()))
+                                .galley(
+                                    egui::pos2(
+                                        cell.left() + 8.,
+                                        cell.center().y - galley.size().y * 0.5,
+                                    ),
+                                    galley,
+                                    color,
                                 );
-                            }
-                            ui.end_row();
-                            for row in rows {
-                                let cells = [
-                                    row.name.clone(),
-                                    protocol_title(&row.protocol).to_owned(),
-                                    format!("{}:{}", dash(&row.entry_host), row.entry_port),
-                                    format!("{}:{}", dash(&row.exit_host), row.exit_port),
-                                    dash(&row.country).to_owned(),
-                                    if row.is_active { "Да" } else { "Нет" }.to_owned(),
-                                ];
-                                for (value, width) in cells.into_iter().zip(widths) {
-                                    let r = ui
-                                        .add_sized(
-                                            [width, 26.],
-                                            egui::Button::selectable(
-                                                selected == Some(row.id.as_str()),
-                                                &value,
-                                            )
-                                            .truncate(),
-                                        )
-                                        .on_hover_text(&value);
-                                    if r.clicked() {
-                                        choice = Some((row.id.clone(), r.double_clicked()));
-                                    }
-                                }
-                                ui.end_row();
-                            }
-                        });
+                            x += w;
+                        }
+                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if resp.clicked() || resp.double_clicked() {
+                            choice = Some((row.id.clone(), resp.double_clicked()));
+                        }
+                    }
                 });
         });
         choice
@@ -503,7 +570,6 @@ impl Profiles {
             }
         }
         if self.rows.is_empty() {
-            ui.weak("Профилей пока нет. Нажмите «Добавить каскад…».");
             return;
         }
         let Some(id) = self.selected.clone() else {

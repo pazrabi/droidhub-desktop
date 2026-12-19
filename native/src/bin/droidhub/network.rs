@@ -285,38 +285,40 @@ impl Network {
         super::chrome::toolbar(ui, |ui| {
             ui.label(RichText::new("Сеть").font(super::chrome::bold(ui, 19.)));
             super::chrome::trailing(ui, |ui| {
-                let can_scan_all = allowed && can_scan;
-                scan = ui
-                    .add_enabled(
-                        can_scan_all,
-                        crate::chrome::primary_if(can_scan_all, "Проверить все телефоны"),
-                    )
-                    .on_hover_text(
-                        "Проверить сеть и внешний IP готовых USB-телефонов через api.country.is",
-                    )
-                    .clicked();
-                if scan {
-                    self.cascades_tab = false;
-                }
-                let can_check = allowed
-                    && active.is_some_and(|c| {
-                        !c.entry_host.trim().is_empty() || !c.exit_host.trim().is_empty()
-                    })
-                    && !self.check.as_ref().is_some_and(Check::pending);
-                if ui
-                    .add_enabled(can_check, egui::Button::new("Проверить каскад"))
-                    .on_hover_text("TCP-подключение к узлам активного профиля с этого компьютера")
-                    .clicked()
-                {
-                    if let Some(c) = active {
-                        self.cascades_tab = true;
-                        self.selected = Some(c.id.clone());
-                        self.check = Some(Check::start(c));
+                if !self.cascades_tab {
+                    let can_scan_all = allowed && can_scan;
+                    scan = ui
+                        .add_enabled(
+                            can_scan_all,
+                            crate::chrome::primary_if(can_scan_all, "Проверить все телефоны"),
+                        )
+                        .on_hover_text(
+                            "Проверить сеть и внешний IP готовых USB-телефонов через api.country.is",
+                        )
+                        .clicked();
+                    refresh = ui
+                        .add_enabled(allowed, egui::Button::new("Обновить"))
+                        .clicked();
+                } else {
+                    let can_check = allowed
+                        && active.is_some_and(|c| {
+                            !c.entry_host.trim().is_empty() || !c.exit_host.trim().is_empty()
+                        })
+                        && !self.check.as_ref().is_some_and(Check::pending);
+                    if active.is_some()
+                        && ui
+                            .add_enabled(can_check, egui::Button::new("Проверить каскад"))
+                            .on_hover_text(
+                                "TCP-подключение к узлам активного профиля с этого компьютера",
+                            )
+                            .clicked()
+                    {
+                        if let Some(c) = active {
+                            self.selected = Some(c.id.clone());
+                            self.check = Some(Check::start(c));
+                        }
                     }
                 }
-                refresh = ui
-                    .add_enabled(allowed, egui::Button::new("Обновить"))
-                    .clicked();
             });
         });
         ui.add_space(4.);

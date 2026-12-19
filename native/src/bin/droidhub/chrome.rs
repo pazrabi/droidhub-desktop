@@ -298,17 +298,17 @@ pub(crate) fn checkbox(ui: &mut egui::Ui, enabled: bool, checked: &mut bool) -> 
             ));
         } else {
             let border = if !enabled {
-                colors().line.gamma_multiply(0.6)
+                colors().line.gamma_multiply(0.75)
             } else if resp.hovered() {
                 colors().muted
             } else {
-                colors().line
+                colors().muted.gamma_multiply(0.55)
             };
-            p.rect_filled(box_rect, 4., colors().control);
+            p.rect_filled(box_rect, 4., colors().inset);
             p.rect_stroke(
                 box_rect,
                 4.,
-                Stroke::new(1_f32, border),
+                Stroke::new(1.1_f32, border),
                 egui::StrokeKind::Inside,
             );
         }
@@ -1161,14 +1161,11 @@ mod tests {
             assert!(park.selected.contains_key("A"));
             assert!(park.card.is_none());
             let marked = render(&mut park, vec![]);
-            for label in [
-                "Запустить сценарий…",
-                "Открыть экраны",
-                "Закрыть окна",
-                "Прокси…",
-            ] {
+            for label in ["Запустить сценарий…", "Открыть экраны", "Прокси…"]
+            {
                 assert!(marked.iter().any(|(t, _)| t == label), "{label}");
             }
+            assert!(!marked.iter().any(|(t, _)| t == "Закрыть окна"));
             for pressed in [true, false] {
                 let pos = name + vec2(4., 5.);
                 render(

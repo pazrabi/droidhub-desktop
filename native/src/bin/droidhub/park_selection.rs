@@ -143,6 +143,24 @@ impl Marks {
             self.unavailable.len()
         )
     }
+    pub fn has_hidden_or_unavailable(&self) -> bool {
+        !self.hidden.is_empty()
+            || !self.hidden_unavailable.is_empty()
+            || !self.unavailable.is_empty()
+    }
+    pub fn compact_summary(&self, selected: &Targets) -> String {
+        let visible = self.visible_count(selected);
+        let hidden = self.hidden.len() + self.hidden_unavailable.len();
+        let unavail = self.unavailable.len();
+        let mut s = format!("Выбрано: {visible}");
+        if hidden > 0 {
+            s.push_str(&format!(" · скрыто {hidden}"));
+        }
+        if unavail > 0 {
+            s.push_str(&format!(" · недоступно {unavail}"));
+        }
+        s
+    }
     pub fn checked(&self, s: &str) -> bool {
         self.unavailable.contains(s)
     }

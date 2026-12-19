@@ -358,60 +358,112 @@ impl Editor {
         ui.add_space(10.);
         ui.spacing_mut().item_spacing.x = 10.;
         let width = ui.available_width();
-        let height = (ui.available_height() - 62.).max(320.);
+        let height = (ui.available_height() - 28.).max(320.);
         let panel = egui::Frame::new()
             .fill(crate::chrome::colors().surface)
             .stroke(egui::Stroke::new(1_f32, crate::chrome::colors().line))
             .inner_margin(12)
             .corner_radius(10);
         let mut filter = self.filter;
+        let folder_row = |ui: &mut egui::Ui,
+                          current: &mut Filter,
+                          value: Filter,
+                          label: &str,
+                          count: Option<usize>,
+                          indent: f32|
+         -> egui::Response {
+            let active = *current == value;
+            let (rect, resp) =
+                ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.), egui::Sense::click());
+            if active || resp.hovered() {
+                ui.painter().rect_filled(
+                    rect,
+                    6.,
+                    if active {
+                        crate::chrome::colors().selected
+                    } else {
+                        crate::chrome::colors().hover
+                    },
+                );
+            }
+            let fg = if active || resp.hovered() {
+                crate::chrome::colors().text
+            } else {
+                crate::chrome::colors().muted
+            };
+            ui.painter().text(
+                rect.left_center() + egui::vec2(8. + indent, 0.),
+                egui::Align2::LEFT_CENTER,
+                label,
+                if active {
+                    super::chrome::bold(ui, 13.5)
+                } else {
+                    egui::FontId::proportional(13.5)
+                },
+                fg,
+            );
+            if let Some(n) = count {
+                ui.painter().text(
+                    rect.right_center() - egui::vec2(8., 0.),
+                    egui::Align2::RIGHT_CENTER,
+                    n.to_string(),
+                    egui::FontId::monospace(11.5),
+                    crate::chrome::colors().muted,
+                );
+            }
+            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            if resp.clicked() {
+                *current = value;
+            }
+            resp
+        };
         ui.horizontal_top(|ui| {
             panel.show(ui, |ui| {
                 ui.vertical(|ui| {
-                    ui.set_width((width * 0.22 - 20.).clamp(128., 156.));
+                    ui.set_width((width * 0.22 - 20.).clamp(140., 176.));
                     ui.set_min_height(height);
                     ui.label(RichText::new("Папки").font(super::chrome::bold(ui, 14.5)));
-                    ui.add_space(4.);
-                    ui.spacing_mut().interact_size.y = 28.;
+                    ui.add_space(6.);
+                    ui.spacing_mut().item_spacing.y = 3.;
                     let counts = folder_counts(&self.entries);
-                    let caption = |s: &str, n: usize| {
-                        RichText::new(if self.loaded {
-                            format!("{s} ({n})")
-                        } else {
-                            s.to_owned()
-                        })
-                        .size(13.5)
-                    };
                     let proxy = FOLDERS.len() - 1;
-                    ui.selectable_value(
+                    folder_row(
+                        ui,
                         &mut filter,
                         Filter::Folder(proxy),
-                        caption("Прокси", counts[proxy]),
+                        "Прокси",
+                        self.loaded.then_some(counts[proxy]),
+                        0.,
                     );
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.;
                         let (rect, toggle) =
-                            ui.allocate_exact_size(egui::vec2(16., 24.), egui::Sense::click());
+                            ui.allocate_exact_size(egui::vec2(16., 30.), egui::Sense::click());
                         let center = rect.center();
                         let points = if self.accounts_collapsed {
-                            [(-3., -5.), (2., 0.), (-3., 5.)]
+                            [(-2.5, -4.), (2., 0.), (-2.5, 4.)]
                         } else {
-                            [(-5., -3.), (0., 2.), (5., -3.)]
+                            [(-4., -2.5), (0., 2.), (4., -2.5)]
                         };
-                        let stroke = ui.style().interact(&toggle).fg_stroke;
+                        let stroke = egui::Stroke::new(1.3_f32, crate::chrome::colors().muted);
                         ui.painter().add(egui::Shape::line(
                             points.map(|(x, y)| center + egui::vec2(x, y)).to_vec(),
                             stroke,
                         ));
-                        let toggle = toggle.on_hover_text(if self.accounts_collapsed {
-                            "Развернуть папки"
-                        } else {
-                            "Свернуть папки"
-                        });
-                        let accounts = ui.selectable_value(
+                        let toggle = toggle
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(if self.accounts_collapsed {
+                                "Развернуть папки"
+                            } else {
+                                "Свернуть папки"
+                            });
+                        let accounts = folder_row(
+                            ui,
                             &mut filter,
                             Filter::Accounts,
-                            caption("Аккаунты", self.entries.len() - counts[proxy]),
+                            "Аккаунты",
+                            self.loaded.then_some(self.entries.len() - counts[proxy]),
+                            0.,
                         );
                         if toggle.clicked() || accounts.double_clicked() {
                             self.accounts_collapsed = !self.accounts_collapsed;
@@ -420,15 +472,16 @@ impl Editor {
                     if self.accounts_collapsed {
                         return;
                     }
-                    ui.indent("account-folders", |ui| {
-                        for (i, (_, label)) in FOLDERS.iter().take(proxy).enumerate() {
-                            ui.selectable_value(
-                                &mut filter,
-                                Filter::Folder(i),
-                                caption(label, counts[i]),
-                            );
-                        }
-                    });
+                    for (i, (_, label)) in FOLDERS.iter().take(proxy).enumerate() {
+                        folder_row(
+                            ui,
+                            &mut filter,
+                            Filter::Folder(i),
+                            label,
+                            self.loaded.then_some(counts[i]),
+                            16.,
+                        );
+                    }
                 })
             });
             panel.show(ui, |ui| {
@@ -447,11 +500,13 @@ impl Editor {
                     } else if self.current.is_some() {
                         self.details(ui, &mut action, height);
                     } else {
-                        ui.label(
-                            RichText::new("Выберите запись").font(super::chrome::bold(ui, 19.)),
-                        );
-                        ui.add_space((height * 0.4 - 55.).max(0.));
+                        ui.add_space((height * 0.38 - 32.).max(24.));
                         ui.vertical_centered(|ui| {
+                            ui.label(
+                                RichText::new("Выберите запись")
+                                    .font(super::chrome::bold(ui, 16.5)),
+                            );
+                            ui.add_space(4.);
                             ui.weak("Здесь появятся данные выбранной записи.");
                         });
                     }
