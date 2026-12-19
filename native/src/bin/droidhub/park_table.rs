@@ -180,14 +180,6 @@ impl Row<'_> {
                     egui::StrokeKind::Inside,
                 );
             }
-            if self.current || response.has_focus() {
-                let bar = Rect::from_min_size(
-                    egui::pos2(rect.left() + 2., rect.center().y - 9.),
-                    egui::vec2(2.5, 18.),
-                );
-                ui.painter()
-                    .rect_filled(bar, 1.5, crate::chrome::colors().primary);
-            }
             cells(
                 ui,
                 rect,

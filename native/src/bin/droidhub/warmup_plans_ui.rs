@@ -453,12 +453,6 @@ impl WarmupPlansPanel {
             if is_selected {
                 ui.painter()
                     .rect_filled(rect, 6., ui.visuals().selection.bg_fill);
-                let bar = Rect::from_min_size(
-                    egui::pos2(rect.left() + 2., rect.center().y - 8.),
-                    vec2(2.5, 16.),
-                );
-                ui.painter()
-                    .rect_filled(bar, 1.5, crate::chrome::colors().primary);
             } else if response.hovered() {
                 ui.painter()
                     .rect_filled(rect, 6., crate::chrome::colors().hover);

@@ -144,11 +144,7 @@ pub(crate) fn segmented<T: Copy + PartialEq>(
                     };
                     let btn = egui::Button::new(text)
                         .fill(if active { active_fill } else { C::TRANSPARENT })
-                        .stroke(if active {
-                            Stroke::new(1_f32, colors().line)
-                        } else {
-                            Stroke::NONE
-                        })
+                        .stroke(Stroke::NONE)
                         .corner_radius(5)
                         .min_size(vec2(0., 26.));
                     let mut resp = ui.add(btn);
@@ -204,18 +200,8 @@ pub(crate) enum StatusKind {
 pub(crate) fn status_pill(ui: &mut egui::Ui, text: &str, kind: StatusKind) -> egui::Response {
     let (mark, fg, bg, border) = match kind {
         StatusKind::Good => ("● ", colors().good, colors().control, colors().line),
-        StatusKind::Running => (
-            "● ",
-            colors().text,
-            colors().control,
-            colors().muted.gamma_multiply(0.7),
-        ),
-        StatusKind::Warning => (
-            "◎ ",
-            colors().warning,
-            colors().control,
-            colors().warning.gamma_multiply(0.5),
-        ),
+        StatusKind::Running => ("● ", colors().text, colors().control, colors().line),
+        StatusKind::Warning => ("◎ ", colors().warning, colors().control, colors().line),
         StatusKind::Error => (
             "× ",
             colors().error,
@@ -576,16 +562,16 @@ fn apply_theme(ctx: &egui::Context, light: bool) {
     v.weak_text_color = Some(colors().muted);
     v.text_cursor.stroke = Stroke::new(1.8_f32, colors().text);
     v.selection.bg_fill = colors().selected;
-    v.selection.stroke = Stroke::new(1_f32, colors().muted);
+    v.selection.stroke = Stroke::NONE;
     v.widgets.noninteractive.fg_stroke.color = colors().text;
     v.widgets.noninteractive.bg_stroke.color = colors().line;
     v.widgets.noninteractive.bg_fill = colors().surface;
     v.widgets.noninteractive.weak_bg_fill = colors().sidebar;
     for (w, fill, border) in [
         (&mut v.widgets.inactive, colors().control, colors().line),
-        (&mut v.widgets.hovered, colors().hover, colors().muted),
-        (&mut v.widgets.active, colors().selected, colors().muted),
-        (&mut v.widgets.open, colors().selected, colors().muted),
+        (&mut v.widgets.hovered, colors().hover, colors().line),
+        (&mut v.widgets.active, colors().selected, colors().line),
+        (&mut v.widgets.open, colors().selected, colors().line),
     ] {
         w.bg_fill = fill;
         w.weak_bg_fill = fill;
