@@ -540,24 +540,47 @@ impl eframe::App for Park {
         if self.screens.queued_count() > 0 {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
-        egui::Window::new("Паспорт сборки")
-            .open(&mut self.passport)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.heading(concat!("DroidHub Desktop ", env!("CARGO_PKG_VERSION")));
-                ui.label(format!(
-                    "{} · {} · {}",
-                    std::env::consts::OS,
-                    std::env::consts::ARCH,
-                    if cfg!(debug_assertions) {
-                        "отладочная сборка"
-                    } else {
-                        "оптимизированная сборка"
-                    }
-                ));
-                ui.label("Rust · egui · SQLite");
-                ui.label("Локальный ADB · 127.0.0.1:5037");
+        if self.passport {
+            let mut close = false;
+            let modal = chrome::modal("build-passport").show(ctx, |ui| {
+                ui.set_width(340.);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Паспорт сборки").font(chrome::bold(ui, 17.5)));
+                    chrome::trailing(ui, |ui| {
+                        close = ui
+                            .add_sized([26., 26.], egui::Button::new("×").frame(false))
+                            .on_hover_text("Закрыть · Esc")
+                            .clicked();
+                    });
+                });
+                ui.add_space(6.);
+                chrome::surface()
+                    .fill(chrome::colors().canvas)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(
+                            RichText::new(concat!("DroidHub Desktop ", env!("CARGO_PKG_VERSION")))
+                                .font(chrome::bold(ui, 14.5)),
+                        );
+                        ui.add_space(4.);
+                        ui.weak(format!(
+                            "{} · {} · {}",
+                            std::env::consts::OS,
+                            std::env::consts::ARCH,
+                            if cfg!(debug_assertions) {
+                                "отладочная сборка"
+                            } else {
+                                "оптимизированная сборка"
+                            }
+                        ));
+                        ui.weak("Rust · egui · SQLite");
+                        ui.weak("Локальный ADB · 127.0.0.1:5037");
+                    });
             });
+            if close || modal.should_close() {
+                self.passport = false;
+            }
+        }
         let pages = [
             "Парк",
             "Скрипты",
@@ -591,13 +614,12 @@ impl eframe::App for Park {
             })
         });
         self.navigation(ctx, &pages, allowed);
-        egui::TopBottomPanel::bottom("footer")
+        let footer_resp = egui::TopBottomPanel::bottom("footer")
             .show_separator_line(false)
             .frame(
                 egui::Frame::new()
                     .fill(crate::chrome::colors().sidebar)
-                    .stroke(egui::Stroke::new(1_f32, crate::chrome::colors().line))
-                    .inner_margin(egui::Margin::symmetric(12, 4)),
+                    .inner_margin(egui::Margin::symmetric(14, 5)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -609,13 +631,12 @@ impl eframe::App for Park {
                     }
                     let summary = self.footer_summary();
                     let width = (ui.available_width() - if allowed { 325. } else { 80. }).max(60.);
-                    ui.add_space(10.);
                     ui.allocate_ui_with_layout(
-                        egui::vec2((width - 10.).min(545.), 22.),
+                        egui::vec2(width.min(545.), 22.),
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
                             ui.add(
-                                egui::Label::new(RichText::new(&summary).size(13.).weak())
+                                egui::Label::new(RichText::new(&summary).size(12.5).weak())
                                     .truncate(),
                             )
                             .on_hover_text(&summary);
@@ -632,16 +653,20 @@ impl eframe::App for Park {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new(env!("CARGO_PKG_VERSION")).small().weak(),
+                                    RichText::new(env!("CARGO_PKG_VERSION"))
+                                        .font(egui::FontId::monospace(11.5))
+                                        .color(crate::chrome::colors().muted),
                                 )
                                 .frame(false),
                             )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .on_hover_text("Паспорт сборки")
                             .clicked()
                         {
                             self.passport = true;
                         }
                         if allowed {
+                            ui.separator();
                             for (name, available) in [
                                 ("scrcpy", self.tools.paths.scrcpy.is_some()),
                                 ("ADB", self.tools.paths.adb.is_some()),
@@ -652,19 +677,20 @@ impl eframe::App for Park {
                                             RichText::new(if available {
                                                 format!("● {name}")
                                             } else {
-                                                format!("● {name} не найден")
+                                                format!("○ {name} не найден")
                                             })
                                             .small()
                                             .color(
                                                 if available {
-                                                    crate::chrome::colors().good
+                                                    crate::chrome::colors().muted
                                                 } else {
-                                                    crate::chrome::colors().warning
+                                                    crate::chrome::colors().error
                                                 },
                                             ),
                                         )
                                         .frame(false),
                                     )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                                     .clicked()
                                 {
                                     self.settings.paths = true;
@@ -674,6 +700,12 @@ impl eframe::App for Park {
                     });
                 });
             });
+        let fr = footer_resp.response.rect;
+        ctx.layer_painter(footer_resp.response.layer_id).hline(
+            fr.x_range(),
+            fr.top() + 0.5,
+            egui::Stroke::new(1_f32, crate::chrome::colors().line),
+        );
         if let Some(editor) = &mut self.vault {
             editor.guard_navigation(ctx, &mut self.page);
         }
@@ -894,13 +926,44 @@ impl Park {
                                     } else {
                                         egui::Stroke::NONE
                                     })
-                                    .corner_radius(7),
+                                    .corner_radius(6),
                                 )
                                 .clicked()
                             {
                                 self.scripts_tab = 3;
                             }
                         }
+                        chrome::trailing(ui, |ui| {
+                            if self.scripts_tab == 0 {
+                                if ui
+                                    .add(
+                                        chrome::primary("Выбрать сценарий")
+                                            .min_size(egui::vec2(144., 28.)),
+                                    )
+                                    .clicked()
+                                {
+                                    self.scripts_tab = 1;
+                                }
+                                if ui
+                                    .add_enabled(allowed, egui::Button::new("Обновить"))
+                                    .clicked()
+                                {
+                                    self.history.trigger_queue_refresh();
+                                }
+                            } else if self.scripts_tab == 1 {
+                                let ready_usb =
+                                    self.rows.iter().filter(|r| r["status"] == "ready").count();
+                                chrome::status_pill(
+                                    ui,
+                                    &format!("Готово USB: {ready_usb}"),
+                                    if ready_usb > 0 {
+                                        chrome::StatusKind::Good
+                                    } else {
+                                        chrome::StatusKind::Muted
+                                    },
+                                );
+                            }
+                        });
                     });
                     ui.add_space(8.);
                     let entering = self.displayed_scripts_tab.replace(self.scripts_tab)
@@ -1226,9 +1289,9 @@ impl Park {
             return;
         }
         if !self.table_view && self.card.is_some() {
-            let expanded = ui.available_width() >= 1060.;
+            let expanded = ui.available_width() >= 980.;
             egui::SidePanel::right("park-details")
-                .exact_width(if expanded { 488. } else { 260. })
+                .exact_width(if expanded { 436. } else { 256. })
                 .resizable(false)
                 .show_separator_line(false)
                 .frame(egui::Frame::new().inner_margin(egui::Margin {
@@ -1349,7 +1412,7 @@ impl Park {
         ui.add_space(4.);
         let mut focus_list = false;
         chrome::toolbar(ui, |ui| {
-            let controls_width = (ui.available_width() - 122.).max(220.);
+            let controls_width = (ui.available_width() - 146.).max(220.);
             ui.allocate_ui_with_layout(
                 egui::vec2(controls_width, 30.),
                 egui::Layout::left_to_right(egui::Align::Center),
@@ -1365,9 +1428,9 @@ impl Park {
                         .desired_width(if compact {
                             68.
                         } else if narrow {
-                            160.
+                            126.
                         } else {
-                            220.
+                            210.
                         })
                         .show(ui);
                     field
@@ -1863,6 +1926,7 @@ impl Park {
                                                 );
                                                 let usb = row["usb"].is_string()
                                                     && row["missing"] != true;
+                                                let was_checked = checked;
                                                 let (check_changed, header) = chrome::tile_status(
                                                     ui,
                                                     local,
@@ -1875,8 +1939,16 @@ impl Park {
                                                             chrome::pill(
                                                                 ui,
                                                                 "USB",
-                                                                chrome::colors().muted,
-                                                                chrome::colors().control,
+                                                                if was_checked {
+                                                                    chrome::colors().text
+                                                                } else {
+                                                                    chrome::colors().muted
+                                                                },
+                                                                if was_checked {
+                                                                    chrome::colors().surface
+                                                                } else {
+                                                                    chrome::colors().control
+                                                                },
                                                                 chrome::colors().line,
                                                             );
                                                         }

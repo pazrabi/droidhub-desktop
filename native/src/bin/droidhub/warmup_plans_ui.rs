@@ -363,18 +363,20 @@ impl WarmupPlansPanel {
         if self.confirm_cancel.is_some() {
             let (account, completed, target) = self.confirm_cancel.clone().unwrap();
             let mut decision = None;
-            let modal = egui::Modal::new("warmup-plan-cancel".into()).show(ui.ctx(), |ui| {
-                ui.set_width(360.);
-                ui.heading("Завершение плана");
+            let modal = crate::chrome::modal("warmup-plan-cancel").show(ui.ctx(), |ui| {
+                ui.set_width(380.);
+                ui.label(RichText::new("Завершение плана").font(chrome::bold(ui, 17.)));
+                ui.add_space(6.);
                 ui.label(format!(
                     "Завершить многодневный прогрев ({completed} из {target} дн.)?"
                 ));
-                ui.horizontal(|ui| {
+                ui.add_space(10.);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(chrome::destructive("Завершить")).clicked() {
+                        decision = Some(true);
+                    }
                     if ui.button("Отмена").clicked() {
                         decision = Some(false);
-                    }
-                    if ui.button("Завершить").clicked() {
-                        decision = Some(true);
                     }
                 });
             });
@@ -403,9 +405,15 @@ impl WarmupPlansPanel {
     fn table(&mut self, ui: &mut egui::Ui, alias: &impl Fn(&str) -> String, today: &str) {
         let width = ui.available_width();
         let widths = column_widths(width);
-        let (header, _) = ui.allocate_exact_size(vec2(width, HEAD_HEIGHT), egui::Sense::hover());
+        let (header, _) =
+            ui.allocate_exact_size(vec2(width, HEAD_HEIGHT + 4.), egui::Sense::hover());
         ui.painter()
-            .rect_filled(header, 3., crate::chrome::colors().control);
+            .rect_filled(header, 6., crate::chrome::colors().control);
+        ui.painter().hline(
+            header.x_range(),
+            header.bottom(),
+            egui::Stroke::new(1_f32, crate::chrome::colors().line),
+        );
         let mut x = header.left();
         for (i, title) in HEADINGS.iter().enumerate() {
             let cell = Rect::from_min_size(
@@ -416,11 +424,11 @@ impl WarmupPlansPanel {
             ui.painter()
                 .with_clip_rect(cell.intersect(ui.clip_rect()))
                 .text(
-                    cell.left_center() + vec2(6., 0.),
+                    cell.left_center() + vec2(8., 0.),
                     Align2::LEFT_CENTER,
                     *title,
-                    chrome::bold(ui, 13.),
-                    ui.visuals().text_color(),
+                    chrome::bold(ui, 12.5),
+                    crate::chrome::colors().muted,
                 );
         }
 
@@ -441,14 +449,25 @@ impl WarmupPlansPanel {
             let next = next_session_text(plan);
             let is_selected = self.selected.as_deref() == Some(plan.account_entry_id.as_str());
             let (rect, response) =
-                ui.allocate_exact_size(vec2(width, ROW_HEIGHT), egui::Sense::click());
+                ui.allocate_exact_size(vec2(width, ROW_HEIGHT + 4.), egui::Sense::click());
             if is_selected {
                 ui.painter()
-                    .rect_filled(rect, 3., ui.visuals().selection.bg_fill);
+                    .rect_filled(rect, 6., ui.visuals().selection.bg_fill);
+                let bar = Rect::from_min_size(
+                    egui::pos2(rect.left() + 2., rect.center().y - 8.),
+                    vec2(2.5, 16.),
+                );
+                ui.painter()
+                    .rect_filled(bar, 1.5, crate::chrome::colors().primary);
             } else if response.hovered() {
                 ui.painter()
-                    .rect_filled(rect, 3., crate::chrome::colors().hover);
+                    .rect_filled(rect, 6., crate::chrome::colors().hover);
             }
+            ui.painter().hline(
+                rect.x_range(),
+                rect.bottom(),
+                egui::Stroke::new(1_f32, crate::chrome::colors().line.gamma_multiply(0.55)),
+            );
             if response.clicked() {
                 clicked = Some(plan.account_entry_id.clone());
             }
@@ -461,16 +480,23 @@ impl WarmupPlansPanel {
                 x += widths[i];
                 let color = if i == 3 {
                     state_color(state)
+                } else if matches!(i, 4 | 5) {
+                    crate::chrome::colors().muted
                 } else {
                     ui.visuals().text_color()
+                };
+                let font = if matches!(i, 2 | 4 | 5) {
+                    FontId::monospace(12.5)
+                } else {
+                    FontId::proportional(13.5)
                 };
                 ui.painter()
                     .with_clip_rect(cell.intersect(ui.clip_rect()))
                     .text(
-                        cell.left_center() + vec2(6., 0.),
+                        cell.left_center() + vec2(8., 0.),
                         Align2::LEFT_CENTER,
                         *label,
-                        FontId::proportional(14.),
+                        font,
                         color,
                     );
             }
@@ -698,6 +724,13 @@ impl VaultAccountPicker {
             .collect()
     }
 
+    pub fn label_for(&self, id: &str) -> Option<String> {
+        self.entries
+            .iter()
+            .find(|e| e.id == id)
+            .map(|e| format!("{} · {}", e.folder, e.title))
+    }
+
     pub fn show(&mut self, ctx: &egui::Context) -> (bool, Option<String>) {
         if !self.open {
             return (false, None);
@@ -708,9 +741,10 @@ impl VaultAccountPicker {
         let selected = &mut self.selected;
         let query = &mut self.query;
         let error = self.error.as_deref();
-        let modal = egui::Modal::new("vault-account-picker".into()).show(ctx, |ui| {
+        let modal = crate::chrome::modal("vault-account-picker").show(ctx, |ui| {
             ui.set_width(460.);
-            ui.heading("Выбор аккаунта из Хранилища");
+            ui.label(RichText::new("Выбор аккаунта из Хранилища").font(chrome::bold(ui, 17.5)));
+            ui.add_space(6.);
             if let Some(message) = error {
                 ui.colored_label(crate::chrome::colors().error, message);
             }

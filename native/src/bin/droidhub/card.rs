@@ -177,37 +177,38 @@ impl Card {
         ctx.request_repaint_after(Duration::from_secs(1));
     }
     pub(super) fn show(&mut self, ctx: &egui::Context, park: &mut Park, allowed: bool) -> bool {
-        let modal = egui::Modal::new(egui::Id::new(("phone_card", &self.serial))).show(ctx, |ui| {
-            ui.set_width(470.);
-            ui.set_max_height((ctx.screen_rect().height() - 60.).clamp(200., 520.));
-            let close = ui
-                .horizontal(|ui| {
-                    ui.strong("Карточка телефона");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.button("Закрыть").clicked()
+        let modal =
+            crate::chrome::modal(egui::Id::new(("phone_card", &self.serial))).show(ctx, |ui| {
+                ui.set_width(470.);
+                ui.set_max_height((ctx.screen_rect().height() - 60.).clamp(200., 520.));
+                let close = ui
+                    .horizontal(|ui| {
+                        ui.strong("Карточка телефона");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.button("Закрыть").clicked()
+                        })
+                        .inner
                     })
-                    .inner
-                })
-                .inner;
-            ui.separator();
-            egui::ScrollArea::vertical()
-                .max_height(470.)
-                .show(ui, |ui| self.content(ui, park, allowed, None));
-            close
-        });
+                    .inner;
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .max_height(470.)
+                    .show(ui, |ui| self.content(ui, park, allowed, None));
+                close
+            });
         !modal.inner && !modal.should_close() && park.page == 0
     }
     pub(super) fn preview(&self, ui: &mut egui::Ui, park: &Park, allowed: bool) {
         // The inspector reuses the grid texture, never opening a second USB stream.
         egui::SidePanel::left("inspector-preview")
-            .exact_width(210.)
+            .exact_width(184.)
             .resizable(false)
             .show_separator_line(false)
             .frame(egui::Frame::new())
             .show_inside(ui, |ui| {
                 let rect = egui::Rect::from_center_size(
                     ui.max_rect().center(),
-                    egui::vec2(196., ui.available_height().min(414.)),
+                    egui::vec2(170., ui.available_height().min(372.)),
                 );
                 ui.painter()
                     .rect_filled(rect, 14., super::chrome::colors().inset);

@@ -20,6 +20,7 @@ pub struct Actions {
     catalog: Vec<Value>,
     last_card: Option<super::catalog::Card>,
     account_picker: Option<super::warmup_plans_ui::VaultAccountPicker>,
+    account_label: Option<(String, String)>,
 }
 
 impl Actions {
@@ -301,7 +302,8 @@ impl Actions {
         let fields = s["parameters"].as_object().unwrap();
         // JSON object keys are sorted by serde_json. Desktop places checkboxes
         // below the numeric field or region selector.
-        ui.add_enabled_ui(!self.busy(), |ui| {
+        let editable = !self.busy();
+        ui.add_enabled_ui(editable, |ui| {
             for boolean in [false, true] {
                 for (name, field) in fields
                     .iter()
@@ -317,10 +319,7 @@ impl Actions {
                         _ => name,
                     });
                     if let Some(mut checked) = val.as_bool() {
-                        if ui
-                            .checkbox(&mut checked, egui::RichText::new(label).size(13.5))
-                            .changed()
-                        {
+                        if crate::chrome::labeled_checkbox(ui, editable, &mut checked, label) {
                             *val = json!(checked);
                         }
                         continue;
@@ -364,19 +363,34 @@ impl Actions {
                             ui.add(
                                 egui::TextEdit::singleline(v)
                                     .margin(egui::Margin::symmetric(8, 5))
+                                    .font(egui::FontId::monospace(12.5))
                                     .desired_width(230.),
                             );
-                            if name == "account_entry_id" && ui.button("Из Хранилища…").clicked()
-                            {
-                                self.account_picker = Some(if demo.is_some() {
-                                    super::warmup_plans_ui::VaultAccountPicker::open_demo(
-                                        &droidhub_core::vault::DemoVault::default(),
-                                    )
-                                } else {
-                                    super::warmup_plans_ui::VaultAccountPicker::open_disk(
-                                        &droidhub_core::paths::storage_dir().join("vault.dhv"),
-                                    )
-                                });
+                            if name == "account_entry_id" {
+                                if ui.button("Из Хранилища…").clicked() {
+                                    self.account_picker = Some(if demo.is_some() {
+                                        super::warmup_plans_ui::VaultAccountPicker::open_demo(
+                                            &droidhub_core::vault::DemoVault::default(),
+                                        )
+                                    } else {
+                                        super::warmup_plans_ui::VaultAccountPicker::open_disk(
+                                            &droidhub_core::paths::storage_dir().join("vault.dhv"),
+                                        )
+                                    });
+                                }
+                                if let Some((_, title)) = self
+                                    .account_label
+                                    .as_ref()
+                                    .filter(|(id, _)| id == v.as_str())
+                                {
+                                    crate::chrome::pill(
+                                        ui,
+                                        title,
+                                        crate::chrome::colors().text,
+                                        crate::chrome::colors().control,
+                                        crate::chrome::colors().line,
+                                    );
+                                }
                             }
                         }
                     });
@@ -386,6 +400,9 @@ impl Actions {
         if let Some(mut picker) = self.account_picker.take() {
             let (closed, chosen) = picker.show(ui.ctx());
             if let Some(entry_id) = chosen {
+                self.account_label = picker
+                    .label_for(&entry_id)
+                    .map(|label| (entry_id.clone(), label));
                 self.params["account_entry_id"] = json!(entry_id);
             }
             if !closed {
@@ -393,6 +410,10 @@ impl Actions {
             }
         }
         let requires_account = matches!(s["id"].as_str(), Some("google_warmup" | "account_warmup"));
+        let is_action_scenario = matches!(
+            s["id"].as_str(),
+            Some("google_warmup" | "account_warmup" | "phone_geo_setup")
+        );
         let max_targets = s["max_targets"].as_u64().unwrap_or(20) as usize;
         if s["id"] == "settings_check" || self.params["check_control"] == true {
             ui.label("Проверка откроет настройки Android на выбранных телефонах. Если предыдущий запуск настроек не подтверждён, программа только проверит открытое окно.");
@@ -431,7 +452,9 @@ impl Actions {
         if demo.is_none() {
             self.check_scope(&request, allowed);
         }
-        ui.add_space(15.);
+        ui.add_space(10.);
+        ui.separator();
+        ui.add_space(6.);
         let simulated = demo.is_some() && super::history::can_simulate(&request);
         let allowed = allowed && demo.is_none();
         let count = bindings.as_object().unwrap().len();
@@ -454,19 +477,16 @@ impl Actions {
         };
         let mut start = false;
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(
-                    (allowed || (simulated && current))
-                        && !self.busy()
-                        && (1..=max_targets).contains(&count)
-                        && account_ready,
-                    egui::Checkbox::new(
-                        &mut confirmed,
-                        format!("Подтверждаю область запуска ({count} {noun})"),
-                    ),
-                )
-                .changed()
-            {
+            let can_confirm = (allowed || (simulated && current))
+                && !self.busy()
+                && (1..=max_targets).contains(&count)
+                && account_ready;
+            if crate::chrome::labeled_checkbox(
+                ui,
+                can_confirm,
+                &mut confirmed,
+                format!("Подтверждаю область запуска ({count} {noun})"),
+            ) {
                 if demo.is_some() {
                     self.demo_confirmation = confirmed.then(|| request.clone());
                 } else if confirmed {
@@ -485,10 +505,12 @@ impl Actions {
                             can_start,
                             egui::RichText::new(if demo.is_some() {
                                 "Демо-проверка"
+                            } else if is_action_scenario {
+                                "Запустить сценарий"
                             } else {
                                 "Запустить проверку"
                             })
-                            .font(super::chrome::bold(ui, 14.)),
+                            .font(super::chrome::bold(ui, 13.5)),
                         ),
                     )
                     .clicked();

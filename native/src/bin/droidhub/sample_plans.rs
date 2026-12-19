@@ -170,7 +170,11 @@ impl Plan {
         if !self.google() {
             ui.label(self.platform);
         }
-        ui.add(egui::ProgressBar::new(self.done as f32 / self.total as f32).show_percentage());
+        crate::chrome::progress_bar(
+            ui,
+            self.done as f32 / self.total.max(1) as f32,
+            &format!("Выполнено {} из {}", self.done, self.total),
+        );
         ui.horizontal_wrapped(|ui| {
             if matches!(self.state, State::Paused | State::Active) {
                 if ui
