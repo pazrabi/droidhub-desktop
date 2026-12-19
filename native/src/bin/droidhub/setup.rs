@@ -401,23 +401,27 @@ impl Wizard {
             let status = state["status"].as_str().unwrap_or_default();
             let ready = state["ready_count"].as_u64().unwrap_or_default();
             let (badge, title, next) = guidance(status);
-            let color = match status {
-                "ready" => crate::chrome::colors().good,
-                "adb_error" | "adb_missing" => crate::chrome::colors().error,
-                "checking" => crate::chrome::colors().accent,
-                _ => crate::chrome::colors().warning,
+            let kind = match status {
+                "ready" => crate::chrome::StatusKind::Good,
+                "adb_error" | "adb_missing" => crate::chrome::StatusKind::Error,
+                "checking" => crate::chrome::StatusKind::Running,
+                _ => crate::chrome::StatusKind::Warning,
             };
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.colored_label(color, egui::RichText::new(badge).strong());
-                ui.heading(title);
-                if park.demo {
-                    ui.weak("Демонстрационные данные");
-                }
-                if ready > 0 {
-                    ui.label(format!("Готово к работе: {}", phones(ready)));
-                }
-            });
+            crate::chrome::surface()
+                .fill(crate::chrome::colors().canvas)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 6.;
+                    crate::chrome::status_pill(ui, badge, kind);
+                    ui.label(egui::RichText::new(title).font(crate::chrome::bold(ui, 17.)));
+                    if park.demo {
+                        ui.weak("Демонстрационные данные");
+                    }
+                    if ready > 0 {
+                        ui.label(format!("Готово к работе: {}", phones(ready)));
+                    }
+                });
+            ui.add_space(6.);
             ui.strong("Следующее действие");
             ui.label(next);
             for (key, reason) in [

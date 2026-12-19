@@ -1,4 +1,4 @@
-# DroidHub Desktop на Rust · 1.1.5
+# DroidHub Desktop на Rust · 1.1.6
 
 Приложение, консольный монитор и упаковщик собираются из этой папки. Для них не нужны Python, виртуальное окружение и исходники прежнего Desktop. Нужны Rust с Cargo и системный компилятор C для встроенной SQLite. На Mac установите Xcode Command Line Tools, на Windows используйте Rust MSVC и Visual Studio Build Tools с компонентами C++.
 

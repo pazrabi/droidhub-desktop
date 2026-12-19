@@ -1378,70 +1378,75 @@ impl History {
 
     fn filters(&mut self, ui: &mut egui::Ui, allowed: bool) {
         let old_status = self.status_filter;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().interact_size.y = 31.;
+        super::chrome::toolbar(ui, |ui| {
             if self.archive.is_none() {
-                ui.label(RichText::new("История запусков").font(super::chrome::bold(ui, 23.)));
+                ui.label(RichText::new("История запусков").font(super::chrome::bold(ui, 19.)));
+                super::chrome::pill(
+                    ui,
+                    &self.runs.len().to_string(),
+                    crate::chrome::colors().muted,
+                    crate::chrome::colors().control,
+                    crate::chrome::colors().line,
+                );
             }
-            ui.weak(format!("Всего: {}", self.runs.len()));
-            let find = ui.input_mut(|input| {
-                input.consume_key(egui::Modifiers::COMMAND, egui::Key::F)
-                    || input.consume_key(egui::Modifiers::CTRL, egui::Key::F)
-            });
-            let mut field = egui::TextEdit::singleline(&mut self.search)
-                .hint_text("Поиск по истории")
-                .desired_width(150.)
-                .margin(egui::Margin::symmetric(5, 6))
-                .show(ui);
-            self.reveal |= field.response.changed();
-            if find {
-                field.response.request_focus();
-                let mut range = egui::text::CCursorRange::default();
-                range.primary.index = self.search.chars().count();
-                field.state.cursor.set_char_range(Some(range));
-                field.state.store(ui.ctx(), field.response.id);
-            }
-            if (field.response.has_focus() || field.response.lost_focus())
-                && ui.input(|i| i.key_pressed(egui::Key::Escape))
-            {
-                self.search.clear();
-                self.reveal = true;
-                field.response.surrender_focus();
-            }
-            egui::ComboBox::from_id_salt("history-status")
-                .width(150.)
-                .selected_text(self.status_filter.map_or("Все статусы", status_title))
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.status_filter, None, "Все статусы");
-                    for status in [
-                        "succeeded",
-                        "failed",
-                        "partial",
-                        "cancelled",
-                        "running",
-                        "queued",
-                    ] {
-                        ui.selectable_value(
-                            &mut self.status_filter,
-                            Some(status),
-                            status_title(status),
-                        );
-                    }
+            super::chrome::trailing(ui, |ui| {
+                if allowed && ui.button("Обновить").clicked() {
+                    self.reload();
+                }
+                if (!self.search.is_empty() || self.status_filter.is_some())
+                    && ui.button("Сбросить").clicked()
+                {
+                    self.search.clear();
+                    self.reveal = true;
+                    self.status_filter = None;
+                }
+                egui::ComboBox::from_id_salt("history-status")
+                    .width(142.)
+                    .selected_text(self.status_filter.map_or("Все статусы", status_title))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.status_filter, None, "Все статусы");
+                        for status in [
+                            "succeeded",
+                            "failed",
+                            "partial",
+                            "cancelled",
+                            "running",
+                            "queued",
+                        ] {
+                            ui.selectable_value(
+                                &mut self.status_filter,
+                                Some(status),
+                                status_title(status),
+                            );
+                        }
+                    });
+                let find = ui.input_mut(|input| {
+                    input.consume_key(egui::Modifiers::COMMAND, egui::Key::F)
+                        || input.consume_key(egui::Modifiers::CTRL, egui::Key::F)
                 });
-            if (!self.search.is_empty() || self.status_filter.is_some())
-                && ui.button("Сбросить").clicked()
-            {
-                self.search.clear();
-                self.reveal = true;
-                self.status_filter = None;
-            }
-            if ui
-                .add_enabled(allowed, egui::Button::new("Обновить").frame(false))
-                .clicked()
-            {
-                self.reload();
-            }
+                let mut field = egui::TextEdit::singleline(&mut self.search)
+                    .hint_text("Поиск по истории")
+                    .desired_width(176.)
+                    .margin(egui::Margin::symmetric(8, 5))
+                    .show(ui);
+                self.reveal |= field.response.changed();
+                if find {
+                    field.response.request_focus();
+                    let mut range = egui::text::CCursorRange::default();
+                    range.primary.index = self.search.chars().count();
+                    field.state.cursor.set_char_range(Some(range));
+                    field.state.store(ui.ctx(), field.response.id);
+                }
+                if (field.response.has_focus() || field.response.lost_focus())
+                    && ui.input(|i| i.key_pressed(egui::Key::Escape))
+                {
+                    self.search.clear();
+                    self.reveal = true;
+                    field.response.surrender_focus();
+                }
+            });
         });
+        ui.add_space(6.);
 
         ui.add_space(6.);
 
@@ -2197,11 +2202,7 @@ fn paint_cells<const N: usize>(
         let mut job = egui::text::LayoutJob::simple_singleline(value, font, color);
         job.wrap = egui::text::TextWrapping::truncate_at_width((w - 12.).max(1.));
         let galley = ui.painter().layout_job(job);
-        let left = if col == 3 {
-            x + (w - galley.size().x) / 2.
-        } else {
-            x + 8.
-        };
+        let left = x + 8.;
         ui.painter().galley(
             egui::pos2(left, rect.center().y - galley.size().y / 2.),
             galley,
@@ -2377,13 +2378,15 @@ fn report_summary(ui: &mut egui::Ui, detail: &RunDetail) {
         "running" => "Выполняется сценарий…",
         _ => "Итог проверки",
     };
-    egui::Frame::group(ui.style())
-        .fill(color.gamma_multiply(0.10))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.colored_label(color, RichText::new(heading).strong());
-            ui.label(summary(detail));
-        });
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new(heading)
+                .font(super::chrome::bold(ui, 14.))
+                .color(color),
+        );
+        ui.weak("·");
+        ui.weak(summary(detail));
+    });
 }
 
 fn outcome(detail: &RunDetail) -> &'static str {
@@ -2913,31 +2916,54 @@ fn show_measurements(ui: &mut egui::Ui, target: &TargetInfo) {
             .strong(),
         );
     }
-    for step in target.steps.iter().flatten() {
-        let status = step["status"].as_str().unwrap_or_default();
-        let mark = match status {
-            "succeeded" => "●",
-            "failed" | "cancelled" => "×",
-            "running" => "›",
-            _ => "○",
-        };
-        ui.horizontal_wrapped(|ui| {
-            ui.colored_label(
-                status_color(status),
-                format!("{mark} {}", status_title(status)),
-            );
-            ui.label(step_title(step["id"].as_str().unwrap_or_default()));
-            if let Some(text) = step["summary"].as_str() {
-                ui.strong(text);
-            }
-            if let Some(code) = step["code"].as_str() {
-                ui.monospace(code);
-                if target.code.as_deref() != Some(code) {
-                    ui.label(explanation(code));
-                }
+    let steps: Vec<_> = target.steps.iter().flatten().collect();
+    if steps.is_empty() {
+        return;
+    }
+    ui.add_space(4.);
+    egui::Grid::new(("target-steps", &target.device_id))
+        .num_columns(2)
+        .spacing([18., 6.])
+        .min_col_width(180.)
+        .show(ui, |ui| {
+            for step in steps {
+                let status = step["status"].as_str().unwrap_or_default();
+                let mark = match status {
+                    "succeeded" => "●",
+                    "failed" | "cancelled" => "×",
+                    "running" => "›",
+                    _ => "○",
+                };
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.;
+                    ui.colored_label(status_color(status), mark);
+                    ui.label(
+                        RichText::new(step_title(step["id"].as_str().unwrap_or_default())).color(
+                            if status == "failed" {
+                                crate::chrome::colors().error
+                            } else {
+                                crate::chrome::colors().muted
+                            },
+                        ),
+                    );
+                });
+                ui.horizontal_wrapped(|ui| {
+                    if status != "succeeded" {
+                        ui.colored_label(status_color(status), status_title(status));
+                    }
+                    if let Some(text) = step["summary"].as_str() {
+                        ui.label(text);
+                    }
+                    if let Some(code) = step["code"].as_str() {
+                        ui.monospace(code);
+                        if target.code.as_deref() != Some(code) {
+                            ui.weak(explanation(code));
+                        }
+                    }
+                });
+                ui.end_row();
             }
         });
-    }
 }
 fn manual_note(ui: &mut egui::Ui, detail: &RunDetail) {
     if matches!(
@@ -4928,13 +4954,19 @@ impl History {
                 open = self.run_table(ui, &visible);
             }
         });
-        ui.horizontal_wrapped(|ui| {
+        ui.add_space(6.);
+        ui.horizontal(|ui| {
             ui.weak(
                 "Демо · последние 100 запусков в памяти · Enter или двойной клик открывает отчёт",
             );
-            open |= ui
-                .add_enabled(self.detail.is_some(), egui::Button::new("Открыть отчёт"))
-                .clicked();
+            super::chrome::trailing(ui, |ui| {
+                open |= ui
+                    .add_enabled(
+                        self.detail.is_some(),
+                        super::chrome::primary_if(self.detail.is_some(), "Открыть отчёт"),
+                    )
+                    .clicked();
+            });
         });
         if open {
             return self.demo_view();

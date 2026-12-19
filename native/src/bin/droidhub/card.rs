@@ -198,56 +198,6 @@ impl Card {
             });
         !modal.inner && !modal.should_close() && park.page == 0
     }
-    pub(super) fn preview(&self, ui: &mut egui::Ui, park: &Park, allowed: bool) {
-        // The inspector reuses the grid texture, never opening a second USB stream.
-        egui::SidePanel::left("inspector-preview")
-            .exact_width(184.)
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(egui::Frame::new())
-            .show_inside(ui, |ui| {
-                let rect = egui::Rect::from_center_size(
-                    ui.max_rect().center(),
-                    egui::vec2(170., ui.available_height().min(372.)),
-                );
-                ui.painter()
-                    .rect_filled(rect, 14., super::chrome::colors().inset);
-                ui.painter().rect_stroke(
-                    rect,
-                    14.,
-                    egui::Stroke::new(1_f32, super::chrome::colors().line),
-                    egui::StrokeKind::Inside,
-                );
-                let mut rows = park.rows.iter().filter(|r| r["serial"] == self.serial);
-                let row = rows.next();
-                let state = if rows.next().is_some() {
-                    "conflict"
-                } else {
-                    row.and_then(|r| r["status"].as_str()).unwrap_or("missing")
-                };
-                let tid = row
-                    .and_then(|r| r["transport"].as_str())
-                    .unwrap_or_default();
-                if allowed
-                    && park.error.is_none()
-                    && park
-                        .updated
-                        .is_some_and(|at| at.elapsed() < Duration::from_secs(5))
-                    && super::park_selection::valid(&park.rows, &self.serial, tid)
-                {
-                    if let Some(tile) = park.thumbnails.tile(&self.serial, tid) {
-                        let mut preview =
-                            ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(
-                                egui::Layout::centered_and_justified(egui::Direction::TopDown),
-                            ));
-                        preview.set_clip_rect(rect.intersect(ui.clip_rect()));
-                        tile.show(&mut preview);
-                        return;
-                    }
-                }
-                super::chrome::preview_hint(ui, rect, state, row.is_none());
-            });
-    }
     pub(super) fn docked(&mut self, ui: &mut egui::Ui, park: &mut Park, allowed: bool) -> bool {
         let mut close = false;
         let bottom = ui.max_rect().bottom();
@@ -395,10 +345,19 @@ impl Card {
         }
         let groups = org.memberships(&self.serial);
         ui.separator();
+        let current = park
+            .updated
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(5));
+        let idle = self.activity == Activity::Idle
+            && self
+                .checked
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(5));
+        let enabled = allowed && idle && current && self.pending.is_none() && tid.is_some();
+        let mut refresh_battery = false;
         egui::Grid::new("card_info")
             .num_columns(2)
-            .spacing([8., 5.])
-            .max_col_width((ui.available_width() * 0.52).min(230.))
+            .spacing([12., 7.])
+            .max_col_width((ui.available_width() * 0.62).min(230.))
             .show(ui, |ui| {
                 ui.weak("Группы");
                 ui.add(
@@ -436,11 +395,15 @@ impl Card {
                 let hub = park.hub.card_status(&self.serial);
                 ui.colored_label(
                     if hub == "Недоступен" {
-                        crate::chrome::colors().error
+                        crate::chrome::colors().muted
                     } else {
                         ui.visuals().text_color()
                     },
-                    hub,
+                    if hub == "Недоступен" {
+                        "Не подключён"
+                    } else {
+                        hub
+                    },
                 );
                 ui.end_row();
                 ui.weak("Заряд");
@@ -450,29 +413,44 @@ impl Card {
                     park.hub.inventory(&park.rows).charge(&self.serial),
                 );
                 let (text, color) = charge_label(charge, ui.visuals().weak_text_color());
-                ui.colored_label(color, text);
-                ui.end_row();
-                ui.weak("Инструменты");
-                let found = |yes| {
-                    if yes {
-                        "найден"
-                    } else {
-                        "не найден"
+                ui.horizontal(|ui| {
+                    ui.colored_label(color, text);
+                    if allowed && tid.is_some() {
+                        if self.pending.is_some() {
+                            ui.spinner();
+                        } else if ui
+                            .add_enabled(enabled, egui::Button::new("Обновить").small())
+                            .clicked()
+                        {
+                            refresh_battery = true;
+                        }
                     }
-                };
-                ui.label(format!(
-                    "ADB {} · scrcpy {}",
-                    found(park.tools.paths.adb.is_some()),
-                    found(park.tools.paths.scrcpy.is_some())
-                ));
+                });
                 ui.end_row();
                 let seen = park.marks.seen_at(&self.serial);
                 if seen != "—" {
                     ui.weak("Наблюдение");
-                    ui.label(seen);
+                    ui.label(
+                        egui::RichText::new(seen)
+                            .font(egui::FontId::monospace(12.5))
+                            .color(crate::chrome::colors().muted),
+                    );
                     ui.end_row();
                 }
             });
+        if refresh_battery {
+            if let Some(tid) = tid {
+                let serial = self.serial.clone();
+                let tid = tid.to_owned();
+                self.pending = Some(spawn(ui.ctx(), move || battery(&serial, &tid)));
+            }
+        }
+        if self.failed {
+            ui.colored_label(
+                crate::chrome::colors().warning,
+                "Не удалось обновить заряд. Проверьте подключение.",
+            );
+        }
         if let Some(reason) = blocked(status).or(match self.activity {
             Activity::Queued => Some("Проверка телефона в очереди."),
             Activity::Running => Some("Дождитесь завершения проверки телефона."),
@@ -481,16 +459,8 @@ impl Card {
             ui.colored_label(crate::chrome::colors().warning, reason);
         }
         ui.separator();
-        let current = park
-            .updated
-            .is_some_and(|t| t.elapsed() < Duration::from_secs(5));
-        let idle = self.activity == Activity::Idle
-            && self
-                .checked
-                .is_some_and(|t| t.elapsed() < Duration::from_secs(5));
-        let enabled = allowed && idle && current && self.pending.is_none() && tid.is_some();
         if let Some(y) = bottom {
-            let reserve = if allowed { 156. } else { 112. };
+            let reserve = if allowed { 148. } else { 112. };
             ui.add_space((y - ui.cursor().top() - reserve).max(0.));
         }
         let width = ui.available_width();
@@ -538,22 +508,8 @@ impl Card {
             return;
         }
         let Some(tid) = tid else { return };
-        if self.failed {
-            ui.colored_label(
-                crate::chrome::colors().warning,
-                "Не удалось обновить заряд. Проверьте подключение.",
-            );
-        }
-        if self.pending.is_some() {
-            ui.spinner();
-        }
         ui.add_enabled_ui(enabled, |ui| {
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Обновить заряд").clicked() {
-                    let serial = self.serial.clone();
-                    let tid = tid.to_owned();
-                    self.pending = Some(spawn(ui.ctx(), move || battery(&serial, &tid)));
-                }
                 let scripts = scripts || check;
                 let screen = screen || screen_key;
                 let scrcpy = ui

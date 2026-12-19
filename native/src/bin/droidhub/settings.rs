@@ -252,6 +252,9 @@ impl Dialogs {
                     ui.add_space(8.);
                     egui::ScrollArea::vertical()
                         .max_height(scroll_h)
+                        .scroll_bar_visibility(
+                            egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
+                        )
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 10.;
                             let action_row =

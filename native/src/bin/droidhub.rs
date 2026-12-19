@@ -1281,9 +1281,8 @@ impl Park {
             return;
         }
         if !self.table_view && self.card.is_some() {
-            let expanded = ui.available_width() >= 980.;
             egui::SidePanel::right("park-details")
-                .exact_width(if expanded { 436. } else { 256. })
+                .exact_width(296.)
                 .resizable(false)
                 .show_separator_line(false)
                 .frame(egui::Frame::new().inner_margin(egui::Margin {
@@ -1295,13 +1294,10 @@ impl Park {
                         .fill(chrome::colors().surface)
                         .corner_radius(10)
                         .stroke(egui::Stroke::new(1_f32, chrome::colors().line))
-                        .inner_margin(12)
+                        .inner_margin(14)
                         .show(ui, |ui| {
                             ui.set_min_size(ui.available_size());
                             if let Some(mut card) = self.card.take() {
-                                if expanded {
-                                    card.preview(ui, self, allowed);
-                                }
                                 if card.docked(ui, self, allowed) {
                                     self.card = Some(card);
                                 }
@@ -1543,8 +1539,18 @@ impl Park {
         }
         let has_marks = !self.marks.all(&self.selected).is_empty();
         if self.table_view || has_marks {
-            let stacked =
-                has_marks && ui.available_width() < if self.table_view { 1010. } else { 840. };
+            let stop_enabled = allowed && self.screens.has_selected(&self.selected, &ready_rows);
+            let stacked = has_marks
+                && ui.available_width()
+                    < if self.table_view {
+                        if stop_enabled || self.marks.has_hidden_or_unavailable() {
+                            980.
+                        } else {
+                            860.
+                        }
+                    } else {
+                        740.
+                    };
             egui::TopBottomPanel::bottom("selection")
                 .default_height(if stacked { 76. } else { 44. })
                 .show_separator_line(false)
@@ -1557,24 +1563,26 @@ impl Park {
                 )
                 .show_inside(ui, |ui| {
                     ui.spacing_mut().interact_size.y = 28.;
-                    ui.spacing_mut().item_spacing.x = 5.;
-                    ui.spacing_mut().button_padding = egui::vec2(7., 4.);
+                    ui.spacing_mut().item_spacing.x = 6.;
+                    ui.spacing_mut().button_padding = egui::vec2(8., 4.);
                     ui.horizontal_wrapped(|ui| {
                         let summary = self.marks.summary(&self.selected);
-                        if self.table_view && ui.available_width() >= 525. {
-                            ui.strong(summary);
-                        } else {
-                            let n = self.marks.all(&self.selected).len();
-                            ui.colored_label(
-                                if n == 0 {
-                                    crate::chrome::colors().muted
-                                } else {
-                                    crate::chrome::colors().accent
-                                },
-                                RichText::new(format!("Выбрано: {n}")).strong(),
-                            )
-                            .on_hover_text(summary);
-                        }
+                        let n = self.marks.all(&self.selected).len();
+                        let label_text =
+                            if self.table_view && self.marks.has_hidden_or_unavailable() {
+                                summary.clone()
+                            } else {
+                                self.marks.compact_summary(&self.selected)
+                            };
+                        ui.colored_label(
+                            if n == 0 {
+                                crate::chrome::colors().muted
+                            } else {
+                                crate::chrome::colors().text
+                            },
+                            RichText::new(label_text).font(chrome::bold(ui, 13.)),
+                        )
+                        .on_hover_text(summary);
                         if ui
                             .add_enabled(
                                 !visible_ids.is_empty(),
@@ -1587,12 +1595,10 @@ impl Park {
                                     .mark(&mut self.selected, s, ready_rows.get(s), true);
                             }
                         }
-                        if ui
-                            .add_enabled(
-                                !self.marks.all(&self.selected).is_empty(),
-                                egui::Button::new("Снять выбор").frame(false),
-                            )
-                            .clicked()
+                        if has_marks
+                            && ui
+                                .add(egui::Button::new("Снять выбор").frame(false))
+                                .clicked()
                         {
                             self.selected.clear();
                             self.marks.clear();
@@ -1620,17 +1626,6 @@ impl Park {
                         }
                         if stacked {
                             ui.end_row();
-                        }
-                        let stop_enabled =
-                            allowed && self.screens.has_selected(&self.selected, &ready_rows);
-                        if ui
-                            .add_enabled(
-                                stop_enabled,
-                                chrome::destructive_if(stop_enabled, "Закрыть окна"),
-                            )
-                            .clicked()
-                        {
-                            self.screens.stop_selected(&self.selected, &ready_rows);
                         }
                         let enabled = fresh && !self.selected.is_empty();
                         let open_enabled = fresh && self.marks.visible_count(&self.selected) > 0;
@@ -1674,6 +1669,10 @@ impl Park {
                                 self.network.cascades_tab = false;
                                 self.network_selected.clone_from(&self.selected);
                                 self.connectivity.reveal_proxy(&self.network_selected);
+                            }
+                            if stop_enabled && ui.add(chrome::destructive("Закрыть окна")).clicked()
+                            {
+                                self.screens.stop_selected(&self.selected, &ready_rows);
                             }
                         });
                     });
