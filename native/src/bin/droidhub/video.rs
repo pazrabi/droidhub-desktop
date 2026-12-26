@@ -89,7 +89,7 @@ fn decoder(path: &Path, tile: bool) -> io::Result<Child> {
     if tile {
         cmd.args([
             "-vf",
-            "scale=320:320:force_original_aspect_ratio=decrease:flags=fast_bilinear",
+            "scale=w='min(960,iw)':h='min(960,ih)':force_original_aspect_ratio=decrease:flags=bilinear",
         ]);
     }
     cmd.args([
@@ -348,7 +348,7 @@ mod tests {
                 "-f",
                 "lavfi",
                 "-i",
-                "testsrc2=size=128x72:rate=30",
+                "testsrc2=size=1280x720:rate=30",
                 "-frames:v",
                 "30",
                 "-c:v",
@@ -375,7 +375,7 @@ mod tests {
                         let f = frame(&mut input).unwrap();
                         assert_eq!(
                             (f.width, f.height),
-                            if tile { (320, 180) } else { (128, 72) }
+                            if tile { (960, 540) } else { (1280, 720) }
                         )
                     }
                     writer.join().unwrap();

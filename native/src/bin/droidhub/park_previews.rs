@@ -173,12 +173,7 @@ impl Thumbnails {
                 if bytes.len() >= 8 * 1024 * 1024 || u64::from(w) * u64::from(h) > 20_000_000 {
                     return Err(TOO_LARGE);
                 }
-                let limit = if w >= h {
-                    132
-                } else {
-                    270.min((132u64 * u64::from(h) / u64::from(w)) as u32)
-                };
-                let mut frame = decode_sized(&bytes, limit)?;
+                let mut frame = decode_sized(&bytes, 960)?;
                 frame.guard = Some(session);
                 Ok(frame)
             })();

@@ -327,10 +327,16 @@ impl Inspector {
                             });
                         });
                         let label = if v.control().is_some() {"Нажатия, свайпы и клавиатура"} else {"Нажатия и свайпы на этом экране"};
-                        ui.add_enabled(
-                            v.texture.is_some(),
-                            egui::Checkbox::new(&mut v.taps, label),
-                        ).on_hover_text("Правый щелчок — Назад. После щелчка по экрану ⌘V или Ctrl+V вставляет текст только на этот телефон.");
+                        if ui
+                            .add_enabled(
+                                v.texture.is_some(),
+                                egui::Checkbox::new(&mut v.taps, label),
+                            )
+                            .on_hover_text("Правый щелчок — Назад. После щелчка по экрану ⌘V или Ctrl+V вставляет текст только на этот телефон.")
+                            .changed()
+                        {
+                            v.default_taps = v.taps;
+                        }
                     });
             });
         command
@@ -404,9 +410,15 @@ impl Inspector {
                                 self.active = i;
                                 self.power = false;
                             }
-                            if !v.notice.is_empty() {
-                                ui.small(&v.notice);
-                            }
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(ui.available_width(), 16.),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    if !v.notice.is_empty() {
+                                        ui.small(&v.notice);
+                                    }
+                                },
+                            );
                             v.preview(ui, binding, self.active == i);
                         });
                     }

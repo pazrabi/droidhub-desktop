@@ -259,7 +259,7 @@ impl<'a> Device<'a> {
         select(
             &mut stream,
             if tile {
-                "exec:screenrecord --output-format=h264 --bit-rate 1000000 --time-limit 180 -"
+                "exec:screenrecord --output-format=h264 --bit-rate 2500000 --time-limit 180 -"
             } else {
                 "exec:screenrecord --output-format=h264 --bit-rate 6000000 --time-limit 180 -"
             },
@@ -626,7 +626,7 @@ fn video_uses_verified_transport_and_distinct_bitrates() {
                     write!(socket, "OKAY{:04x}{reply}", reply.len()).unwrap();
                 } else {
                     socket.write_all(b"OKAY").unwrap();
-                    let rate = if tile { 1000000 } else { 6000000 };
+                    let rate = if tile { 2500000 } else { 6000000 };
                     assert_eq!(receive(&mut socket),format!("exec:screenrecord --output-format=h264 --bit-rate {rate} --time-limit 180 -"));
                     socket.write_all(b"OKAY\x00\x00\x01").unwrap();
                 }

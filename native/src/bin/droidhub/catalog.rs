@@ -83,7 +83,7 @@ pub(super) fn card(scenarios: &[Value], key: &'static str) -> Card {
 }
 
 fn paint_scenario_icon(ui: &mut egui::Ui, key: &str, color: egui::Color32) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(26., 26.), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(28., 28.), egui::Sense::hover());
     if !ui.is_rect_visible(rect) {
         return;
     }
@@ -159,16 +159,24 @@ pub(super) fn show(
     demo: bool,
 ) -> Option<Card> {
     ui.label(egui::RichText::new("Новый запуск").font(super::chrome::bold(ui, 19.)));
+    ui.add_space(2.);
     ui.weak("Выберите скрипт. Перед запуском можно будет проверить телефоны и настройки.");
-    ui.add_space(6.);
+    ui.add_space(10.);
     let mut opened = None;
     let mut focus = None;
     let mut ids = Vec::new();
 
     for (pos, (key, description)) in MAIN.into_iter().enumerate() {
         if pos == 2 {
+            ui.add_space(12.);
+            ui.label(
+                egui::RichText::new("Другие скрипты")
+                    .font(super::chrome::bold(ui, 13.5))
+                    .color(crate::chrome::colors().muted),
+            );
             ui.add_space(4.);
-            ui.strong("Другие скрипты");
+        } else if pos > 0 {
+            ui.add_space(6.);
         }
         let index = card(scenarios, key);
         let (name, label) = match index {
@@ -177,52 +185,58 @@ pub(super) fn show(
             Card::Archive(id) => (super::history::scenario_title(id), "Открыть архив"),
         };
         let row = super::chrome::surface()
-            .inner_margin(egui::Margin::symmetric(12, 9))
+            .inner_margin(egui::Margin::symmetric(14, 11))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    let featured = pos < 2;
-                    paint_scenario_icon(
-                        ui,
-                        key,
-                        if featured {
-                            crate::chrome::colors().text
-                        } else {
-                            crate::chrome::colors().muted
-                        },
-                    );
-                    let button = if featured {
-                        super::chrome::primary(label)
-                    } else {
-                        egui::Button::new(label)
-                    }
-                    .min_size(egui::vec2(90., 28.));
-                    let width = ui.available_width() - 90. - ui.spacing().item_spacing.x;
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(width.max(1.), 0.),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.spacing_mut().item_spacing.y = 3.;
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(name).font(super::chrome::bold(ui, 14.5)),
-                                )
-                                .wrap()
-                                .selectable(false),
+                let featured = pos < 2;
+                let button = if featured {
+                    super::chrome::primary(label)
+                } else {
+                    egui::Button::new(label)
+                }
+                .min_size(egui::vec2(104., 30.));
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 42.),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        let button = ui.add(button);
+                        ui.add_space(12.);
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            paint_scenario_icon(
+                                ui,
+                                key,
+                                if featured {
+                                    crate::chrome::colors().text
+                                } else {
+                                    crate::chrome::colors().muted
+                                },
                             );
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(description)
-                                        .size(13.)
-                                        .color(crate::chrome::colors().muted),
-                                )
-                                .wrap()
-                                .selectable(false),
-                            );
-                        },
-                    );
-                    ui.add(button)
-                })
+                            ui.add_space(4.);
+                            ui.vertical(|ui| {
+                                ui.set_width(ui.available_width());
+                                ui.spacing_mut().item_spacing.y = 3.;
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(name)
+                                            .font(super::chrome::bold(ui, 14.5)),
+                                    )
+                                    .wrap()
+                                    .selectable(false),
+                                );
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(description)
+                                            .size(13.)
+                                            .color(crate::chrome::colors().muted),
+                                    )
+                                    .wrap()
+                                    .selectable(false),
+                                );
+                            });
+                        });
+                        button
+                    },
+                )
                 .inner
             });
         let click = row
@@ -271,24 +285,26 @@ pub(super) fn show(
             ui.ctx().request_repaint();
         }
     }
-    ui.add_space(6.);
-    super::chrome::surface().show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.collapsing("Другие проверки", |ui| {
-            ui.add_space(4.);
-            ui.horizontal_wrapped(|ui| {
-                for (i, s) in scenarios
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, s)| !MAIN.iter().any(|(key, _)| s["id"] == *key))
-                {
-                    if ui.button(title(s)).clicked() {
-                        opened = Some(Card::Run(i));
+    ui.add_space(8.);
+    super::chrome::surface()
+        .inner_margin(egui::Margin::symmetric(14, 11))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.collapsing("Другие проверки", |ui| {
+                ui.add_space(4.);
+                ui.horizontal_wrapped(|ui| {
+                    for (i, s) in scenarios
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, s)| !MAIN.iter().any(|(key, _)| s["id"] == *key))
+                    {
+                        if ui.button(title(s)).clicked() {
+                            opened = Some(Card::Run(i));
+                        }
                     }
-                }
+                });
             });
         });
-    });
     opened
 }
 
@@ -351,5 +367,45 @@ fn catalog_return_restores_card_and_arrow_keys_wrap() {
     assert_eq!(
         draw(None, Some(egui::Key::Enter)),
         Some(Card::Run(account_pos))
+    );
+}
+
+#[test]
+fn catalog_buttons_align_on_the_right_edge() {
+    let ctx = egui::Context::default();
+    let scenarios = serde_json::from_str::<Value>(include_str!("../../../scenarios.json")).unwrap();
+    let scenarios = scenarios["scenarios"].as_array().unwrap();
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(960., 700.),
+        )),
+        ..Default::default()
+    };
+    let output = ctx.run(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let _ = show(ui, scenarios, None, false);
+        });
+    });
+    let mut rights = Vec::new();
+    let mut widths = Vec::new();
+    for shape in &output.shapes {
+        if let egui::epaint::Shape::Text(text) = &shape.shape {
+            if text.galley.text() == "Выбрать" {
+                let rect = text.galley.rect.translate(text.pos.to_vec2());
+                rights.push(rect.right());
+                widths.push(rect.width());
+            }
+        }
+    }
+    assert_eq!(rights.len(), MAIN.len());
+    let first_right = rights[0];
+    assert!(
+        rights.iter().all(|r| (*r - first_right).abs() < 1.0),
+        "buttons should align vertically: {rights:?}"
+    );
+    assert!(
+        first_right > 800.,
+        "buttons should be anchored near the right edge, got {first_right}"
     );
 }

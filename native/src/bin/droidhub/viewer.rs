@@ -77,6 +77,7 @@ pub struct Viewer {
     link: String,
     package: String,
     taps: bool,
+    default_taps: bool,
     canvas_focus: Option<egui::Id>,
     keyboard: Keyboard,
     pending_scroll: egui::Vec2,
@@ -101,6 +102,8 @@ impl Viewer {
     pub(super) fn opened() -> Self {
         let mut viewer = Self::default();
         viewer.live = true;
+        viewer.taps = true;
+        viewer.default_taps = true;
         viewer.start();
         viewer
     }
@@ -179,6 +182,12 @@ impl Viewer {
     }
 
     fn expire_frame(&mut self) {
+        if self.live
+            && self.control().is_some()
+            && self.guard.as_ref().is_some_and(|g| g.check().is_ok())
+        {
+            return;
+        }
         if self.frame_at.is_some_and(|at| !frame_fresh(at, self.live)) {
             self.clear_frame();
         }
@@ -201,7 +210,7 @@ impl Viewer {
         self.text.clear();
         self.link.clear();
         self.package.clear();
-        self.taps = false;
+        self.taps = self.default_taps;
         self.release_input();
         self.texture = None;
         self.png.clear();
@@ -463,6 +472,7 @@ impl Viewer {
         let (tx, rx) = mpsc::channel();
         self.action = Some(rx);
         self.notice = "Отправка…".into();
+        let repaint = self.stream.as_ref().map(|s| s.repaint_context());
         thread::spawn(move || {
             let outcome = Device::new(&serial, &tid).manual(
                 command,
@@ -490,6 +500,9 @@ impl Viewer {
                 text,
                 copy: None,
             });
+            if let Some(ctx) = repaint {
+                ctx.request_repaint();
+            }
         });
     }
     fn poll_command(&mut self, ui: &mut egui::Ui) {
@@ -778,24 +791,19 @@ impl Viewer {
                 }
             }
         }
-        let end = response.interact_pointer_pos().and_then(|p| {
-            gesture_endpoint(
-                response.rect,
-                p,
-                size,
-                response.drag_stopped() && self.drag.is_some(),
-            )
-        });
+        let dragging_end = response.drag_stopped() && self.drag.is_some();
+        let end = response
+            .interact_pointer_pos()
+            .or_else(|| {
+                dragging_end
+                    .then(|| ui.input(|i| i.pointer.latest_pos()))
+                    .flatten()
+            })
+            .and_then(|p| gesture_endpoint(response.rect, p, size, dragging_end));
         if response.drag_stopped_by(egui::PointerButton::Primary) {
             if let (Some(d), Some((x, y))) = (self.drag.take(), end) {
                 if d.rect == response.rect && d.size == size && d.guard.check().is_ok() {
-                    self.send(Manual::Swipe(
-                        d.start.0,
-                        d.start.1,
-                        x,
-                        y,
-                        d.at.elapsed().as_millis().clamp(50, 2000) as u32,
-                    ));
+                    self.send(drag_action(d.start, (x, y), d.at.elapsed()));
                 }
             }
         } else if response.clicked_by(egui::PointerButton::Primary) {
@@ -1856,6 +1864,23 @@ fn take_paste(events: &mut Vec<egui::Event>) -> Option<Result<String, ()>> {
     })
 }
 
+fn drag_action(start: (u32, u32), end: (u32, u32), elapsed: Duration) -> Manual {
+    if start.0.abs_diff(end.0) <= 8
+        && start.1.abs_diff(end.1) <= 8
+        && elapsed < Duration::from_millis(300)
+    {
+        Manual::Tap(end.0, end.1)
+    } else {
+        Manual::Swipe(
+            start.0,
+            start.1,
+            end.0,
+            end.1,
+            elapsed.as_millis().clamp(50, 2000) as u32,
+        )
+    }
+}
+
 fn gesture_endpoint(
     rect: egui::Rect,
     pos: egui::Pos2,
@@ -2166,6 +2191,30 @@ fn failed_snapshot_resets_input_before_restart() {
     viewer.poll(&egui::Context::default());
     assert!(!viewer.started && !viewer.taps && viewer.text.is_empty());
     assert_eq!(viewer.error, Some("USB_SESSION_CHANGED"));
+}
+
+#[test]
+fn opened_viewer_enables_taps_and_survives_initial_selection() {
+    let mut viewer = Viewer::opened();
+    assert!(viewer.taps && viewer.default_taps);
+    viewer.reconcile(&BTreeMap::from([("A".into(), "1".into())]));
+    assert!(viewer.taps);
+    viewer.taps = false;
+    viewer.default_taps = false;
+    viewer.clear_frame();
+    assert!(!viewer.taps);
+}
+
+#[test]
+fn tiny_trackpad_drag_registers_as_tap_and_real_drag_as_swipe() {
+    assert!(matches!(
+        drag_action((500, 900), (504, 903), Duration::from_millis(80)),
+        Manual::Tap(504, 903)
+    ));
+    assert!(matches!(
+        drag_action((500, 900), (500, 400), Duration::from_millis(120)),
+        Manual::Swipe(500, 900, 500, 400, 120)
+    ));
 }
 
 #[path = "park_previews.rs"]

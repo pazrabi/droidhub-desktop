@@ -840,11 +840,9 @@ impl Park {
                                 self.scripts_tab = 3;
                             }
                         }
-                        if self.scripts_tab != 3 {
+                        if self.scripts_tab != 3 && self.scripts_tab != 1 {
                             chrome::trailing(ui, |ui| {
-                                if self.scripts_tab == 1 {
-                                    ui.label(RichText::new("Новый запуск").strong());
-                                } else if ui
+                                if ui
                                     .add(
                                         chrome::primary("Новый запуск")
                                             .min_size(egui::vec2(128., 28.)),
