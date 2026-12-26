@@ -202,85 +202,130 @@ impl Park {
                 .updated
                 .is_some_and(|at| at.elapsed() < Duration::from_secs(5));
         let names = self.organizer.as_ref().unwrap().phone_names(&self.rows);
-        let mut targets = Vec::new();
         let mut pick = None;
         let rows: Vec<_> = self.rows.iter().collect();
         let keys = super::park_table::row_keys(ui, &rows);
+        let ready_targets: Vec<(String, String)> = rows
+            .iter()
+            .filter_map(|row| {
+                let serial = row["serial"].as_str()?;
+                let tid = row["transport"].as_str().unwrap_or_default();
+                (valid(&self.rows, serial, tid) && !self.screens.active(serial, tid))
+                    .then(|| (serial.to_owned(), tid.to_owned()))
+            })
+            .collect();
         super::chrome::toolbar(ui, |ui| {
             ui.label(egui::RichText::new("Экраны").font(super::chrome::bold(ui, 19.)));
+            super::chrome::trailing(ui, |ui| {
+                if (2..=3).contains(&ready_targets.len()) {
+                    let label = if ready_targets.len() == 2 && rows.len() == 2 {
+                        "Открыть оба экрана".to_string()
+                    } else {
+                        open_label(ready_targets.len())
+                    };
+                    if ui
+                        .add_enabled(fresh, crate::chrome::primary_if(fresh, label))
+                        .clicked()
+                    {
+                        pick = Some(ready_targets.clone());
+                    }
+                }
+                if !self.selected.is_empty()
+                    && fresh
+                    && ui.button("Групповое управление…").clicked()
+                {
+                    self.advanced_screens = true;
+                }
+                if ui.button("К телефонам").clicked() {
+                    self.page = 0;
+                }
+            });
         });
-        ui.add_space(8.);
+        ui.add_space(4.);
+        ui.weak(
+            "Выберите телефон, чтобы открыть его живой экран и управлять им с клавиатуры и мыши.",
+        );
+        ui.add_space(10.);
         egui::ScrollArea::vertical()
             .id_salt("screen-picker")
             .show(ui, |ui| {
-                for (row, key) in rows.iter().zip(&keys) {
-                    let Some(serial) = row["serial"].as_str() else {
-                        continue;
-                    };
-                    let tid = row["transport"].as_str().unwrap_or_default();
-                    let ready = valid(&self.rows, serial, tid) && !self.screens.active(serial, tid);
-                    if ready {
-                        targets.push((serial.to_owned(), tid.to_owned()));
-                    }
-                    ui.push_id(("pick-screen", key), |ui| {
-                        super::chrome::surface().show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            super::chrome::trailing(ui, |ui| {
-                                if ready {
-                                    if ui
-                                        .add_enabled(
-                                            fresh,
-                                            crate::chrome::primary_if(fresh, "Открыть экран"),
+                let list_w = ui.available_width().min(920.);
+                ui.set_width(list_w);
+                super::chrome::surface().inner_margin(10).show(ui, |ui| {
+                    ui.set_width((list_w - 22.).max(320.));
+                    for (idx, (row, key)) in rows.iter().zip(&keys).enumerate() {
+                        if idx != 0 {
+                            ui.separator();
+                        }
+                        let Some(serial) = row["serial"].as_str() else {
+                            continue;
+                        };
+                        let tid = row["transport"].as_str().unwrap_or_default();
+                        let model = row["model"].as_str().unwrap_or("Телефон");
+                        let ready =
+                            valid(&self.rows, serial, tid) && !self.screens.active(serial, tid);
+                        let name = names.get(serial).map(String::as_str).unwrap_or(serial);
+                        ui.push_id(("pick-screen", key), |ui| {
+                            ui.horizontal(|ui| {
+                                ui.set_min_height(50.);
+                                ui.spacing_mut().item_spacing.x = 10.;
+                                super::chrome::phone_icon(ui);
+                                ui.vertical(|ui| {
+                                    ui.set_max_width((list_w - 280.).max(160.));
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(name)
+                                                .font(super::chrome::bold(ui, 14.5)),
                                         )
-                                        .clicked()
-                                    {
-                                        pick = Some(vec![(serial.to_owned(), tid.to_owned())]);
+                                        .truncate()
+                                        .selectable(false),
+                                    )
+                                    .on_hover_text(serial);
+                                    let sub = if model != name {
+                                        format!("{model} · {serial}")
+                                    } else {
+                                        serial.to_owned()
+                                    };
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(sub).size(11.5).weak(),
+                                        )
+                                        .truncate()
+                                        .selectable(false),
+                                    );
+                                });
+                                super::chrome::trailing(ui, |ui| {
+                                    if ready {
+                                        if ui
+                                            .add_enabled(
+                                                fresh,
+                                                crate::chrome::primary_if(fresh, "Открыть экран"),
+                                            )
+                                            .clicked()
+                                        {
+                                            pick = Some(vec![(serial.to_owned(), tid.to_owned())]);
+                                        }
+                                        super::chrome::status_pill(
+                                            ui,
+                                            "Готов",
+                                            super::chrome::StatusKind::Good,
+                                        );
+                                    } else {
+                                        let msg = match row["status"].as_str() {
+                                            Some("unauthorized") => "Нужно разрешение USB",
+                                            Some("offline") => "Нет связи",
+                                            Some("reconnecting") => "Восстанавливаем связь…",
+                                            _ => "Проверьте USB",
+                                        };
+                                        super::chrome::status_pill(
+                                            ui,
+                                            msg,
+                                            super::chrome::StatusKind::Warning,
+                                        );
                                     }
-                                } else {
-                                    ui.weak(match row["status"].as_str() {
-                                        Some("unauthorized") => "Разрешите отладку USB на телефоне",
-                                        Some("offline") => "Нет связи",
-                                        Some("reconnecting") => "Восстанавливаем связь…",
-                                        _ => "Проверьте подключение USB",
-                                    });
-                                }
-                                let name = names.get(serial).map(String::as_str).unwrap_or(serial);
-                                ui.with_layout(
-                                    egui::Layout::left_to_right(egui::Align::Center),
-                                    |ui| {
-                                        ui.add(
-                                            egui::Label::new(egui::RichText::new(name).strong())
-                                                .truncate(),
-                                        )
-                                        .on_hover_text(name);
-                                    },
-                                );
+                                });
                             });
                         });
-                    });
-                    ui.add_space(6.);
-                }
-                ui.horizontal_wrapped(|ui| {
-                    if (2..=3).contains(&targets.len()) {
-                        ui.push_id(("pick-all", &keys), |ui| {
-                            let label = if targets.len() == 2 && rows.len() == 2 {
-                                "Открыть оба экрана".to_string()
-                            } else {
-                                open_label(targets.len())
-                            };
-                            if ui.add_enabled(fresh, egui::Button::new(label)).clicked() {
-                                pick = Some(targets);
-                            }
-                        });
-                    }
-                    if !self.selected.is_empty()
-                        && fresh
-                        && ui.button("Групповое управление…").clicked()
-                    {
-                        self.advanced_screens = true;
-                    }
-                    if ui.button("К телефонам").clicked() {
-                        self.page = 0;
                     }
                 });
             });
@@ -768,4 +813,61 @@ fn park_single_screen_uses_highlighted_row_and_rejects_retargeted_click() {
         &["A".into(), "B".into()].into_iter().collect(),
     );
     assert_eq!(park.selected, Targets::from([("B".into(), "8".into())]));
+}
+
+#[test]
+fn choose_screens_renders_compact_row_without_vertical_stretch() {
+    let ctx = egui::Context::default();
+    crate::chrome::theme(&ctx);
+    let mut park = Park {
+        page: 4,
+        updated: Some(Instant::now()),
+        organizer: Some(super::organizer::Organizer::new(None)),
+        rows: vec![
+            serde_json::json!({"serial":"3113312030003332","transport":"1","usb":"1","status":"ready","model":"RMX3690"}),
+        ],
+        ..Default::default()
+    };
+    let mut labels = Vec::new();
+    for _ in 0..2 {
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100., 820.),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| park.choose_screens(ui, true));
+            },
+        );
+        labels = out
+            .shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.pos)),
+                _ => None,
+            })
+            .collect();
+    }
+    let phone_pos = labels
+        .iter()
+        .find(|(t, _)| t == "RMX3690")
+        .expect("phone row")
+        .1;
+    let btn_pos = labels
+        .iter()
+        .find(|(t, _)| t == "Открыть экран")
+        .expect("open button")
+        .1;
+    assert!(
+        phone_pos.y < 180.,
+        "phone row should stay near top, got y={}",
+        phone_pos.y
+    );
+    assert!(
+        btn_pos.y < 180. && btn_pos.x > phone_pos.x + 200.,
+        "open button should align on the right of the compact row, got {btn_pos:?}"
+    );
 }

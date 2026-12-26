@@ -182,6 +182,11 @@ impl Dialogs {
                 match page {
                     9 => {
                         group(ui, |ui| {
+                            if option(ui, "Экраны", "Живое управление экранами телефонов")
+                            {
+                                park.page = 4;
+                            }
+                            ui.separator();
                             if option(ui, "Список устройств", "Модели и сведения USB")
                             {
                                 park.page = 7;
@@ -745,11 +750,7 @@ fn start_page_only_restores_a_primary_screen() {
         let prefs = Preferences::parse(text.as_bytes());
         assert_eq!(
             prefs.initial_page(),
-            if [0, 1, 2, 4].contains(&page) {
-                page
-            } else {
-                0
-            }
+            if [0, 1, 2].contains(&page) { page } else { 0 }
         );
     }
     let mut prefs = Preferences::parse(b"not saved");

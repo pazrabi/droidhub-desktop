@@ -977,7 +977,7 @@ impl super::Park {
                                                     );
                                                     let c = rect.center();
                                                     let stroke = egui::Stroke::new(
-                                                        1.5,
+                                                        1.5_f32,
                                                         chrome::colors().muted,
                                                     );
                                                     let pts = if selected {

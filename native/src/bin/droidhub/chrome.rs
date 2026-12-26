@@ -993,7 +993,7 @@ pub(super) const PAGES: [&str; 13] = [
     "Резервные копии",
     "Сервер и стенд",
 ];
-pub(super) const PRIMARY: [usize; 4] = [0, 1, 4, 2];
+pub(super) const PRIMARY: [usize; 3] = [0, 1, 2];
 impl Park {
     pub(super) fn footer_summary(&self) -> String {
         if self.snapshot.is_some() {
@@ -1088,20 +1088,23 @@ impl Park {
                     ui.label(RichText::new("DroidHub").font(bold(ui, 17.5)));
                 });
                 ui.add_space(12.);
-                for id in PRIMARY {
-                    let count = match id {
-                        0 => self.rows.iter().filter(|r| r["status"] == "ready").count(),
-                        4 => {
-                            self.screens.running_count()
-                                + self.wall.slot_count()
-                                + self.opening.count()
-                                + usize::from(self.viewer.as_ref().is_some_and(|v| v.running()))
-                        }
-                        _ => 0,
+                let screens_open = self.screens.running_count()
+                    + self.wall.slot_count()
+                    + self.opening.count()
+                    + usize::from(self.viewer.as_ref().is_some_and(|v| v.running()));
+                let pin_screens = screens_open > 0 || self.opening.has_slots() || self.page == 4;
+                for id in [0usize, 1, 2] {
+                    let count = if id == 0 {
+                        self.rows.iter().filter(|r| r["status"] == "ready").count()
+                    } else {
+                        0
                     };
                     if row(ui, id, pages[id], self.page == id, count) {
                         self.page = id;
                     }
+                }
+                if pin_screens && row(ui, 4, pages[4], self.page == 4, screens_open) {
+                    self.page = 4;
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                     ui.spacing_mut().item_spacing.y = 4.;
@@ -1589,4 +1592,40 @@ fn normal_text_has_contrast_in_both_themes() {
             assert!(families.contains(&egui::FontFamily::Name("dh-title".into())));
         });
     }
+}
+
+#[test]
+fn screens_tab_only_pins_in_sidebar_when_active_or_open() {
+    let ctx = egui::Context::default();
+    theme(&ctx);
+    let nav_labels = |park: &mut Park| -> Vec<String> {
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(900., 600.))),
+                ..Default::default()
+            },
+            |ctx| {
+                park.navigation(ctx, &PAGES, true);
+            },
+        );
+        out.shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut park = Park {
+        page: 0,
+        ..Default::default()
+    };
+    assert!(!nav_labels(&mut park).iter().any(|t| t == "Экраны"));
+
+    park.opening.embed(vec![("SER1".into(), "1".into())]);
+    assert!(nav_labels(&mut park).iter().any(|t| t == "Экраны"));
+
+    park.opening.leave();
+    park.page = 4;
+    assert!(nav_labels(&mut park).iter().any(|t| t == "Экраны"));
 }
