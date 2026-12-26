@@ -2608,6 +2608,46 @@ fn perform_heavy_day_warmup(
     let profile = params.profile;
     ensure_screen_awake(device, env, cancelled)?;
     let _ = dismiss_anr_if_present(device, env, cancelled)?;
+    // Run reusable in-process helper tools safely inside the same USB session:
+    // never blocks or aborts the warmup on non-fatal helper warnings.
+    struct WarmupToolHost<'a> {
+        device: &'a dyn WarmupDevice,
+        cancelled: &'a dyn Fn() -> bool,
+    }
+    impl crate::script_tools::ToolHost for WarmupToolHost<'_> {
+        fn shell(&self, cmd: &str, timeout_secs: u64) -> Result<String, &'static str> {
+            self.device.shell(cmd, timeout_secs)
+        }
+        fn package_installed(&self, package: &str) -> Result<bool, &'static str> {
+            self.device.package_installed(package)
+        }
+        fn cancelled(&self) -> bool {
+            (self.cancelled)()
+        }
+    }
+    let tool_host = WarmupToolHost { device, cancelled };
+    let tool_ctx = crate::script_tools::ToolContext::new();
+    let health = crate::script_tools::preflight_health(&tool_host, tool_ctx)?;
+    if health.status == crate::script_tools::ToolStatus::Warning {
+        let _ = plan_store.set_activity(
+            params.account_entry_id,
+            &health.summary,
+            None,
+            Some("tool"),
+            Some(&health.summary),
+        );
+        // Self-heal low storage safely (trims caches/stale UI dumps, keeps logins/data).
+        if health.warnings.iter().any(|w| w.contains("мало места")) {
+            let clean = crate::script_tools::storage_janitor(&tool_host, tool_ctx)?;
+            let _ = plan_store.set_activity(
+                params.account_entry_id,
+                &clean.summary,
+                None,
+                Some("tool"),
+                Some(&clean.summary),
+            );
+        }
+    }
     let (screen_w, screen_h) = screen_dimensions(device);
     let session_deadline = env.now_secs() + params.minutes_goal * 60.0;
 

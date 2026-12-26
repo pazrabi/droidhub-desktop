@@ -645,7 +645,7 @@ fn check_storage(raw: &[u8], check_threshold: bool) -> StepOutcome {
 
 const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
 
-fn parse_storage(text: &str) -> Result<(u64, u64), &'static str> {
+pub(crate) fn parse_storage(text: &str) -> Result<(u64, u64), &'static str> {
     let lines: Vec<&str> = text
         .split('\n')
         .map(str::trim)
@@ -706,7 +706,7 @@ fn check_memory(raw: &[u8], check_threshold: bool) -> StepOutcome {
     ))
 }
 
-fn parse_memory(text: &str) -> Result<(u64, u64), &'static str> {
+pub(crate) fn parse_memory(text: &str) -> Result<(u64, u64), &'static str> {
     let total_kb = meminfo_field(text, "MemTotal:").ok_or(PROBE_FAILED)?;
     if total_kb == 0 {
         return Err(PROBE_FAILED);

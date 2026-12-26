@@ -391,4 +391,6 @@ pub mod schedule;
 #[cfg(feature = "eframe")]
 pub mod scheduler;
 #[cfg(feature = "eframe")]
+pub mod script_tools;
+#[cfg(feature = "eframe")]
 pub mod warmup_helpers;
