@@ -10,7 +10,6 @@ pub(crate) enum Icon {
     Eye,
     Usb,
     Clock,
-    Play,
     More,
     Arrow,
     Stack,
@@ -131,7 +130,6 @@ pub(crate) fn icon(ui: &Ui, at: Pos2, id: Icon, color: C) {
                 draw(&[(-7., -6.), (-7., -2.), (-3., -2.)]);
             }
         }
-        Icon::Play => draw(&[(-4., -5.), (5., 0.), (-4., 5.), (-4., -5.)]),
         Icon::More => {
             for x in [-5., 0., 5.] {
                 p.circle_filled(at_xy(x, 0.), 1.35, color);
@@ -513,54 +511,26 @@ pub(super) fn progress(ui: &Ui, rect: Rect, task: &Task) {
     }
 }
 
-fn primary(ui: &Ui, rect: Rect, t: &Task) -> Response {
-    let action = t.primary;
+// This label belongs to the card's single focus and click target.
+fn open_hint(ui: &Ui, rect: Rect, action: Action, queued: bool, hover: bool) {
     let c = chrome::colors();
-    let amber = action == Action::Usb;
-    let fg = if amber { Status::Usb.color(ui) } else { c.text };
     let text = action.label();
     let font = FontId::proportional(12.5);
     let width = (size(ui, text, font.clone()) + 41.).min(rect.width());
     let button = Rect::from_min_size(rect.min, vec2(width, rect.height()));
-    let response = hit(ui, button, ("primary", text), text);
-    let hover = response.hovered() || response.has_focus();
-    let fill = if amber {
-        fg.gamma_multiply(if hover { 0.20 } else { 0.11 })
-    } else if hover {
-        c.hover
-    } else {
-        c.control
-    };
-    ui.painter().rect_filled(button, 7, fill);
-    ui.painter().rect_stroke(
-        button,
-        7,
-        Stroke::new(
-            1_f32,
-            if amber {
-                fg.gamma_multiply(0.24)
-            } else {
-                c.line
-            },
-        ),
-        StrokeKind::Inside,
-    );
-    let ic = match action {
-        Action::Usb => Icon::Usb,
-        Action::Resume => Icon::Play,
-        Action::Edit => Icon::Clock,
-        _ if t.status == Status::Queued => Icon::Stack,
-        _ => Icon::Eye,
-    };
-    icon(ui, button.left_center() + vec2(17., 0.), ic, fg);
+    ui.painter()
+        .rect_filled(button, 7, if hover { c.hover } else { c.control });
+    ui.painter()
+        .rect_stroke(button, 7, Stroke::new(1_f32, c.line), StrokeKind::Inside);
+    let ic = if queued { Icon::Stack } else { Icon::Eye };
+    icon(ui, button.left_center() + vec2(17., 0.), ic, c.text);
     line(
         ui,
         slot(button.left() + 30., button.center().y, width - 33., 18.),
         text,
         font,
-        fg,
+        c.text,
     );
-    response
 }
 
 fn menu(ui: &Ui, rect: Rect, t: &Task, can_start: bool) -> Option<Action> {
@@ -581,6 +551,9 @@ fn menu(ui: &Ui, rect: Rect, t: &Task, can_start: bool) -> Option<Action> {
             }
         };
         option(Action::Open);
+        if matches!(t.primary, Action::Usb | Action::Edit | Action::Resume) {
+            option(t.primary);
+        }
         if matches!(t.target.key, Key::Plan(_)) {
             option(Action::Steps);
             option(Action::Days);
@@ -613,12 +586,37 @@ fn card(ui: &mut Ui, area: Rect, t: &Task, frames: &mut Frames<'_>, view: View) 
     let right = area.right() - pad;
     let w = right - left;
     let accent = t.status.color(ui);
-    let mut choice = None;
+    let bottom = area.bottom() - if compact { 26. } else { 35. };
+    let bh = if compact { 29. } else { 33. };
+    let more = slot(right - 30., bottom, 30., bh);
+    let open = if t.primary == Action::Observe {
+        Action::Observe
+    } else {
+        Action::Open
+    };
+    let full = format!(
+        "{} · {}\n{} · {}\n{}",
+        t.title,
+        t.name,
+        t.status.label(),
+        t.stage,
+        t.note
+    );
+    // Register the card first. The menu button above it owns its own clicks.
+    let details = hit(ui, area, "details", &full);
+    let inside = |p| area.contains(p) && !more.contains(p);
+    let hover = details.hover_pos().is_some_and(inside);
+    let clicked = details.clicked() && details.interact_pointer_pos().is_none_or(inside);
     let canvas = ui.painter();
     let base = if ui.visuals().dark_mode {
         C::from_rgb(27, 28, 30)
     } else {
         c.surface
+    };
+    let base = if hover {
+        base.lerp_to_gamma(c.text, 0.035)
+    } else {
+        base
     };
     canvas.rect_filled(area, 14, base);
     if t.status == Status::Usb {
@@ -637,43 +635,19 @@ fn card(ui: &mut Ui, area: Rect, t: &Task, frames: &mut Frames<'_>, view: View) 
         ),
         StrokeKind::Inside,
     );
-    let description = slot(
-        left,
-        area.top() + area.height() * 0.35,
-        w,
-        area.height() * 0.64,
-    );
-    let full = format!(
-        "{} · {}\n{} · {}\n{}",
-        t.title,
-        t.name,
-        t.status.label(),
-        t.stage,
-        t.note
-    );
-    let details = hit(ui, description, "details", &full).on_hover_text(&full);
-    let preview = with_phone.then(|| {
-        let hint = frames.phone(ui, frame, t, false).unwrap_or("Открыть сеанс");
-        hit(ui, frame, "preview", &full).on_hover_text(hint)
-    });
-    if details.clicked() || preview.as_ref().is_some_and(Response::clicked) {
-        // Opening the card is read-only. Actions such as Resume require the labelled button.
-        let action = if t.primary == Action::Observe {
-            Action::Observe
-        } else {
-            Action::Open
-        };
-        choice = Some(action);
+    let failure = if with_phone {
+        frames.phone(ui, frame, t, false)
+    } else {
+        None
+    };
+    if hover {
+        let hint = failure.filter(|_| details.hover_pos().is_some_and(|p| frame.contains(p)));
+        details.on_hover_text(hint.unwrap_or(&full));
     }
 
     let y = area.top() + if compact { 23. } else { 31. };
     let state_font = FontId::proportional(if compact { 11.5 } else { 12. });
     let sw = size(ui, t.status.label(), state_font.clone()) + 21.;
-    let title_color = if details.hovered() || preview.as_ref().is_some_and(Response::hovered) {
-        accent
-    } else {
-        c.text
-    };
     line(
         ui,
         slot(left, y, w - sw - 6., 24.),
@@ -695,7 +669,7 @@ fn card(ui: &mut Ui, area: Rect, t: &Task, frames: &mut Frames<'_>, view: View) 
         slot(left, desc_y, w, 23.),
         &t.title,
         chrome::bold(ui, if compact { 15. } else { 18. }),
-        title_color,
+        c.text,
     );
     line(
         ui,
@@ -709,16 +683,15 @@ fn card(ui: &mut Ui, area: Rect, t: &Task, frames: &mut Frames<'_>, view: View) 
         slot(left, area.top() + area.height() * 0.642, w, 18.),
         t,
     );
-    let bottom = area.bottom() - if compact { 26. } else { 35. };
-    let bh = if compact { 29. } else { 33. };
-    if primary(ui, slot(left, bottom, w - 38., bh), t).clicked() {
-        choice = Some(t.primary);
-    }
+    open_hint(
+        ui,
+        slot(left, bottom, w - 38., bh),
+        open,
+        t.status == Status::Queued,
+        hover,
+    );
     let available = !frames.demo && super::transport(frames.rows, &t.target.serial).is_some();
-    if let Some(action) = menu(ui, slot(right - 30., bottom, 30., bh), t, available) {
-        choice = Some(action);
-    }
-    choice
+    menu(ui, more, t, available).or(clicked.then_some(open))
 }
 
 pub(crate) fn grid<'a>(

@@ -235,6 +235,18 @@ fn labels(out: egui::FullOutput) -> Vec<(String, Pos2)> {
         .collect()
 }
 
+fn pointer(pos: Pos2, pressed: bool) -> Vec<Event> {
+    vec![
+        Event::PointerMoved(pos),
+        Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        },
+    ]
+}
+
 #[test]
 fn eight_jobs_on_one_phone_have_independent_buttons_and_stable_card_widths() {
     let mut tasks: Vec<_> = (1..=8)
@@ -293,24 +305,79 @@ fn eight_jobs_on_one_phone_have_independent_buttons_and_stable_card_widths() {
         }
         for (i, (_, at)) in all.iter().filter(|(t, _)| t == "Подробнее").enumerate() {
             let pos = *at + vec2(3., 6.);
-            let click = |pressed| {
-                vec![
-                    Event::PointerMoved(pos),
-                    Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: Default::default(),
-                    },
-                ]
-            };
-            assert!(draw(8, click(true)).1.is_none());
+            assert!(draw(8, pointer(pos, true)).1.is_none());
             assert_eq!(
-                draw(8, click(false)).1,
+                draw(8, pointer(pos, false)).1,
                 Some((tasks[i].target.key.clone(), Action::Open)),
                 "{view:?} card {i}"
             );
         }
+    }
+}
+
+#[test]
+fn whole_card_opens_details_and_only_the_menu_can_resume_a_paused_plan() {
+    let mut paused = demo::Example::default().tasks().remove(0);
+    paused.target.key = Key::Plan("paused-plan".into());
+    paused.status = Status::Paused;
+    paused.primary = Action::Resume;
+    let thumbnails = viewer::Thumbnails::default();
+    for view in [View::Normal, View::Compact, View::NoPreview] {
+        let ctx = egui::Context::default();
+        chrome::theme(&ctx);
+        let draw = |events| {
+            let mut action = None;
+            let mut id = egui::Id::NULL;
+            let output = ctx.run(input(1020., 720., events), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let mut frames = cards::Frames {
+                        sources: &thumbnails,
+                        candidates: Default::default(),
+                        rows: &[],
+                        enabled: false,
+                        demo: false,
+                    };
+                    id = ui.id().with(egui::Id::new(("task", &paused.target)));
+                    action = cards::grid(ui, &[&paused], &mut frames, view).map(|(_, a)| a);
+                });
+            });
+            (action, labels(output), id)
+        };
+        let (_, text, id) = draw(vec![]);
+        let area = ctx.read_response(id.with("details")).unwrap().rect;
+        let menu = ctx.read_response(id.with("actions")).unwrap().rect;
+        let click = |pos| {
+            assert_eq!(draw(pointer(pos, true)).0, None);
+            draw(pointer(pos, false)).0
+        };
+        assert!(!text.iter().any(|(t, _)| t == "Возобновить"));
+        for pos in [
+            area.left_top() + vec2(16., 3.),
+            area.left_center() + vec2(4., 0.),
+            area.left_center() + vec2(42., 0.),
+            area.center(),
+            area.right_center() - vec2(3., 0.),
+            area.center_bottom() - vec2(0., 3.),
+            menu.left_center() - vec2(1., 0.),
+            menu.right_center() + vec2(1., 0.),
+        ]
+        .into_iter()
+        .chain(text.iter().map(|(_, pos)| *pos + vec2(2., 4.)))
+        {
+            assert_eq!(click(pos), Some(Action::Open), "{view:?} at {pos:?}");
+        }
+        assert_eq!(click(area.right_center() + vec2(3., 0.)), None);
+        let start = area.center();
+        let end = start - vec2(0., 40.);
+        assert_eq!(draw(pointer(start, true)).0, None);
+        assert_eq!(draw(vec![Event::PointerMoved(end)]).0, None);
+        assert_eq!(draw(pointer(end, false)).0, None);
+        assert_eq!(click(menu.center()), None);
+        assert!(egui::Popup::is_any_open(&ctx));
+        let options = draw(vec![]).1;
+        let resume = options.iter().find(|(t, _)| t == "Возобновить").unwrap().1;
+        assert_eq!(click(resume + vec2(4., 5.)), Some(Action::Resume));
+        assert!(!egui::Popup::is_any_open(&ctx));
     }
 }
 
@@ -349,7 +416,11 @@ fn native_desk_keeps_rows_separate_and_controls_on_screen() {
         assert!(at("Белый").y > at("Подробнее").y + 20.);
         assert_eq!(at("Белый").y, at("Синий").y);
         assert!(at("Синий").x > at("Белый").x + 250.);
-        assert!(at("Проверить USB").y + 24. < height - 40.);
+        let second_row = texts
+            .iter()
+            .find(|(t, pos)| t == "Подробнее" && pos.y > at("Белый").y)
+            .unwrap();
+        assert!(second_row.1.y + 24. < height - 40.);
         assert!(!park.actions.busy() && park.desk.focus.is_none());
     }
 }
@@ -455,18 +526,7 @@ fn queued_card_opens_its_own_session_and_escape_returns_to_the_same_filter() {
         .1
         + vec2(3., 6.);
     for pressed in [true, false] {
-        draw(
-            &mut park,
-            vec![
-                Event::PointerMoved(pos),
-                Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: Default::default(),
-                },
-            ],
-        );
+        draw(&mut park, pointer(pos, pressed));
     }
     assert_eq!(park.desk.focus.as_ref().unwrap().key, Key::Demo(4));
     let detail = draw(&mut park, vec![]);
@@ -508,6 +568,6 @@ fn compact_layout_shows_more_scripts_without_hiding_actions() {
             .count();
         assert_eq!(in_first, columns, "{view:?}");
         assert_eq!(cells.iter().filter(|(s, _)| s == "Наблюдать").count(), 2);
-        assert!(cells.iter().any(|(s, _)| s == "Проверить USB"));
+        assert_eq!(cells.iter().filter(|(s, _)| s == "Подробнее").count(), 3);
     }
 }
