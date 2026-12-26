@@ -346,6 +346,18 @@ pub fn target_waves_for_day(day: u32, _target_days: u32) -> u32 {
     }
 }
 
+/// Returns today's YYYY-MM-DD date in the target region's timezone (falling back to local).
+pub fn region_today_str(timezone: &str, now_utc: DateTime<Utc>) -> String {
+    if let Ok(tz) = timezone.parse::<chrono_tz::Tz>() {
+        return now_utc.with_timezone(&tz).format("%Y-%m-%d").to_string();
+    }
+    now_utc.with_timezone(&Local).format("%Y-%m-%d").to_string()
+}
+
+pub fn timestamp_rfc3339_utc(raw: &str) -> Option<DateTime<Utc>> {
+    parse_rfc3339_utc(raw)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanRecord {
     pub account_entry_id: String,
@@ -799,7 +811,10 @@ impl PlanStore {
             plan.region_status.detected_label = detected_label.trim().to_owned();
             plan.region_status.matches_target = matches_target;
             plan.region_status.checked_at = now_iso.clone();
-            plan.region_status.checked_date = today_str.clone();
+            // Only lock out further checks for the day once a real country code is read.
+            if !clean_code.is_empty() {
+                plan.region_status.checked_date = today_str.clone();
+            }
             plan.region_status.state = state.to_owned();
             if !appeal_note.is_empty() {
                 plan.region_status.appeal_note = appeal_note.to_owned();

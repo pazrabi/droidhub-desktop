@@ -90,6 +90,18 @@ impl RunStatus {
         self.finished.as_ref().and_then(|run| run.code.as_deref())
     }
 
+    pub(super) fn finished_at_utc(&self) -> Option<DateTime<chrono::Utc>> {
+        let ts = self.finished.as_ref()?.finished_at;
+        if ts <= 0 {
+            return None;
+        }
+        if ts >= 10_000_000_000 {
+            DateTime::from_timestamp_millis(ts)
+        } else {
+            DateTime::from_timestamp(ts, 0)
+        }
+    }
+
     pub(super) fn report_run(&self) -> Option<&str> {
         self.live
             .as_ref()
@@ -97,7 +109,7 @@ impl RunStatus {
             .or_else(|| self.finished.as_ref().map(|run| run.run_id.as_str()))
     }
 
-    fn live_run_id(&self) -> Option<&str> {
+    pub(super) fn live_run_id(&self) -> Option<&str> {
         self.live.as_ref().map(|run| run.run_id.as_str())
     }
 }

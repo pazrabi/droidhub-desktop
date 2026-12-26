@@ -375,6 +375,7 @@ impl Park {
         self.tg_cmd_poll = Some(Instant::now());
         let plans_path = droidhub_core::google_warmup_store::PlanStore::default_path();
         let state_path = droidhub_core::paths::storage_dir().join("telegram_poll_state.json");
+        let journal_path = runner::path();
         let ready_devices: BTreeMap<String, String> = self
             .rows
             .iter()
@@ -392,7 +393,8 @@ impl Park {
         self.tg_cmd_pending = Some(rx);
         let ui_ctx = ctx.clone();
         thread::spawn(move || {
-            let changed = process_telegram_commands(&plans_path, &state_path, &ready_devices);
+            let changed =
+                process_telegram_commands(&plans_path, &journal_path, &state_path, &ready_devices);
             let _ = tx.send(changed);
             ui_ctx.request_repaint();
         });
@@ -440,8 +442,28 @@ fn match_plan_target<'a>(
         .collect()
 }
 
+fn cancel_live_runs_for_plans(
+    journal_path: &std::path::Path,
+    matched: &[&droidhub_core::google_warmup_store::PlanRecord],
+) -> usize {
+    let owned: Vec<_> = matched.iter().map(|p| (*p).clone()).collect();
+    let Ok(statuses) = warmup_plans_ui::read_statuses(journal_path, &owned) else {
+        return 0;
+    };
+    let mut cancelled = 0usize;
+    for st in statuses {
+        if let Some(run_id) = st.live_run_id() {
+            if runner::handle(&json!({"op": "cancel", "run_id": run_id})).is_ok() {
+                cancelled += 1;
+            }
+        }
+    }
+    cancelled
+}
+
 fn process_telegram_commands(
     plans_path: &std::path::Path,
+    journal_path: &std::path::Path,
     state_path: &std::path::Path,
     ready_devices: &BTreeMap<String, String>,
 ) -> bool {
@@ -515,6 +537,7 @@ fn process_telegram_commands(
                 if matched.is_empty() {
                     droidhub_core::telegram::send("Подходящий активный план не найден.");
                 } else {
+                    let stopped_live = cancel_live_runs_for_plans(journal_path, &matched);
                     for p in matched {
                         if store.set_paused(&p.account_entry_id, true).is_ok() {
                             let _ = store.set_activity(
@@ -527,7 +550,12 @@ fn process_telegram_commands(
                             changed = true;
                         }
                     }
-                    droidhub_core::telegram::send("⏸ Поставлено на паузу.");
+                    let msg = if stopped_live > 0 {
+                        "⏸ Останавливаю текущую волну и ставлю на паузу."
+                    } else {
+                        "⏸ Поставлено на паузу."
+                    };
+                    droidhub_core::telegram::send(msg);
                 }
             }
             BotCommand::Resume(target) => {
@@ -560,6 +588,7 @@ fn process_telegram_commands(
                         "Найдено несколько планов. Укажите регион или serial: /stop DE",
                     );
                 } else {
+                    let stopped_live = cancel_live_runs_for_plans(journal_path, &matched);
                     for p in matched {
                         if store.cancel_plan(&p.account_entry_id).is_ok() {
                             let _ = store.set_activity(
@@ -572,7 +601,12 @@ fn process_telegram_commands(
                             changed = true;
                         }
                     }
-                    droidhub_core::telegram::send("🛑 План прогрева завершён.");
+                    let msg = if stopped_live > 0 {
+                        "🛑 Останавливаю текущую волну и завершаю план."
+                    } else {
+                        "🛑 План прогрева завершён."
+                    };
+                    droidhub_core::telegram::send(msg);
                 }
             }
             BotCommand::CheckRegion(target) => {
@@ -671,27 +705,64 @@ fn dispatch_due_warmup_plans(
         if status.failed_today(chrono::Local::now().date_naive()) {
             let code = status.finished_code();
             if plan.run_mode == "continuous" && is_transient_warmup_error(code) {
-                match store.record_auto_retry(&plan.account_entry_id, None) {
-                    Ok(Some(updated)) => {
-                        blockers.insert(
-                            plan.account_entry_id.clone(),
-                            format!(
-                                "Временный сбой ({}). Автоповтор {}/3.",
-                                code.unwrap_or("сети"),
-                                updated.auto_retry_count
-                            ),
-                        );
-                        continue;
+                let today_local = chrono::Local::now()
+                    .date_naive()
+                    .format("%Y-%m-%d")
+                    .to_string();
+                let armed_retry_at = if plan.auto_retry_count > 0
+                    && plan.auto_retry_date == today_local
+                    && !plan.auto_retry_after.trim().is_empty()
+                {
+                    droidhub_core::google_warmup_store::timestamp_rfc3339_utc(
+                        &plan.auto_retry_after,
+                    )
+                } else {
+                    None
+                };
+                // Only arm a new backoff when there is no armed retry yet OR a newer
+                // failure occurred after the previous retry slot elapsed.
+                // Otherwise fall through so the dispatcher actually executes the retry!
+                let failed_after_retry = match (status.finished_at_utc(), armed_retry_at) {
+                    (Some(failed_at), Some(retry_at)) => failed_at > retry_at,
+                    (_, None) => true,
+                    (None, Some(_)) => false,
+                };
+                if failed_after_retry {
+                    match store.record_auto_retry(&plan.account_entry_id, None) {
+                        Ok(Some(updated)) => {
+                            blockers.insert(
+                                plan.account_entry_id.clone(),
+                                format!(
+                                    "Временный сбой ({}). Автоповтор {}/3.",
+                                    code.unwrap_or("сети"),
+                                    updated.auto_retry_count
+                                ),
+                            );
+                            continue;
+                        }
+                        Ok(None) => {
+                            blockers.insert(
+                                plan.account_entry_id.clone(),
+                                "После 3 автоповторов сегодня — только вручную".into(),
+                            );
+                            continue;
+                        }
+                        Err(_) => {
+                            blockers.insert(
+                                plan.account_entry_id.clone(),
+                                "После ошибки сегодня повтор возможен только вручную".into(),
+                            );
+                            continue;
+                        }
                     }
-                    Ok(None) => {}
-                    Err(_) => {}
                 }
+            } else {
+                blockers.insert(
+                    plan.account_entry_id.clone(),
+                    "После ошибки сегодня повтор возможен только вручную".into(),
+                );
+                continue;
             }
-            blockers.insert(
-                plan.account_entry_id.clone(),
-                "После ошибки сегодня повтор возможен только вручную".into(),
-            );
-            continue;
         }
         let Some(transport) = ready_devices.get(&plan.device_id) else {
             blockers.insert(

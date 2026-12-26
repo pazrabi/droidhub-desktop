@@ -2351,18 +2351,24 @@ fn check_google_account_region(
         let _ = dismiss_eu_consent_or_dma_checked(device, env, cancelled, 3)?;
         xml = wait_and_dump_ui(device, env, cancelled, 12.0, screen_h);
     }
-    if let Some((px, py)) = find_action_button(&xml, &[account_login]) {
-        device.input_tap(px, py)?;
-        if !safe_sleep(env, 3.0, cancelled) {
-            return Ok(None);
-        }
-        xml = wait_and_dump_ui(device, env, cancelled, 12.0, screen_h);
-        let lowered_after = xml_lower(&xml);
-        if contains_any(&lowered_after, EU_CONSENT_SCREEN_KEYWORDS)
-            || contains_any(&lowered_after, DMA_LINK_SCREEN_KEYWORDS)
-        {
-            let _ = dismiss_eu_consent_or_dma_checked(device, env, cancelled, 3)?;
+    // Only tap account_login on an actual account-chooser screen; never tap the
+    // Google Account avatar badge when country-association-form is already open.
+    if parse_country_association(&xml).is_none()
+        && contains_any(&xml_lower(&xml), GOOGLE_ACCOUNT_SCREEN_MARKERS)
+    {
+        if let Some((px, py)) = find_action_button(&xml, &[account_login]) {
+            device.input_tap(px, py)?;
+            if !safe_sleep(env, 3.0, cancelled) {
+                return Ok(None);
+            }
             xml = wait_and_dump_ui(device, env, cancelled, 12.0, screen_h);
+            let lowered_after = xml_lower(&xml);
+            if contains_any(&lowered_after, EU_CONSENT_SCREEN_KEYWORDS)
+                || contains_any(&lowered_after, DMA_LINK_SCREEN_KEYWORDS)
+            {
+                let _ = dismiss_eu_consent_or_dma_checked(device, env, cancelled, 3)?;
+                xml = wait_and_dump_ui(device, env, cancelled, 12.0, screen_h);
+            }
         }
     }
     if xml.trim().is_empty() {
@@ -2610,13 +2616,19 @@ fn perform_heavy_day_warmup(
         .as_ref()
         .map(|p| p.used_topics.clone())
         .unwrap_or_default();
-    let today_str = chrono::Local::now()
-        .date_naive()
-        .format("%Y-%m-%d")
-        .to_string();
-    let needs_daily_region_check = existing_plan
-        .as_ref()
-        .is_none_or(|p| p.region_status.checked_date != today_str);
+    let now_utc = chrono::Utc::now();
+    let today_str = crate::google_warmup_store::region_today_str(profile.timezone, now_utc);
+    let needs_daily_region_check = existing_plan.as_ref().is_none_or(|p| {
+        if p.region_status.checked_date != today_str {
+            return true;
+        }
+        if !p.region_status.detected_code.is_empty() {
+            return false;
+        }
+        // Retry failed/unknown reads at most once per hour instead of locking out all day.
+        crate::google_warmup_store::timestamp_rfc3339_utc(&p.region_status.checked_at)
+            .is_none_or(|checked| now_utc - checked >= chrono::Duration::hours(1))
+    });
     if needs_daily_region_check && !cancelled() {
         let _ = plan_store.set_activity(
             params.account_entry_id,
@@ -3032,7 +3044,7 @@ fn perform_heavy_day_warmup(
                 params.auth_route,
                 params.strict_env,
                 params.tg_notify,
-                None,
+                Some(&today_str),
             )
             .map_err(|_| PROBE_FAILED)?
     } else {
@@ -3048,11 +3060,12 @@ fn perform_heavy_day_warmup(
                 params.auth_route,
                 params.strict_env,
                 params.tg_notify,
-                None,
+                Some(&today_str),
             )
             .map_err(|_| PROBE_FAILED)?;
         (p, true)
     };
+    let _ = day_completed;
     if saved_plan.status == "completed" {
         let final_region = check_google_account_region(
             device,
@@ -3096,17 +3109,6 @@ fn perform_heavy_day_warmup(
         env.notify(&format!(
             "🏁 [{}] Прогрев Google ({}) полностью завершён: {}/{} дней! {region_summary}",
             params.device_id, profile.code, params.days_goal, params.days_goal
-        ));
-    } else if is_continuous && !day_completed {
-        env.notify(&format!(
-            "🌊 [{}] Волна дня {}/{} ({}) завершена. Следующая волна запустится автоматически.",
-            params.device_id, params.current_day, params.days_goal, profile.code
-        ));
-    } else {
-        env.notify(&format!(
-            "✅ [{}] День {}/{} прогрева Google ({}) завершён! \
-             Следующий день запустится автоматически.",
-            params.device_id, params.current_day, params.days_goal, profile.code
         ));
     }
     Ok(true)
@@ -3347,6 +3349,8 @@ pub fn run(
 
     // 3. Проверка правил многодневной отлеги (план прогрева)
     let run_mode = crate::google_warmup_store::normalize_run_mode(&options.run_mode);
+    let region_today =
+        crate::google_warmup_store::region_today_str(profile.timezone, chrono::Utc::now());
     let plan_info = match recorder.evaluate(STEP_PLAN_CHECK, || {
         match plan_store.prepare_session_with_mode(
             &options.account_entry_id,
@@ -3359,7 +3363,7 @@ pub fn run(
             true,
             options.force_session,
             run_mode,
-            None,
+            Some(&region_today),
         ) {
             Ok(value) => Ok(value),
             Err(PlanError::Probe(code)) => Err(code),
@@ -3434,10 +3438,8 @@ pub fn run(
         return recorder.finish();
     }
 
-    env.notify(&format!(
-        "▶️ [{}] Старт прогрева Google ({}) — День {}/{} ({}, ~{} мин).",
-        device_id, profile.code, current_day, days_goal, rule.phase, minutes_goal
-    ));
+    // No routine start notification — Telegram is reserved for alerts, checkpoints,
+    // region changes, and final completion.
 
     // 6. Запуск Chrome или Настроек и 7. Авторизация с подтверждением аккаунта
     let mut browser_pkg: Option<&'static str> = None;
