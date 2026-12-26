@@ -1,0 +1,400 @@
+use super::*;
+use egui::{Event, Pos2, Rect};
+use serde_json::{json, Value};
+
+fn ready(s: &str, transport: &str) -> Value {
+    json!({"serial":s, "transport":transport, "status":"ready", "usb":format!("2-{transport}")})
+}
+
+#[test]
+fn groups_keep_the_worker_and_promote_a_matching_queued_task() {
+    let mut desk = Desk::default();
+    let mut tasks = desk.demo.tasks();
+    tasks.swap(0, 4);
+    let groups = desk.groups(&tasks);
+    assert_eq!(groups.len(), 4);
+    assert_eq!(groups[0][0].status, Status::Running);
+    assert_eq!(groups[0][1].status, Status::Queued);
+    assert_eq!(groups.iter().map(Vec::len).sum::<usize>(), 5);
+    desk.filter = Filter::Attention;
+    let group = desk.groups(&tasks);
+    assert_eq!(group.len(), 1);
+    assert_eq!(group[0][0].primary, Action::Usb);
+    desk.filter = Filter::Pending;
+    assert_eq!(desk.groups(&tasks).len(), 2);
+    desk.mode = ModeFilter::OneShot;
+    desk.search = Some("  ЧЕРНый ".into());
+    let pending = desk.groups(&tasks);
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0][0].target.key, Key::Demo(4));
+    desk.reset_filters();
+    assert_eq!(desk.groups(&tasks).len(), 4);
+}
+
+#[test]
+fn names_and_anonymous_schedules_never_identify_a_phone() {
+    let desk = Desk::default();
+    let mut tasks = desk.demo.tasks();
+    tasks.truncate(2);
+    tasks[0].name = "Pixel".into();
+    tasks[1].name = "Pixel".into();
+    for n in 1..=2 {
+        let job = schedule_ui::Activity {
+            local: None,
+            cells: [
+                format!("Задание {n}"),
+                "Pixel".into(),
+                "По расписанию".into(),
+                "—".into(),
+            ],
+            note: "Пример".into(),
+        };
+        tasks.push(Task::schedule(&job));
+    }
+    let groups = desk.groups(&tasks);
+    assert_eq!(groups.len(), 4);
+    assert_ne!(groups[2][0].target.key, groups[3][0].target.key);
+    assert!(groups[2][0].target.serial.is_empty());
+    assert_eq!(transport(&[ready("Pixel", "7")], ""), None);
+}
+
+#[test]
+fn watching_one_phone_does_not_opt_in_the_rest_of_the_park() {
+    let mut desk = Desk::default();
+    assert!(!desk.screens_visible());
+    desk.open_plan("test".into());
+    desk.set_screens(true);
+    assert!(desk.screens_visible());
+    desk.overview();
+    assert!(!desk.screens_visible());
+    desk.set_screens(true);
+    desk.open_plan("test2".into());
+    assert!(desk.screens_visible());
+    desk.set_screens(false);
+    assert!(!desk.screens_visible());
+    desk.overview();
+    assert!(desk.screens_visible());
+    desk.view = View::NoPreview;
+    assert!(!desk.screens_visible());
+}
+
+#[test]
+fn report_back_keeps_the_session_or_returns_to_the_history_that_opened_it() {
+    let mut park = Park {
+        page: 1,
+        scripts_tab: 3,
+        ..Default::default()
+    };
+    let target = Target {
+        key: Key::Run("rust-2-1".into()),
+        serial: "A".into(),
+    };
+    park.desk.focus = Some(target.clone());
+    park.desk.filter = Filter::Live;
+    park.actions
+        .open_report(history::History::following("rust-2-1"));
+    assert_eq!(park.back_destination(), (0, "Сеанс"));
+    park.scripts_back();
+    assert_eq!(park.desk.focus, Some(target));
+    assert_eq!(park.scripts_tab, 0);
+    park.scripts_back();
+    assert_eq!(park.desk.focus, None);
+    assert!(park.desk.filter == Filter::Live);
+    park.scripts_tab = 3;
+    park.actions.report.as_mut().unwrap().return_tab = 2;
+    assert_eq!(park.back_destination(), (2, "История"));
+    park.scripts_back();
+    assert_eq!(park.scripts_tab, 2);
+    park.scripts_back();
+    assert_eq!(park.scripts_tab, 0);
+    park.scripts_tab = 3;
+    park.actions.report = None;
+    assert_eq!(park.back_destination(), (1, "Каталог"));
+    park.desk.empty = true;
+    assert_eq!(park.back_destination(), (0, "Каталог"));
+}
+
+#[test]
+fn demo_observation_renders_the_same_action_history_as_a_live_session() {
+    let ctx = egui::Context::default();
+    chrome::theme(&ctx);
+    let mut park = Park {
+        page: 1,
+        demo: true,
+        ..Default::default()
+    };
+    let tasks = park.desk.demo.tasks();
+    park.desk.focus = Some(tasks[0].target.clone());
+    let output = ctx.run(input(724., 540., vec![]), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            park.scripts_header(ui);
+            park.scripts_control_center(ui, false);
+        });
+    });
+    let texts = labels(output);
+    let y = |label: &str| texts.iter().find(|(t, _)| t == label).unwrap().1.y;
+    assert!(y("История действий") < y("Просмотр карты"));
+    assert!(y("Просмотр карты") < y("Проверка региона Google"));
+    assert!(y("Проверка региона Google") < y("Подключение USB"));
+    assert!(y("Подключение USB") < 500.);
+    assert!(!park.desk.screens_visible());
+    assert!(!park.actions.busy());
+}
+
+#[test]
+fn only_a_fresh_unambiguous_usb_target_can_prefill_a_launch() {
+    let ctx = egui::Context::default();
+    let mut task = demo::Example::default().tasks().remove(0);
+    task.target = Target {
+        key: Key::Plan("sample".into()),
+        serial: "A".into(),
+    };
+    let run = |rows, fresh, demo| {
+        let mut park = Park {
+            rows,
+            demo,
+            ..Park::default()
+        };
+        park.selected.insert("B".into(), "2".into());
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default()
+                .show(ctx, |ui| park.desk_action(ui, &task, Action::Start, fresh));
+        });
+        assert_eq!(park.selected, BTreeMap::from([("B".into(), "2".into())]));
+        assert!(!park.actions.busy());
+        park
+    };
+    let a = ready("A", "1");
+    let b = ready("B", "2");
+    let valid = run(vec![a.clone(), b.clone()], true, false);
+    assert!(valid.phone_launch_pending);
+    assert_eq!(valid.scripts_tab, 1);
+    assert_eq!(
+        valid.workspace.targets,
+        BTreeMap::from([("A".into(), "1".into())])
+    );
+    for other in [
+        run(vec![a.clone(), a.clone()], true, false),
+        run(vec![a.clone(), ready("B", "1")], true, false),
+        run(vec![b], true, false),
+        run(vec![a.clone()], false, false),
+        run(vec![a], true, true),
+        run(
+            vec![json!({"serial":"A","transport":"1","status":"ready"})],
+            true,
+            false,
+        ),
+    ] {
+        assert!(!other.phone_launch_pending);
+        assert!(other.workspace.targets.is_empty());
+        assert_eq!(other.scripts_tab, 0);
+    }
+}
+
+fn input(width: f32, height: f32, events: Vec<Event>) -> egui::RawInput {
+    egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, height))),
+        events,
+        ..Default::default()
+    }
+}
+
+fn labels(out: egui::FullOutput) -> Vec<(String, Pos2)> {
+    out.shapes
+        .into_iter()
+        .filter_map(|s| match s.shape {
+            egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.pos)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn native_desk_keeps_rows_separate_and_controls_on_screen() {
+    for (width, height) in [(724., 540.), (817., 630.), (1004., 720.)] {
+        let ctx = egui::Context::default();
+        chrome::theme(&ctx);
+        let mut park = Park {
+            page: 1,
+            demo: true,
+            ..Default::default()
+        };
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            texts = labels(ctx.run(input(width, height, vec![]), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    park.scripts_header(ui);
+                    ui.add_space(8.);
+                    park.scripts_control_center(ui, false);
+                });
+            }));
+        }
+        let at = |label: &str| {
+            texts
+                .iter()
+                .find(|(t, _)| t == label)
+                .unwrap_or_else(|| panic!("{width}: {label}"))
+                .1
+        };
+        assert!(at("Синий").y > at("Диагностика телефона").y + 20.);
+        assert!(at("Мята").x > at("Синий").x + 250.);
+        assert_eq!(at("Чёрный").y, at("Белый").y);
+        assert_eq!(at("Мята").y, at("Синий").y);
+        assert!(at("Изменить время").y + 24. < height - 40.);
+        assert!(!park.actions.busy() && park.desk.focus.is_none());
+    }
+}
+
+fn key(key: egui::Key) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    }
+}
+
+#[test]
+fn keyboard_opens_a_schedule_as_a_schedule_even_while_another_run_is_active() {
+    let desk = Desk::default();
+    let mut tasks = desk.demo.tasks();
+    tasks.truncate(1);
+    tasks[0].target.key = Key::Run("rust-1-2".into());
+    let scheduled = Task::schedule(&schedule_ui::Activity {
+        local: Some(("daily".into(), "readiness".into(), "B".into())),
+        cells: [
+            "Проверка".into(),
+            "Второй".into(),
+            "По расписанию".into(),
+            "Завтра".into(),
+        ],
+        note: "daily".into(),
+    });
+    tasks.push(scheduled);
+    let ctx = egui::Context::default();
+    let thumbnails = viewer::Thumbnails::default();
+    let draw = |focus: Option<usize>, events| {
+        let mut clicked = None;
+        let _ = ctx.run(input(890., 520., events), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let mut frames = cards::Frames {
+                    sources: &thumbnails,
+                    candidates: Default::default(),
+                    rows: &[],
+                    enabled: false,
+                    demo: false,
+                };
+                if let Some(i) = focus {
+                    let id = ui
+                        .id()
+                        .with(egui::Id::new(("phone", &tasks[i].target)))
+                        .with("details");
+                    ui.memory_mut(|m| m.request_focus(id));
+                }
+                if let Some((task, action)) =
+                    cards::grid(ui, &desk.groups(&tasks), &mut frames, View::Normal)
+                {
+                    clicked = Some((task.target.key.clone(), action));
+                }
+            });
+        });
+        clicked
+    };
+    draw(None, vec![]);
+    draw(Some(1), vec![]);
+    assert_eq!(
+        draw(None, vec![key(egui::Key::Enter)]),
+        Some((Key::Schedule("daily".into()), Action::Open))
+    );
+    draw(Some(0), vec![]);
+    assert_eq!(
+        draw(None, vec![key(egui::Key::Enter)]),
+        Some((Key::Run("rust-1-2".into()), Action::Observe))
+    );
+}
+
+#[test]
+fn queue_strip_opens_the_second_task_and_escape_returns_to_the_same_filter() {
+    let ctx = egui::Context::default();
+    chrome::theme(&ctx);
+    let mut park = Park {
+        page: 1,
+        demo: true,
+        ..Default::default()
+    };
+    park.desk.search = Some("Чёрный".into());
+    let draw = |park: &mut Park, events| {
+        labels(ctx.run(input(990., 720., events), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                park.scripts_header(ui);
+                ui.add_space(8.);
+                park.scripts_control_center(ui, false);
+            });
+        }))
+    };
+    draw(&mut park, vec![]);
+    let texts = draw(&mut park, vec![]);
+    let pos = texts
+        .iter()
+        .find(|(t, _)| t == "Диагностика телефона")
+        .unwrap()
+        .1
+        + vec2(3., 6.);
+    for pressed in [true, false] {
+        draw(
+            &mut park,
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ],
+        );
+    }
+    assert_eq!(park.desk.focus.as_ref().unwrap().key, Key::Demo(4));
+    let detail = draw(&mut park, vec![]);
+    assert!(detail.iter().any(|(t, _)| t == "После прогрева Google"));
+    draw(&mut park, vec![key(egui::Key::Escape)]);
+    assert!(!park.desk.focused());
+    assert_eq!(park.desk.search.as_deref(), Some("Чёрный"));
+    assert!(!park.actions.busy());
+}
+
+#[test]
+fn compact_layout_shows_more_phones_without_hiding_actions() {
+    let ctx = egui::Context::default();
+    chrome::theme(&ctx);
+    let desk = Desk::default();
+    let tasks = desk.demo.tasks();
+    let thumbnails = viewer::Thumbnails::default();
+    for (view, columns) in [(View::Normal, 2), (View::Compact, 3), (View::NoPreview, 4)] {
+        let out = ctx.run(input(1020., 720., vec![]), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let mut frames = cards::Frames {
+                    sources: &thumbnails,
+                    candidates: Default::default(),
+                    rows: &[],
+                    enabled: false,
+                    demo: true,
+                };
+                cards::grid(ui, &desk.groups(&tasks), &mut frames, view);
+            });
+        });
+        let cells = labels(out);
+        let y = cells.iter().find(|(name, _)| name == "Чёрный").unwrap().1.y;
+        let in_first = cells
+            .iter()
+            .filter(|(name, at)| {
+                ["Чёрный", "Синий", "Белый", "Мята"].contains(&name.as_str())
+                    && (at.y - y).abs() < 1.
+            })
+            .count();
+        assert_eq!(in_first, columns, "{view:?}");
+        assert_eq!(cells.iter().filter(|(s, _)| s == "Наблюдать").count(), 2);
+        assert!(cells.iter().any(|(s, _)| s == "Проверить USB"));
+    }
+}

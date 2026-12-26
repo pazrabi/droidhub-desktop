@@ -918,7 +918,7 @@ fn target_size(width: u32, height: u32, limit: u32) -> (u32, u32) {
     }
 }
 
-fn message(code: &'static str) -> &'static str {
+pub(super) fn message(code: &'static str) -> &'static str {
     match code {
         "INSPECTOR_SERVER_INVALID" => {
             "Сервер scrcpy изменился или недоступен. Проверьте его в настройках."
@@ -2219,7 +2219,7 @@ fn tiny_trackpad_drag_registers_as_tap_and_real_drag_as_swipe() {
 
 #[path = "park_previews.rs"]
 mod park_previews;
-pub(super) use park_previews::{Candidates, Thumbnails};
+pub(super) use park_previews::{Candidates, Thumbnails, Tile};
 
 #[test]
 fn wall_snapshots_release_pending_frames_on_filter_or_transport_change() {

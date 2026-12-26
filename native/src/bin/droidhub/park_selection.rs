@@ -206,6 +206,15 @@ pub(super) fn valid(rows: &[Value], s: &str, t: &str) -> bool {
         && rows.iter().filter(|r| r["transport"] == t).count() == 1
 }
 
+/// Only resolve a serial to a transport when both identify a single ready USB phone.
+pub(super) fn transport<'a>(rows: &'a [Value], serial: &str) -> Option<&'a str> {
+    let tid = rows
+        .iter()
+        .find(|row| row["serial"].as_str() == Some(serial))?["transport"]
+        .as_str()?;
+    valid(rows, serial, tid).then_some(tid)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

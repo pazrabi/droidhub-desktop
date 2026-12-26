@@ -5,7 +5,7 @@ use serde_json::Value;
 /// Все сценарии подключаются к одному из этих трёх режимов, а не наоборот.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum ScenarioKind {
-    /// Непрерывная работа (например, 7 дней подряд) с живой историей шагов в панели.
+    /// Непрерывная работа (например, 7 дней подряд) с живой историей действий в панели.
     Continuous,
     /// Фоновые/ежедневные планы с расписанием, паузой и управлением по дням.
     Scheduled,
@@ -34,21 +34,15 @@ impl ScenarioKind {
         match self {
             Self::Continuous => "Постоянные",
             Self::Scheduled => "Фоновые",
-            Self::OneShot => "Кратковременные",
+            Self::OneShot => "Разовые",
         }
     }
 
     pub(super) fn section_subtitle(self) -> &'static str {
         match self {
-            Self::Continuous => {
-                "Длительная непрерывная работа (например, 7 дней) с живой историей шагов в панели"
-            }
-            Self::Scheduled => {
-                "Управляемые планы по дням: автозапуск по расписанию, пауза и контроль результата"
-            }
-            Self::OneShot => {
-                "Запустил до результата (успех или ошибка) — и больше не трогаешь до следующей задачи"
-            }
+            Self::Continuous => "Непрерывная работа с историей действий.",
+            Self::Scheduled => "Ежедневные сеансы с расписанием и паузой.",
+            Self::OneShot => "Один запуск до получения результата.",
         }
     }
 
@@ -81,12 +75,43 @@ impl ModeFilter {
         }
     }
 
-    pub(super) fn from_kind(kind: ScenarioKind) -> Self {
-        match kind {
-            ScenarioKind::Continuous => Self::Continuous,
-            ScenarioKind::Scheduled => Self::Scheduled,
-            ScenarioKind::OneShot => Self::OneShot,
-        }
+    pub(super) fn picker(ui: &mut egui::Ui, current: &mut Self) {
+        let options = [
+            (Self::All, "Все режимы"),
+            (Self::Scheduled, ScenarioKind::Scheduled.section_title()),
+            (Self::Continuous, ScenarioKind::Continuous.section_title()),
+            (Self::OneShot, ScenarioKind::OneShot.section_title()),
+        ];
+        let name = options
+            .iter()
+            .find(|(value, _)| value == current)
+            .unwrap()
+            .1;
+        let trigger = super::scripts::cards::tool(
+            ui,
+            super::scripts::cards::Icon::Filter,
+            name,
+            "Отфильтровать по режиму",
+            *current != Self::All,
+            false,
+        );
+        egui::Popup::menu(&trigger).show(|ui| {
+            ui.set_min_width(166.);
+            ui.spacing_mut().interact_size.y = 29.;
+            for (value, label) in options {
+                let r = ui.selectable_value(current, value, label);
+                if r.clicked() {
+                    ui.close();
+                }
+                let description = match value {
+                    Self::All => "Показать все режимы",
+                    Self::Scheduled => ScenarioKind::Scheduled.section_subtitle(),
+                    Self::Continuous => ScenarioKind::Continuous.section_subtitle(),
+                    Self::OneShot => ScenarioKind::OneShot.section_subtitle(),
+                };
+                r.on_hover_text(description);
+            }
+        });
     }
 }
 
@@ -97,7 +122,7 @@ pub(super) const MAIN: [(&str, &str); 6] = [
     ),
     (
         "account_warmup",
-        "Длительный непрерывный сеанс активности в браузере или приложении с историей шагов в панели.",
+        "Длительный непрерывный сеанс активности в браузере или приложении с историей действий в панели.",
     ),
     (
         "full_diagnostics",
@@ -181,8 +206,7 @@ pub(super) fn card(scenarios: &[Value], key: &'static str) -> Card {
     }
 }
 
-fn paint_scenario_icon(ui: &mut egui::Ui, key: &str, color: egui::Color32) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(28., 28.), egui::Sense::hover());
+fn paint_scenario_icon(ui: &egui::Ui, rect: egui::Rect, key: &str, color: egui::Color32) {
     if !ui.is_rect_visible(rect) {
         return;
     }
@@ -262,181 +286,153 @@ fn paint_scenario_icon(ui: &mut egui::Ui, key: &str, color: egui::Color32) {
     }
 }
 
+fn short_description(key: &str) -> &'static str {
+    match key {
+        "google_warmup" => "Ежедневные сеансы с проверкой региона.",
+        "account_warmup" => "Циклы в браузере или приложении.",
+        "full_diagnostics" => "Связь, экран, батарея, память и сеть.",
+        "google_region_check" => "Сверка страны аккаунта с выбранной.",
+        "phone_geo_setup" => "Язык и часовой пояс Android.",
+        "package_check" => "Установлен ли нужный пакет Android.",
+        "readiness" => "Загрузка Android и уровень заряда.",
+        "usb_diagnostics" => "Связь с телефоном по кабелю.",
+        "phone_diagnostics" => "Проверка без управления телефоном.",
+        "settings_check" => "Открытие настроек Android.",
+        _ => "Открыть параметры запуска.",
+    }
+}
+
 pub(super) fn show(
     ui: &mut egui::Ui,
     scenarios: &[Value],
     restore: Option<Card>,
     demo: bool,
     filter: &mut ModeFilter,
+    search: &mut String,
 ) -> Option<Card> {
+    use super::{
+        chrome,
+        scripts::{
+            cards::{icon, line, Icon},
+            Status,
+        },
+    };
+    use egui::{pos2, vec2, FontId, Rect, Stroke, StrokeKind};
+    let compact = ui.ctx().screen_rect().height() < 630.;
+    let c = chrome::colors();
+    let w = ui.available_width();
+    let search_id = ui.id().with("find-script");
+    let mut activate_first = false;
     ui.horizontal_wrapped(|ui| {
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 2.;
-            ui.label(egui::RichText::new("Новый запуск").font(super::chrome::bold(ui, 19.)));
-            ui.weak(
-                "Сценарии разделены по режимам панели управления: фоновые, постоянные и кратковременные.",
-            );
+        ui.spacing_mut().interact_size.y = 30.;
+        let search_box = ui.add(
+            egui::TextEdit::singleline(search)
+                .id(search_id)
+                .hint_text("Найти скрипт")
+                .margin(egui::Margin::symmetric(10, 7))
+                .desired_width((w - 270.).clamp(140., 440.)),
+        );
+        if search_box.lost_focus() {
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                search.clear();
+            }
+            activate_first = ui.input(|i| i.key_pressed(egui::Key::Enter));
+        }
+        if !search.is_empty() && ui.button("Сбросить").clicked() {
+            search.clear();
+        }
+        chrome::trailing(ui, |ui| {
+            ModeFilter::picker(ui, filter);
         });
     });
-    ui.add_space(8.);
-    super::chrome::segmented(
-        ui,
-        filter,
-        &[
-            (ModeFilter::All, "Все режимы", None),
-            (
-                ModeFilter::Scheduled,
-                "Фоновые",
-                Some("Ежедневные планы с паузой и расписанием"),
-            ),
-            (
-                ModeFilter::Continuous,
-                "Постоянные",
-                Some("Непрерывные сценарии с живой историей шагов"),
-            ),
-            (
-                ModeFilter::OneShot,
-                "Кратковременные",
-                Some("Разовые проверки и настройки до результата"),
-            ),
-        ],
-    );
-    ui.add_space(10.);
-
-    let mut opened = None;
-    let mut focus = None;
+    let needle = search.trim().to_lowercase().replace('ё', "е");
+    let accepts = |s: &Value| {
+        let id = s["id"].as_str().unwrap_or_default();
+        let kind = ScenarioKind::for_scenario(id);
+        filter.matches(kind)
+            && (needle.is_empty()
+                || [
+                    title(s),
+                    description(s),
+                    id,
+                    kind.section_title(),
+                    short_description(id),
+                ]
+                .iter()
+                .any(|text| text.to_lowercase().replace('ё', "е").contains(&needle)))
+    };
+    let mut items: Vec<_> = MAIN
+        .into_iter()
+        .filter_map(|(id, _)| {
+            let index = card(scenarios, id);
+            match index {
+                Card::Run(n) if !accepts(&scenarios[n]) => None,
+                _ => Some((id, index)),
+            }
+        })
+        .collect();
+    let extra: Vec<_> = scenarios
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| {
+            let id = s["id"].as_str()?;
+            (!MAIN.iter().any(|(key, _)| *key == id) && accepts(s)).then_some((id, Card::Run(i)))
+        })
+        .collect();
+    let id = ui.id().with("extra-scenarios");
+    let mut expanded = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let filtering = !needle.is_empty() || *filter != ModeFilter::All;
+    if filtering || expanded {
+        items.extend(extra.iter().copied());
+    }
+    ui.add_space(if compact { 6. } else { 10. });
+    let columns = if w >= 650. { 2 } else { 1 };
+    let gap = if compact { 9. } else { 12. };
+    let width = (w - (columns - 1) as f32 * gap) / columns as f32;
+    let height = if compact { 75. } else { 94. };
+    let mut opened = items
+        .first()
+        .filter(|_| activate_first)
+        .map(|(_, card)| *card);
     let mut ids = Vec::new();
-
-    let groups = [
-        ScenarioKind::Scheduled,
-        ScenarioKind::Continuous,
-        ScenarioKind::OneShot,
-    ];
-    let mut shown_groups = 0usize;
-
-    for kind in groups {
-        if !filter.matches(kind) {
-            continue;
+    let mut focus = None;
+    for (row, chunk) in items.chunks(columns).enumerate() {
+        if row > 0 {
+            ui.add_space(gap - ui.spacing().item_spacing.y);
         }
-        let entries: Vec<(&'static str, &'static str)> = MAIN
-            .into_iter()
-            .filter(|(key, _)| ScenarioKind::for_scenario(key) == kind)
-            .collect();
-        if entries.is_empty() {
-            continue;
-        }
-        if shown_groups > 0 {
-            ui.add_space(12.);
-        }
-        shown_groups += 1;
-
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.;
-            ui.label(
-                egui::RichText::new(kind.section_title())
-                    .font(super::chrome::bold(ui, 14.))
-                    .color(crate::chrome::colors().text),
+        let (_, band) = ui.allocate_space(vec2(w, height));
+        for (i, &(key, index)) in chunk.iter().enumerate() {
+            let rect = Rect::from_min_size(
+                band.min + vec2(i as f32 * (width + gap), 0.),
+                vec2(width, height),
             );
-            ui.label(
-                egui::RichText::new(kind.section_subtitle())
-                    .size(12.)
-                    .color(crate::chrome::colors().muted),
-            );
-        });
-        ui.add_space(5.);
-
-        for (pos, (key, description)) in entries.into_iter().enumerate() {
-            if pos > 0 {
-                ui.add_space(6.);
-            }
-            let index = card(scenarios, key);
-            let (name, label) = match index {
-                Card::Run(i) => (title(&scenarios[i]), "Выбрать"),
-                Card::Archive(id) if demo => (super::history::scenario_title(id), "Открыть демо"),
-                Card::Archive(id) => (super::history::scenario_title(id), "Открыть архив"),
-            };
-            let featured = kind != ScenarioKind::OneShot || key == "full_diagnostics";
-            let (pill_fg, pill_bg, pill_border) = kind.pill_colors();
-            let row = super::chrome::surface()
-                .inner_margin(egui::Margin::symmetric(14, 11))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    let button = if featured {
-                        super::chrome::primary(label)
+            let (name, hint) = match index {
+                Card::Run(n) => (title(&scenarios[n]), description(&scenarios[n])),
+                Card::Archive(s) => (
+                    super::history::scenario_title(s),
+                    if demo {
+                        "Открыть демо"
                     } else {
-                        egui::Button::new(label)
-                    }
-                    .min_size(egui::vec2(104., 30.));
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(ui.available_width(), 44.),
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            let button = ui.add(button);
-                            ui.add_space(12.);
-                            ui.with_layout(
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    paint_scenario_icon(
-                                        ui,
-                                        key,
-                                        if featured {
-                                            crate::chrome::colors().text
-                                        } else {
-                                            crate::chrome::colors().muted
-                                        },
-                                    );
-                                    ui.add_space(4.);
-                                    ui.vertical(|ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.spacing_mut().item_spacing.y = 3.;
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 6.;
-                                            ui.add(
-                                                egui::Label::new(
-                                                    egui::RichText::new(name)
-                                                        .font(super::chrome::bold(ui, 14.5)),
-                                                )
-                                                .selectable(false),
-                                            );
-                                            super::chrome::pill(
-                                                ui,
-                                                kind.badge(),
-                                                pill_fg,
-                                                pill_bg,
-                                                pill_border,
-                                            );
-                                        });
-                                        ui.add(
-                                            egui::Label::new(
-                                                egui::RichText::new(description)
-                                                    .size(13.)
-                                                    .color(crate::chrome::colors().muted),
-                                            )
-                                            .wrap()
-                                            .selectable(false),
-                                        );
-                                    });
-                                },
-                            );
-                            button
-                        },
-                    )
-                    .inner
-                });
-            let click = row
-                .response
-                .interact(egui::Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            let button = row.inner;
+                        "Открыть архив"
+                    },
+                ),
+            };
+            let kind = ScenarioKind::for_scenario(key);
+            let resp = ui
+                .interact(rect, ui.id().with(("scenario", key)), egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(format!("{name} · {}\n{hint}", kind.badge()));
+            resp.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, resp.enabled(), name)
+            });
             if restore == Some(index) {
-                button.request_focus();
-                button.scroll_to_me(None);
-                button.ctx.request_repaint();
+                resp.request_focus();
+                resp.scroll_to_me(None);
             }
-            if button.has_focus() {
-                button.ctx.memory_mut(|m| {
+            if resp.has_focus() {
+                ui.memory_mut(|m| {
                     m.set_focus_lock_filter(
-                        button.id,
+                        resp.id,
                         egui::EventFilter {
                             vertical_arrows: true,
                             horizontal_arrows: true,
@@ -446,53 +442,97 @@ pub(super) fn show(
                 });
                 focus = Some(ids.len());
             }
-            ids.push(button.id);
-            if button.clicked() || click.clicked() {
+            if resp.clicked() {
                 opened = Some(index);
             }
+            ids.push(resp.id);
+            let active = resp.hovered() || resp.has_focus();
+            let p = ui.painter();
+            p.rect_filled(rect, 12, if active { c.control } else { c.surface });
+            p.rect_stroke(
+                rect,
+                12,
+                Stroke::new(1_f32, if active { c.muted } else { c.line }),
+                StrokeKind::Inside,
+            );
+            let color = match kind {
+                ScenarioKind::Scheduled => Status::Waiting.color(ui),
+                ScenarioKind::Continuous => Status::Running.color(ui),
+                ScenarioKind::OneShot => c.muted,
+            };
+            let (x, y) = (rect.left() + 15., rect.center().y);
+            paint_scenario_icon(
+                ui,
+                Rect::from_center_size(pos2(x + 15., y), vec2(34., 34.)),
+                key,
+                color,
+            );
+            let left = x + 44.;
+            let block = |dy| {
+                Rect::from_center_size(
+                    pos2((left + rect.right() - 33.) / 2., y + dy),
+                    vec2(width - 92., 21.),
+                )
+            };
+            line(
+                ui,
+                block(-11.),
+                name,
+                chrome::bold(ui, if width < 380. { 14. } else { 15. }),
+                c.text,
+            );
+            line(
+                ui,
+                block(11.),
+                short_description(key),
+                FontId::proportional(12.5),
+                c.muted,
+            );
+            icon(ui, pos2(rect.right() - 18., y), Icon::Arrow, c.muted);
         }
     }
-
     if let Some(i) = focus {
         use egui::Key::*;
+        let n = ids.len();
         let next = ui.input_mut(|input| {
             [ArrowDown, ArrowRight, ArrowUp, ArrowLeft, Home, End]
                 .into_iter()
                 .find(|key| input.consume_key(egui::Modifiers::NONE, *key))
                 .map(|key| match key {
                     Home => 0,
-                    End => ids.len() - 1,
-                    ArrowUp | ArrowLeft => (i + ids.len() - 1) % ids.len(),
-                    _ => (i + 1) % ids.len(),
+                    End => n - 1,
+                    ArrowUp => (i + n - columns.min(n)) % n,
+                    ArrowDown => (i + columns) % n,
+                    ArrowLeft => (i + n - 1) % n,
+                    _ => (i + 1) % n,
                 })
         });
-        if let Some(n) = next {
-            ui.memory_mut(|m| m.request_focus(ids[n]));
+        if let Some(next) = next {
+            ui.memory_mut(|m| m.request_focus(ids[next]));
+            if let Some(r) = ui.ctx().read_response(ids[next]) {
+                r.scroll_to_me(None);
+            }
             ui.ctx().request_repaint();
         }
     }
-
-    if filter.matches(ScenarioKind::OneShot) {
-        ui.add_space(10.);
-        super::chrome::surface()
-            .inner_margin(egui::Margin::symmetric(14, 11))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.collapsing("Служебные проверки", |ui| {
-                    ui.add_space(4.);
-                    ui.horizontal_wrapped(|ui| {
-                        for (i, s) in scenarios
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, s)| !MAIN.iter().any(|(key, _)| s["id"] == *key))
-                        {
-                            if ui.button(title(s)).clicked() {
-                                opened = Some(Card::Run(i));
-                            }
-                        }
-                    });
-                });
-            });
+    if items.is_empty() {
+        ui.weak("По этим условиям скриптов нет.");
+        if ui.button("Показать все скрипты").clicked() {
+            search.clear();
+            *filter = ModeFilter::All;
+        }
+    }
+    if !filtering && !extra.is_empty() {
+        ui.add_space(6.);
+        let label = if expanded {
+            "Скрыть дополнительные проверки".into()
+        } else {
+            format!("+  Дополнительные проверки ({})", extra.len())
+        };
+        if ui.add(egui::Button::new(label).frame(false)).clicked() {
+            expanded = !expanded;
+            ui.data_mut(|d| d.insert_temp(id, expanded));
+        }
     }
     opened
 }
@@ -518,7 +558,14 @@ fn catalog_return_restores_card_and_arrow_keys_wrap() {
         let mut filter = ModeFilter::All;
         let _ = ctx.run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                opened = opened.or(show(ui, scenarios, restore, false, &mut filter));
+                opened = opened.or(show(
+                    ui,
+                    scenarios,
+                    restore,
+                    false,
+                    &mut filter,
+                    &mut String::new(),
+                ));
             });
         });
         opened
@@ -561,40 +608,96 @@ fn catalog_return_restores_card_and_arrow_keys_wrap() {
 }
 
 #[test]
-fn catalog_buttons_align_on_the_right_edge() {
+fn catalog_search_includes_hidden_checks_and_enter_only_opens_matches() {
     let ctx = egui::Context::default();
-    let scenarios = serde_json::from_str::<Value>(include_str!("../../../scenarios.json")).unwrap();
-    let scenarios = scenarios["scenarios"].as_array().unwrap();
-    let input = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(960., 900.),
-        )),
-        ..Default::default()
-    };
-    let mut filter = ModeFilter::All;
-    let output = ctx.run(input, |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            let _ = show(ui, scenarios, None, false, &mut filter);
-        });
-    });
-    let mut rights = Vec::new();
-    for shape in &output.shapes {
-        if let egui::epaint::Shape::Text(text) = &shape.shape {
-            if text.galley.text() == "Выбрать" {
-                let rect = text.galley.rect.translate(text.pos.to_vec2());
-                rights.push(rect.right());
+    let data = serde_json::from_str::<Value>(include_str!("../../../scenarios.json")).unwrap();
+    let scenarios = data["scenarios"].as_array().unwrap();
+    for (query, expected) in [
+        ("  ReAdInEsS ", Some(card(scenarios, "readiness"))),
+        ("несуществующий сценарий", None),
+    ] {
+        let mut query = query.to_string();
+        let mut opened = None;
+        for enter in [false, true] {
+            let mut input = egui::RawInput::default();
+            if enter {
+                input.events.push(egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Default::default(),
+                });
+            }
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if !enter {
+                        let id = ui.id().with("find-script");
+                        ui.memory_mut(|m| m.request_focus(id));
+                    }
+                    opened = opened.or(show(
+                        ui,
+                        scenarios,
+                        None,
+                        false,
+                        &mut ModeFilter::All,
+                        &mut query,
+                    ));
+                });
+            });
+            if !enter {
+                assert!(opened.is_none());
             }
         }
+        assert_eq!(opened, expected);
     }
-    assert_eq!(rights.len(), MAIN.len());
-    let first_right = rights[0];
-    assert!(
-        rights.iter().all(|r| (*r - first_right).abs() < 1.0),
-        "buttons should align vertically: {rights:?}"
-    );
-    assert!(
-        first_right > 800.,
-        "buttons should be anchored near the right edge, got {first_right}"
-    );
+}
+
+#[test]
+fn first_launch_lists_all_core_scenarios_in_bounds() {
+    let source = serde_json::from_str::<Value>(include_str!("../../../scenarios.json")).unwrap();
+    let scenarios = source["scenarios"].as_array().unwrap();
+    for width in [340., 710., 740., 1020., 1260.] {
+        let ctx = egui::Context::default();
+        super::chrome::theme(&ctx);
+        let mut filter = ModeFilter::All;
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 800.),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    show(ui, scenarios, None, false, &mut filter, &mut String::new());
+                });
+            },
+        );
+        let mut cards = Vec::new();
+        for shape in &output.shapes {
+            let egui::Shape::Text(text) = &shape.shape else {
+                continue;
+            };
+            let rect = text.galley.rect.translate(text.pos.to_vec2());
+            assert!(
+                rect.left() >= 0. && rect.right() <= width + 1.,
+                "{width}: {} at {rect:?}",
+                text.galley.text()
+            );
+            if MAIN
+                .iter()
+                .any(|(key, _)| text.galley.text() == short_description(key))
+            {
+                assert_eq!(text.galley.rows.len(), 1);
+                cards.push(rect);
+            }
+        }
+        assert_eq!(cards.len(), MAIN.len(), "{width}: {cards:?}");
+        if width >= 710. {
+            assert!(cards.chunks(2).all(|pair| pair[0].right() < pair[1].left()
+                && (pair[0].top() - pair[1].top()).abs() < 1.));
+        }
+    }
 }

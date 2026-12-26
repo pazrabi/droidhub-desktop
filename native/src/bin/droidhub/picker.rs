@@ -521,6 +521,11 @@ impl Workspace {
                             .unwrap_or_else(|| device_label(serial, &alias(serial)));
                         // Original strings are part of the journal's allowlist.
                         let reason = match *reason {
+                            "USB отключён"
+                                if super::park_selection::transport(rows, serial).is_some() =>
+                            {
+                                "Снова на связи. Выберите телефон заново."
+                            }
                             "Конфликт USB-транспорта" => {
                                 "Не удалось различить телефоны. Подключите их по очереди."
                             }

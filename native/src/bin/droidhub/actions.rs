@@ -171,8 +171,8 @@ fn new_plan_available(req: &Value, path: &std::path::Path) -> Result<(), String>
     let plans = droidhub_core::google_warmup_store::PlanStore::new(
         path.with_file_name("google_warmup_plans.json"),
     );
-    let unavailable = "Не удалось проверить планы. Откройте «Мои скрипты» и обновите список.";
-    let in_use = "У этого аккаунта уже есть план. Откройте его в «Моих скриптах» или выберите другой аккаунт.";
+    let unavailable = "Не удалось проверить планы. Откройте «Скрипты» и обновите список.";
+    let in_use = "У этого аккаунта уже есть план. Откройте его в разделе «Скрипты» или выберите другой аккаунт.";
     if plans
         .unfinished()
         .map_err(|_| unavailable)?
@@ -545,13 +545,14 @@ impl Actions {
         entering: bool,
         demo: bool,
         filter: &mut super::catalog::ModeFilter,
+        search: &mut String,
     ) -> Option<super::catalog::Card> {
         self.load_catalog();
         let restore = entering.then(|| {
             self.last_card
                 .unwrap_or_else(|| super::catalog::card(&self.catalog, super::catalog::MAIN[0].0))
         });
-        let card = super::catalog::show(ui, &self.catalog, restore, demo, filter)?;
+        let card = super::catalog::show(ui, &self.catalog, restore, demo, filter, search)?;
         if let super::catalog::Card::Run(index) = card {
             if self.busy() && self.preparing.is_none() {
                 return (self.workspace || self.report.is_some()).then_some(card);
@@ -730,7 +731,7 @@ impl Actions {
             Some(if excluded.is_empty() {
                 "Выберите телефон для запуска."
             } else {
-                "Проверьте кабель и выберите телефон заново."
+                "Выберите телефон заново, чтобы подтвердить запуск."
             })
         } else if count > max_targets {
             Some(if max_targets == 1 {

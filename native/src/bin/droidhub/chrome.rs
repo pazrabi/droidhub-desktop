@@ -1011,6 +1011,9 @@ pub(super) const PAGES: [&str; 13] = [
 pub(super) const PRIMARY: [usize; 3] = [0, 1, 2];
 impl Park {
     pub(super) fn footer_summary(&self) -> String {
+        if self.demo && self.page == 1 && self.scripts_tab == 0 {
+            return "Демо · Пример на четырёх телефонах".into();
+        }
         if self.snapshot.is_some() {
             return "Снимок · Только просмотр".into();
         }
