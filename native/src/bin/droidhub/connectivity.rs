@@ -793,8 +793,10 @@ impl super::Park {
                         egui::Frame::new().inner_margin(egui::Margin::symmetric(6, 4))
                     };
                     row_frame.show(ui, |ui| {
+                        let inner_w = total_w - 12.;
                         ui.horizontal(|ui| {
                             ui.set_min_height(48.);
+                            ui.spacing_mut().item_spacing.x = 0.;
                             let check_w = if devices.len() > 1 && allowed {
                                 let old = selected;
                                 chrome::checkbox(ui, enabled && ready, &mut selected)
@@ -807,20 +809,26 @@ impl super::Park {
                                         self.network_selected.remove(serial);
                                     }
                                 }
-                                26.
+                                ui.add_space(6.);
+                                24.
                             } else {
                                 0.
                             };
-                            let col0_w = (total_w * 0.30 - check_w - 14.).max(110.);
-                            let col1_w = (total_w * 0.27 - 10.).max(100.);
-                            let col2_w = (total_w * 0.23 - 10.).max(100.);
+                            let col0_w = (inner_w * 0.30 - check_w).max(110.);
+                            let col1_w = (inner_w * 0.27).max(100.);
+                            let col2_w = (inner_w * 0.23).max(100.);
+                            let col3_w = (inner_w - col0_w - check_w - col1_w - col2_w).max(100.);
                             let link = ui
                                 .horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.;
                                     // Колонка 1: Телефон
                                     ui.allocate_ui_with_layout(
                                         egui::vec2(col0_w, 42.),
                                         egui::Layout::left_to_right(egui::Align::Center),
                                         |ui| {
+                                            ui.set_min_width(col0_w);
+                                            ui.set_max_width(col0_w);
+                                            ui.spacing_mut().item_spacing.x = 8.;
                                             chrome::phone_icon(ui);
                                             ui.vertical(|ui| {
                                                 ui.add(
@@ -853,6 +861,9 @@ impl super::Park {
                                         egui::vec2(col1_w, 42.),
                                         egui::Layout::top_down(egui::Align::Min),
                                         |ui| {
+                                            ui.set_min_width(col1_w);
+                                            ui.set_max_width(col1_w);
+                                            ui.add_space(4.);
                                             let profile_lbl = self.network.profile_label(serial);
                                             ui.add(
                                                 egui::Label::new(
@@ -882,6 +893,9 @@ impl super::Park {
                                         egui::vec2(col2_w, 42.),
                                         egui::Layout::top_down(egui::Align::Min),
                                         |ui| {
+                                            ui.set_min_width(col2_w);
+                                            ui.set_max_width(col2_w);
+                                            ui.add_space(4.);
                                             if let Some(r) = result {
                                                 if let Some(ip) = r.report.confirmed_ip {
                                                     let cc = if r.report.exit_cc.is_empty() {
@@ -947,12 +961,44 @@ impl super::Park {
                                         },
                                     );
                                     // Колонка 4: Статус
-                                    chrome::trailing(ui, |ui| {
-                                        if ready && allowed {
-                                            ui.label(if selected { "⌄" } else { "›" });
-                                        }
-                                        chrome::status_pill(ui, status_text, pill_kind);
-                                    });
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(col3_w, 42.),
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.set_min_width(col3_w);
+                                            ui.set_max_width(col3_w);
+                                            ui.spacing_mut().item_spacing.x = 8.;
+                                            chrome::status_pill(ui, status_text, pill_kind);
+                                            chrome::trailing(ui, |ui| {
+                                                if ready && allowed {
+                                                    let (rect, _) = ui.allocate_exact_size(
+                                                        egui::vec2(14., 14.),
+                                                        egui::Sense::hover(),
+                                                    );
+                                                    let c = rect.center();
+                                                    let stroke = egui::Stroke::new(
+                                                        1.5,
+                                                        chrome::colors().muted,
+                                                    );
+                                                    let pts = if selected {
+                                                        vec![
+                                                            c + egui::vec2(-3.5, -1.5),
+                                                            c + egui::vec2(0., 2.5),
+                                                            c + egui::vec2(3.5, -1.5),
+                                                        ]
+                                                    } else {
+                                                        vec![
+                                                            c + egui::vec2(-1.5, -3.5),
+                                                            c + egui::vec2(2.5, 0.),
+                                                            c + egui::vec2(-1.5, 3.5),
+                                                        ]
+                                                    };
+                                                    ui.painter()
+                                                        .add(egui::Shape::line(pts, stroke));
+                                                }
+                                            });
+                                        },
+                                    );
                                 })
                                 .response;
                             if !(ready && enabled) {
@@ -1169,15 +1215,46 @@ impl super::Park {
                         });
                     }
                     if let Some(result) = result {
+                        let report = &result.report;
+                        if let Some(cause) = report
+                            .steps
+                            .iter()
+                            .rev()
+                            .find(|s| s.title == "Причина сбоя" || s.title == "Автопочинка · Серверы")
+                        {
+                            ui.add_space(8.);
+                            let c = chrome::colors();
+                            egui::Frame::new()
+                                .fill(c.error.gamma_multiply(0.10))
+                                .stroke(egui::Stroke::new(1_f32, c.error.gamma_multiply(0.45)))
+                                .corner_radius(8)
+                                .inner_margin(egui::Margin::symmetric(12, 9))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.label(
+                                        egui::RichText::new(cause.title)
+                                            .font(chrome::bold(ui, 13.))
+                                            .color(c.error),
+                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(&cause.message).color(c.text),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
+                        }
                         ui.add_space(10.);
                         ui.separator();
                         ui.add_space(6.);
-                        let report = &result.report;
                         egui::Grid::new(("network-checklist", serial))
                             .num_columns(2)
                             .spacing([16., 6.])
                             .show(ui, |ui| {
                                 for step in &report.steps {
+                                    if step.title == "Причина сбоя" {
+                                        continue;
+                                    }
                                     chrome::status_pill(
                                         ui,
                                         step.title,

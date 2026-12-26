@@ -161,12 +161,21 @@ fn clean_meta(value: Option<&str>) -> String {
 }
 
 fn json_body(bytes: &[u8]) -> &[u8] {
-    if bytes.starts_with(b"HTTP/") {
-        if let Some(pos) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
-            return &bytes[pos + 4..];
+    if let Some(http_pos) = bytes.windows(5).position(|w| w == b"HTTP/") {
+        let rest = &bytes[http_pos..];
+        if let Some(pos) = rest.windows(4).position(|w| w == b"\r\n\r\n") {
+            return &rest[pos + 4..];
         }
-        if let Some(pos) = bytes.windows(2).position(|w| w == b"\n\n") {
-            return &bytes[pos + 2..];
+        if let Some(pos) = rest.windows(2).position(|w| w == b"\n\n") {
+            return &rest[pos + 2..];
+        }
+    }
+    if let (Some(start), Some(end)) = (
+        bytes.iter().position(|&b| b == b'{'),
+        bytes.iter().rposition(|&b| b == b'}'),
+    ) {
+        if start < end {
+            return &bytes[start..=end];
         }
     }
     bytes

@@ -432,6 +432,67 @@ pub(super) fn run(
                     Level::Ok,
                     "Сеть восстановлена и готова к сценариям.",
                 );
+            } else {
+                // Явный диагноз: проблема на стороне телефона или на стороне серверов/прокси пользователя
+                let diagnosis = if report.mode.is_empty() {
+                    Some(
+                        "Для телефона не настроена привязка. Нажмите «Настроить…» и выберите каскад или «Без прокси (напрямую)»."
+                            .to_owned(),
+                    )
+                } else if report.wifi_connected == Some(false) {
+                    Some(
+                        "Ошибка на телефоне: выключен Wi-Fi. Включите Wi-Fi на телефоне и повторите."
+                            .to_owned(),
+                    )
+                } else if report.country_mismatch && report.confirmed_ip.is_some() {
+                    Some(format!(
+                        "Неверная страна выхода: получена {}, а в привязке требуется {}. Причина на стороне прокси/каскада — выберите каскад нужной страны или замените прокси.",
+                        report.exit_cc, report.expected_country
+                    ))
+                } else if report.mode == "http_proxy" && report.confirmed_ip.is_none() {
+                    let proxy_dead = network_profile::load(&path, serial).ok().and_then(|p| {
+                        let (h, pt) = p.endpoint.rsplit_once(':')?;
+                        let port = pt.parse::<i64>().ok()?;
+                        super::network::measure_node(h, port).err()
+                    });
+                    if let Some(reason) = proxy_dead {
+                        Some(format!(
+                            "Ошибка на стороне прокси (не телефона): прокси не отвечает по TCP ({reason}). Возможно, прокси не оплачен, отключён или сменился адрес."
+                        ))
+                    } else {
+                        Some(
+                            "Ошибка на стороне прокси: сервер прокси отвечает, но не пропускает трафик. Проверьте оплату прокси, авторизацию или блокировку IP у провайдера."
+                                .to_owned(),
+                        )
+                    }
+                } else if report.mode == "vless_cascade" && report.confirmed_ip.is_none() {
+                    if report.needs_v2box_connect {
+                        Some(
+                            "Не удалось автоматически включить V2Box. Если на экране телефона появился системный запрос разрешения VPN — нажмите «ОК» и повторите."
+                                .to_owned(),
+                        )
+                    } else {
+                        Some(
+                            "Телефон и серверы каскада отвечают, но трафик не выходит в интернет через туннель. Причина на вашей стороне (сервер/прокси): возможно, конечный прокси не оплачен или отключён, неверен UUID/ключ в Xray или заблокирован выходной IP."
+                                .to_owned(),
+                        )
+                    }
+                } else if report.mode == "direct" && report.needs_v2box_disconnect {
+                    Some(
+                        "На телефоне всё ещё активен сторонний VPN. Отключите его вручную в настройках Android."
+                            .to_owned(),
+                    )
+                } else if report.mode == "direct" && report.confirmed_ip.is_none() {
+                    Some(
+                        "Нет выхода в интернет через домашний Wi-Fi. Проверьте роутер и оплату интернета."
+                            .to_owned(),
+                    )
+                } else {
+                    None
+                };
+                if let Some(reason) = diagnosis {
+                    report.add("Причина сбоя", Level::Error, reason);
+                }
             }
             Ok(report)
         }

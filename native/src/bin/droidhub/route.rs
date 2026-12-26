@@ -880,7 +880,7 @@ WifiInfo: SSID: "Private", BSSID: aa:bb:cc:dd:ee:ff"#;
 
     #[test]
     fn external_parses_http_wrapped_ip_api_and_v2box_is_ok_when_verified() {
-        let http_reply = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"status\":\"success\",\"country\":\"Germany\",\"countryCode\":\"DE\",\"city\":\"Frankfurt am Main\",\"isp\":\"1&1 Versatel GmbH\",\"query\":\"23.27.67.164\"}";
+        let http_reply = b"/system/bin/sh: curl: inaccessible or not found\nHTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"status\":\"success\",\"country\":\"Germany\",\"countryCode\":\"DE\",\"city\":\"Frankfurt am Main\",\"isp\":\"1&1 Versatel GmbH\",\"query\":\"23.27.67.164\"}";
         let exit = external(http_reply).unwrap();
         assert_eq!(exit.ip.to_string(), "23.27.67.164");
         assert_eq!(exit.cc, "DE");
