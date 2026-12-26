@@ -614,9 +614,7 @@ fn initial_time(plan: &PlanRecord) -> String {
 
 fn next_label(plan: &PlanRecord, now: DateTime<Local>) -> String {
     if plan.run_mode == "continuous" {
-        if !plan.current_activity.trim().is_empty()
-            && (plan.current_activity.contains("сон") || plan.current_activity.contains("Пауза"))
-        {
+        if !plan.current_activity.trim().is_empty() {
             return plan.current_activity.clone();
         }
         if let Ok(at) = DateTime::parse_from_rfc3339(plan.next_wave_at.trim()) {
@@ -624,7 +622,7 @@ fn next_label(plan: &PlanRecord, now: DateTime<Local>) -> String {
             if at <= now {
                 return "Волна готова к запуску".into();
             }
-            return at.format("Следующая волна · %H:%M").to_string();
+            return at.format("После %H:%M").to_string();
         }
         return "24/7 автономный режим".into();
     }
@@ -736,29 +734,6 @@ impl WarmupPlansPanel {
                 if let Some(n) = duplicate_index(&self.rows, index) {
                     title.push_str(&format!("  #{n}"));
                 }
-                let is_continuous = plan.run_mode == "continuous";
-                let target_waves = droidhub_core::google_warmup_store::target_waves_for_day(
-                    current_day(plan),
-                    plan.target_days,
-                );
-                let today_str = now.date_naive().format("%Y-%m-%d").to_string();
-                let waves_done = if plan.waves_date == today_str {
-                    plan.waves_today
-                } else {
-                    0
-                };
-                let note = if status == Status::Usb {
-                    format!("По плану · {}", next_session_text(plan))
-                } else if is_continuous && !plan.current_activity.trim().is_empty() {
-                    format!(
-                        "24/7 · волна {waves_done}/{target_waves} · {}",
-                        plan.current_activity
-                    )
-                } else if is_continuous {
-                    format!("24/7 · волна {waves_done}/{target_waves}")
-                } else {
-                    format!("Последний сеанс · {}", last_session_text(plan))
-                };
                 Task {
                     target: Target {
                         key: Key::Plan(plan.account_entry_id.clone()),
@@ -766,10 +741,14 @@ impl WarmupPlansPanel {
                     },
                     name: device_name(plan, devices, alias),
                     title,
-                    note,
+                    note: if status == Status::Usb {
+                        format!("По плану · {}", next_session_text(plan))
+                    } else {
+                        format!("Последний сеанс · {}", last_session_text(plan))
+                    },
                     stage,
                     status,
-                    kind: if is_continuous {
+                    kind: if plan.run_mode == "continuous" {
                         super::catalog::ScenarioKind::Continuous
                     } else {
                         super::catalog::ScenarioKind::Scheduled
@@ -1096,29 +1075,11 @@ impl WarmupPlansPanel {
 
         match self.detail_tab {
             DetailTab::Steps => {
-                if !plan.action_log.is_empty() {
-                    ui.weak("Автономный журнал 24/7:");
-                    egui::ScrollArea::vertical()
-                        .id_salt(("warmup-action-log", &plan.account_entry_id))
-                        .max_height(150.)
-                        .show(ui, |ui| {
-                            for entry in plan.action_log.iter().rev().take(30) {
-                                let ts = format_timestamp(&entry.at).unwrap_or_default();
-                                ui.horizontal_wrapped(|ui| {
-                                    if !ts.is_empty() {
-                                        ui.weak(ts);
-                                    }
-                                    ui.label(&entry.text);
-                                });
-                            }
-                        });
-                    ui.add_space(6.);
-                }
                 render_step_timeline(
                     ui,
                     &status.events,
                     ("warmup-steps", &plan.account_entry_id),
-                    240.,
+                    280.,
                 );
             }
             DetailTab::Days => {
@@ -1152,68 +1113,19 @@ impl WarmupPlansPanel {
                 }
             }
             DetailTab::Control => {
-                let is_continuous = plan.run_mode == "continuous";
-                let target_waves = droidhub_core::google_warmup_store::target_waves_for_day(
-                    current_day(&plan),
-                    plan.target_days,
-                );
-                let waves_done = if plan.waves_date == today {
-                    plan.waves_today
-                } else {
-                    0
-                };
-                ui.horizontal_wrapped(|ui| {
-                    let mode_label = if is_continuous {
-                        "Режим: Постоянный 24/7"
-                    } else {
-                        "Режим: Гибридный (по дням)"
-                    };
-                    ui.strong(mode_label);
-                    let toggle_label = if is_continuous {
-                        "Переключить в гибридный"
-                    } else {
-                        "Включить 24/7"
-                    };
-                    let next_mode = if is_continuous {
-                        "hybrid"
-                    } else {
-                        "continuous"
-                    };
-                    if ui.small_button(toggle_label).clicked() {
-                        match PlanStore::new(&self.plans_path)
-                            .apply_change(&plan, PlanChange::RunMode(next_mode.into()))
-                        {
-                            Ok(()) => {
-                                self.set_error("");
-                                self.refresh();
-                            }
-                            Err(message) => self.set_error(message),
-                        }
-                    }
-                });
-                if is_continuous {
-                    ui.label(format!("Волны сегодня: {waves_done} из {target_waves}"));
-                    if !plan.current_activity.trim().is_empty() {
-                        ui.label(format!("Сейчас: {}", plan.current_activity));
-                    }
-                    ui.weak("Telegram-команды: /status, /pause, /resume, /stop, /region");
-                }
                 ui.label(format!("Последний сеанс: {}", last_session_text(&plan)));
                 ui.horizontal_wrapped(|ui| {
                     let next_text = if paused {
                         "На паузе".to_owned()
                     } else if plan.pause_after {
                         "Пауза после сеанса".to_owned()
-                    } else if is_continuous {
-                        next_label(&plan, Local::now())
                     } else if !plan.auto_continue {
                         "Только вручную".to_owned()
                     } else {
                         next_session_text(&plan)
                     };
                     ui.label(format!("Следующий сеанс: {next_text}"));
-                    if !is_continuous
-                        && plan.auto_continue
+                    if plan.auto_continue
                         && !paused
                         && self
                             .editing_time
@@ -1280,14 +1192,9 @@ impl WarmupPlansPanel {
                         && (plan.run_mode == "continuous" || !done_today)
                         && self.status_error.is_none()
                         && ready;
-                    let run_label = if plan.run_mode == "continuous" {
-                        "Запустить волну"
-                    } else {
-                        "Запустить день"
-                    };
                     if !live
                         && ui
-                            .add_enabled(can_run, chrome::primary(run_label))
+                            .add_enabled(can_run, chrome::primary("Запустить день"))
                             .clicked()
                     {
                         action = Some(PlanAction::RunDay {

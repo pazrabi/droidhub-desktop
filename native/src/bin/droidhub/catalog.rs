@@ -5,9 +5,9 @@ use serde_json::Value;
 /// Все сценарии подключаются к одному из этих трёх режимов, а не наоборот.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum ScenarioKind {
-    /// Непрерывная автономная работа 24/7 (7, 15 или 30 дней) с живой историей действий и управлением из панели/Telegram.
+    /// Непрерывная работа (например, 7 дней подряд) с живой историей действий в панели.
     Continuous,
-    /// Гибридные планы с ежедневными сеансами по расписанию или вручную и паузой по дням.
+    /// Фоновые/ежедневные планы с расписанием, паузой и управлением по дням.
     Scheduled,
     /// Разовые задачи до положительного или отрицательного результата.
     OneShot,
@@ -16,8 +16,7 @@ pub(super) enum ScenarioKind {
 impl ScenarioKind {
     pub(super) fn for_scenario(id: &str) -> Self {
         match id {
-            "google_warmup" => Self::Continuous,
-            "account_warmup" => Self::Scheduled,
+            "google_warmup" | "account_warmup" => Self::Continuous,
             _ => Self::OneShot,
         }
     }
@@ -25,7 +24,7 @@ impl ScenarioKind {
     pub(super) fn badge(self) -> &'static str {
         match self {
             Self::Continuous => "Постоянный",
-            Self::Scheduled => "Гибридный",
+            Self::Scheduled => "Фоновый",
             Self::OneShot => "Разовый",
         }
     }
@@ -33,15 +32,15 @@ impl ScenarioKind {
     pub(super) fn section_title(self) -> &'static str {
         match self {
             Self::Continuous => "Постоянные",
-            Self::Scheduled => "Гибридные",
+            Self::Scheduled => "Фоновые",
             Self::OneShot => "Разовые",
         }
     }
 
     pub(super) fn section_subtitle(self) -> &'static str {
         match self {
-            Self::Continuous => "Автономная работа 24/7 с волнами, сном и управлением из Telegram.",
-            Self::Scheduled => "Ежедневные сеансы по расписанию или вручную с паузой.",
+            Self::Continuous => "Непрерывная работа с историей действий.",
+            Self::Scheduled => "Ежедневные сеансы с расписанием и паузой.",
             Self::OneShot => "Один запуск до получения результата.",
         }
     }
@@ -78,8 +77,8 @@ impl ModeFilter {
     pub(super) fn picker(ui: &mut egui::Ui, current: &mut Self) {
         let options = [
             (Self::All, "Все режимы"),
-            (Self::Continuous, ScenarioKind::Continuous.section_title()),
             (Self::Scheduled, ScenarioKind::Scheduled.section_title()),
+            (Self::Continuous, ScenarioKind::Continuous.section_title()),
             (Self::OneShot, ScenarioKind::OneShot.section_title()),
         ];
         let name = options
@@ -105,8 +104,8 @@ impl ModeFilter {
                 }
                 let description = match value {
                     Self::All => "Показать все режимы",
-                    Self::Continuous => ScenarioKind::Continuous.section_subtitle(),
                     Self::Scheduled => ScenarioKind::Scheduled.section_subtitle(),
+                    Self::Continuous => ScenarioKind::Continuous.section_subtitle(),
                     Self::OneShot => ScenarioKind::OneShot.section_subtitle(),
                 };
                 r.on_hover_text(description);
@@ -118,11 +117,11 @@ impl ModeFilter {
 pub(super) const MAIN: [(&str, &str); 6] = [
     (
         "google_warmup",
-        "Постоянный прогрев 24/7 на 7, 15 или 30 дней: волны, сон по гео, самовосстановление, проверка региона и Telegram-команды.",
+        "Автономный постоянный прогрев 24/7 на 7–30 дней: волны, сон по гео, контроль региона и управление из Telegram.",
     ),
     (
         "account_warmup",
-        "Гибридный сеанс активности в браузере или приложении по расписанию или вручную с историей действий.",
+        "Длительный непрерывный сеанс активности в браузере или приложении с историей действий в панели.",
     ),
     (
         "full_diagnostics",
@@ -288,8 +287,8 @@ fn paint_scenario_icon(ui: &egui::Ui, rect: egui::Rect, key: &str, color: egui::
 
 fn short_description(key: &str) -> &'static str {
     match key {
-        "google_warmup" => "Постоянный 24/7 или гибридный режим с контролем региона.",
-        "account_warmup" => "Гибридные сеансы в браузере или приложении.",
+        "google_warmup" => "Постоянный 24/7 прогрев с контролем региона.",
+        "account_warmup" => "Циклы в браузере или приложении.",
         "full_diagnostics" => "Связь, экран, батарея, память и сеть.",
         "google_region_check" => "Сверка страны аккаунта с выбранной.",
         "phone_geo_setup" => "Язык и часовой пояс Android.",

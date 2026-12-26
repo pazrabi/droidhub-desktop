@@ -582,20 +582,20 @@ fn compact_layout_shows_more_scripts_without_hiding_actions() {
 }
 
 #[test]
-fn three_scenario_modes_match_google_continuous_and_hybrid_labels() {
+fn google_warmup_maps_to_existing_continuous_mode_without_renaming_ui() {
     assert_eq!(
         ScenarioKind::for_scenario("google_warmup"),
         ScenarioKind::Continuous
     );
     assert_eq!(
         ScenarioKind::for_scenario("account_warmup"),
-        ScenarioKind::Scheduled
+        ScenarioKind::Continuous
     );
     assert_eq!(
         ScenarioKind::for_scenario("full_diagnostics"),
         ScenarioKind::OneShot
     );
     assert_eq!(ScenarioKind::Continuous.section_title(), "Постоянные");
-    assert_eq!(ScenarioKind::Scheduled.section_title(), "Гибридные");
+    assert_eq!(ScenarioKind::Scheduled.section_title(), "Фоновые");
     assert_eq!(ScenarioKind::OneShot.section_title(), "Разовые");
 }
