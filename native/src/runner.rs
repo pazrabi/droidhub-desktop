@@ -863,7 +863,7 @@ pub(crate) fn worker(path: PathBuf, source: impl Read, mut out: impl Write) -> R
                     }
                 };
                 let interrupted = || failed.get() || stop();
-                let result = if matches!(name, "phone_diagnostics" | "full_diagnostics") {
+                let mut result = if matches!(name, "phone_diagnostics" | "full_diagnostics") {
                     crate::phone::run_observed(
                         name,
                         serial,
@@ -875,6 +875,15 @@ pub(crate) fn worker(path: PathBuf, source: impl Read, mut out: impl Write) -> R
                 } else {
                     diagnostics::run_observed(name, serial, params, probe, interrupted, &mut notify)
                 };
+                if name == "full_diagnostics" && !stop() {
+                    run_extra_full_diagnostics(
+                        &mut result,
+                        serial,
+                        &path.with_file_name("device-input"),
+                        &probe,
+                        &mut notify,
+                    );
+                }
                 if let Some(e) = error {
                     return Err(e);
                 }
@@ -1486,6 +1495,203 @@ fn process_death_releases_only_the_interrupted_reservation() {
 
 // A low battery verdict does not imply loss of the USB transport. As in
 // the desktop runner, only reach the optional control step after all probes.
+fn append_diag_step(
+    result: &mut Value,
+    notify: &mut dyn FnMut(&Value),
+    entry: Value,
+    fatal_code: Option<&'static str>,
+) {
+    let step_id = entry["id"].as_str().unwrap_or_default().to_owned();
+    notify(&entry);
+    if let Some(steps) = result["steps"].as_array_mut() {
+        steps.push(entry);
+    }
+    if let Some(code) = fatal_code {
+        if result["status"] == "succeeded" {
+            result["status"] = json!("failed");
+            result["step"] = json!(step_id);
+            result["code"] = json!(code);
+        }
+    } else if result["status"] == "succeeded" {
+        result["last_ok_step"] = json!(step_id);
+    }
+}
+
+fn run_extra_full_diagnostics(
+    result: &mut Value,
+    serial: &str,
+    input_dir: &Path,
+    probe: &impl Fn(&str) -> std::result::Result<Vec<u8>, &'static str>,
+    notify: &mut dyn FnMut(&Value),
+) {
+    if !control_allowed(result) {
+        return;
+    }
+    // 1. Screen awake & lockscreen check (read-only)
+    if let Ok(power_raw) = probe("power") {
+        let power = String::from_utf8_lossy(&power_raw);
+        let awake = power.lines().any(|l| l.trim() == "mWakefulness=Awake");
+        let locked = probe("focus").ok().is_some_and(|raw| {
+            let txt = String::from_utf8_lossy(&raw);
+            txt.contains("isKeyguardShowing=true")
+                || txt.contains("mShowingLockscreen=true")
+                || txt.contains("mDreamingLockscreen=true")
+        });
+        let (status, code, summary) = if !awake {
+            ("failed", Some("SCREEN_ASLEEP"), "Экран выключен (спит)")
+        } else if locked {
+            ("failed", Some("SCREEN_LOCKED"), "Экран заблокирован")
+        } else {
+            ("succeeded", None, "Экран активен, не заблокирован")
+        };
+        let mut entry = json!({"id": "screen", "status": status, "summary": summary});
+        if let Some(c) = code {
+            entry["code"] = json!(c);
+        }
+        append_diag_step(result, notify, entry, code);
+    }
+
+    // 2. Environment (timezone, locale, 12/24h format) — read-only
+    if let Ok(env_raw) = probe("env_info") {
+        let txt = String::from_utf8_lossy(&env_raw);
+        let mut tz = "";
+        let mut loc = "";
+        let mut rloc = "";
+        let mut fmt = "";
+        for line in txt.lines() {
+            let line = line.trim();
+            if let Some(v) = line.strip_prefix("tz=") {
+                tz = v.trim();
+            } else if let Some(v) = line.strip_prefix("loc=") {
+                loc = v.trim();
+            } else if let Some(v) = line.strip_prefix("rloc=") {
+                rloc = v.trim();
+            } else if let Some(v) = line.strip_prefix("fmt=") {
+                fmt = v.trim();
+            }
+        }
+        let eff_loc = if !loc.is_empty() { loc } else { rloc };
+        let fmt_label = match fmt {
+            "24" => "24ч",
+            "12" => "12ч",
+            _ => "авто",
+        };
+        let summary = format!(
+            "{} · {} · {fmt_label}",
+            if tz.is_empty() { "—" } else { tz },
+            if eff_loc.is_empty() { "—" } else { eff_loc }
+        );
+        append_diag_step(
+            result,
+            notify,
+            json!({"id": "env_info", "status": "succeeded", "summary": summary}),
+            None,
+        );
+    }
+
+    // 3. Proxy & private DNS summary (read-only, no addresses leaked)
+    if let Ok(proxy_raw) = probe("proxy_settings") {
+        let lines: Vec<String> = String::from_utf8_lossy(&proxy_raw)
+            .lines()
+            .map(|l| l.trim().to_owned())
+            .collect();
+        let is_set = |i: usize| {
+            lines
+                .get(i)
+                .is_some_and(|v| !matches!(v.as_str(), "" | "null" | ":0"))
+        };
+        let pac_on = is_set(0);
+        let proxy_on = is_set(1) || is_set(2);
+        let dns_mode = lines.get(5).map(String::as_str).unwrap_or("—");
+        let dns_label = match dns_mode {
+            "hostname" => "частный DNS: вручную",
+            "opportunistic" => "частный DNS: авто",
+            "off" => "частный DNS: выкл.",
+            _ => "частный DNS: —",
+        };
+        let summary = format!(
+            "Прокси: {} · PAC: {} · {dns_label}",
+            if proxy_on { "вкл." } else { "выкл." },
+            if pac_on { "вкл." } else { "выкл." }
+        );
+        append_diag_step(
+            result,
+            notify,
+            json!({"id": "proxy_detail", "status": "succeeded", "summary": summary}),
+            None,
+        );
+    }
+
+    // 4. USB input queue state (read-only)
+    match crate::input::pending(input_dir, serial) {
+        Ok(None) => append_diag_step(
+            result,
+            notify,
+            json!({
+                "id": "usb_input",
+                "status": "succeeded",
+                "summary": "Очередь ввода свободна"
+            }),
+            None,
+        ),
+        Ok(Some(_)) => append_diag_step(
+            result,
+            notify,
+            json!({
+                "id": "usb_input",
+                "status": "failed",
+                "code": "PENDING_USB_INPUT",
+                "summary": "Есть незавершённое действие на телефоне"
+            }),
+            Some("PENDING_USB_INPUT"),
+        ),
+        Err(_) => {}
+    }
+
+    // 5. Key apps availability (read-only, informational)
+    if let Ok(apps_raw) = probe("key_apps") {
+        let txt = String::from_utf8_lossy(&apps_raw);
+        let installed = |pkg: &str| {
+            txt.lines()
+                .any(|l| l.trim().strip_prefix("package:") == Some(pkg))
+        };
+        let list = [
+            ("com.android.chrome", "Chrome"),
+            ("com.google.android.youtube", "YouTube"),
+            ("com.google.android.gm", "Gmail"),
+            ("com.android.vending", "Play Store"),
+        ];
+        let mut present = Vec::new();
+        let mut missing = Vec::new();
+        for (pkg, label) in list {
+            if installed(pkg) {
+                present.push(label);
+            } else {
+                missing.push(label);
+            }
+        }
+        let summary = if missing.is_empty() {
+            format!("Все установлены: {}", present.join(", "))
+        } else {
+            format!(
+                "Есть: {} · нет: {}",
+                if present.is_empty() {
+                    "—".to_owned()
+                } else {
+                    present.join(", ")
+                },
+                missing.join(", ")
+            )
+        };
+        append_diag_step(
+            result,
+            notify,
+            json!({"id": "key_apps", "status": "succeeded", "summary": summary}),
+            None,
+        );
+    }
+}
+
 fn control_allowed(result: &Value) -> bool {
     matches!(result["status"].as_str(), Some("succeeded" | "failed"))
         && result["steps"]
@@ -1834,4 +2040,89 @@ fn launch_app_command_prefers_resolve_activity_with_monkey_fallback() {
     assert!(cmd.contains("cmd package resolve-activity"));
     assert!(cmd.contains("am start -n"));
     assert!(cmd.contains("monkey -p com.google.android.youtube"));
+}
+
+#[test]
+fn extra_full_diagnostics_checks_screen_env_proxy_input_and_apps() {
+    let dir = tempfile::tempdir().unwrap();
+    let input_dir = dir.path().join("device-input");
+    let mut result = json!({
+        "status": "succeeded",
+        "step": "hardware",
+        "last_ok_step": "hardware",
+        "code": null,
+        "safe_retry": true,
+        "steps": [{"id": "hardware", "status": "succeeded"}]
+    });
+    let mut events = Vec::new();
+    run_extra_full_diagnostics(
+        &mut result,
+        "DEV1",
+        &input_dir,
+        &|step| match step {
+            "power" => Ok(b"mWakefulness=Awake\n".to_vec()),
+            "focus" => Ok(b"isKeyguardShowing=true\n".to_vec()),
+            "env_info" => Ok(b"tz=Europe/Berlin\nloc=de-DE\nrloc=en-US\nfmt=24\n".to_vec()),
+            "proxy_settings" => Ok(b"null\n:0\nnull\nnull\nnull\nopportunistic\n".to_vec()),
+            "key_apps" => {
+                Ok(b"package:com.android.chrome\npackage:com.google.android.youtube\n".to_vec())
+            }
+            _ => Err("PROBE_FAILED"),
+        },
+        &mut |e| events.push(e.clone()),
+    );
+    assert_eq!(result["status"], "failed");
+    assert_eq!(result["code"], "SCREEN_LOCKED");
+    assert_eq!(result["step"], "screen");
+    let ids: Vec<&str> = events.iter().filter_map(|e| e["id"].as_str()).collect();
+    assert_eq!(
+        ids,
+        vec![
+            "screen",
+            "env_info",
+            "proxy_detail",
+            "usb_input",
+            "key_apps"
+        ]
+    );
+    assert!(events[1]["summary"]
+        .as_str()
+        .unwrap()
+        .contains("Europe/Berlin"));
+    assert!(events[2]["summary"]
+        .as_str()
+        .unwrap()
+        .contains("частный DNS: авто"));
+    assert!(events[3]["status"] == "succeeded");
+    assert!(events[4]["summary"].as_str().unwrap().contains("Chrome"));
+    assert!(events[4]["summary"].as_str().unwrap().contains("Gmail"));
+}
+
+#[test]
+fn phone_diagnostics_flags_low_storage_and_memory() {
+    let value = crate::phone::run(
+        "full_diagnostics",
+        "DEV1",
+        &json!({"min_battery": 10}),
+        |step| {
+            match step {
+            "transport" => Ok(vec![]),
+            "android_version" => Ok(b"13\n".to_vec()),
+            "boot" => Ok(b"1\n".to_vec()),
+            "battery" => Ok(b"level: 80\nhealth: 2\ntemperature: 280\nstatus: 3\n".to_vec()),
+            "storage" => Ok(b"Filesystem 1K-blocks Used Available Use% Mounted on\n/dev/dm-0 10485760 9961472 524288 95% /data\n".to_vec()),
+            "memory" => Ok(b"MemTotal: 2097152 kB\nMemAvailable: 102400 kB\n".to_vec()),
+            "network" => Err("PROBE_FAILED"),
+            "frame" => Err("INVALID_FRAME"),
+            "hardware" => Err("PROBE_FAILED"),
+            _ => Err("PROBE_FAILED"),
+        }
+        },
+        || false,
+    );
+    assert_eq!(value["status"], "failed");
+    assert_eq!(value["code"], "STORAGE_LOW");
+    let steps = value["steps"].as_array().unwrap();
+    let mem = steps.iter().find(|s| s["id"] == "memory").unwrap();
+    assert_eq!(mem["code"], "MEMORY_LOW");
 }

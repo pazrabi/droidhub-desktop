@@ -125,7 +125,7 @@ pub(super) const MAIN: [(&str, &str); 6] = [
     ),
     (
         "full_diagnostics",
-        "Разовая проверка подключения, экрана, батареи, памяти и сети до итогового отчёта.",
+        "Единая диагностика: USB, ОС, батарея, память, диск, экран, блокировка, сеть, окружение, приложения и очередь ввода.",
     ),
     (
         "google_region_check",
@@ -289,7 +289,7 @@ fn short_description(key: &str) -> &'static str {
     match key {
         "google_warmup" => "Постоянный 24/7 прогрев с контролем региона.",
         "account_warmup" => "Циклы в браузере или приложении.",
-        "full_diagnostics" => "Связь, экран, батарея, память и сеть.",
+        "full_diagnostics" => "USB, экран, батарея, диск, RAM, сеть, окружение и приложения.",
         "google_region_check" => "Сверка страны аккаунта с выбранной.",
         "phone_geo_setup" => "Язык и часовой пояс Android.",
         "package_check" => "Установлен ли нужный пакет Android.",
@@ -375,6 +375,13 @@ pub(super) fn show(
         .enumerate()
         .filter_map(|(i, s)| {
             let id = s["id"].as_str()?;
+            // Duplicate legacy diagnostic cards are merged into `full_diagnostics`.
+            if matches!(
+                id,
+                "readiness" | "usb_diagnostics" | "phone_diagnostics" | "settings_check"
+            ) {
+                return None;
+            }
             (!MAIN.iter().any(|(key, _)| *key == id) && accepts(s)).then_some((id, Card::Run(i)))
         })
         .collect();
@@ -612,7 +619,14 @@ fn catalog_search_includes_hidden_checks_and_enter_only_opens_matches() {
     let data = serde_json::from_str::<Value>(include_str!("../../../scenarios.json")).unwrap();
     let scenarios = data["scenarios"].as_array().unwrap();
     for (query, expected) in [
-        ("  ReAdInEsS ", Some(card(scenarios, "readiness"))),
+        ("  ReAdInEsS ", None),
+        ("usb_diagnostics", None),
+        ("phone_diagnostics", None),
+        ("settings_check", None),
+        (
+            "full_diagnostics",
+            Some(card(scenarios, "full_diagnostics")),
+        ),
         ("несуществующий сценарий", None),
     ] {
         let mut query = query.to_string();

@@ -645,7 +645,7 @@ impl Actions {
                     &["strict_env", "tg_notify"],
                 ),
                 Some("account_warmup") => (&["platform", "duration_cycles"], &["required_country"]),
-                Some("full_diagnostics") => (&[], &["min_battery", "check_control"]),
+                Some("full_diagnostics") => (&["min_battery", "check_control"], &[]),
                 Some("phone_geo_setup") => (&["region"], &["check_network"]),
                 Some("usb_diagnostics") => (&["check_frame"], &[]),
                 Some("readiness") => (&["min_battery"], &[]),

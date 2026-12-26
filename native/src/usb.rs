@@ -122,6 +122,8 @@ impl<'a> Device<'a> {
             }
             "power" => "exec:dumpsys power".into(),
             "focus" => "exec:dumpsys window displays".into(),
+            "env_info" => "exec:echo tz=$(getprop persist.sys.timezone); echo loc=$(getprop persist.sys.locale); echo rloc=$(getprop ro.product.locale); echo fmt=$(settings get system time_12_24)".into(),
+            "key_apps" => "exec:pm list packages --user 0".into(),
             "hardware" => "exec:pm list features".into(),
             "battery" => "exec:dumpsys battery".into(),
             "frame" => "exec:screencap -p".into(),

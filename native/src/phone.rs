@@ -38,6 +38,8 @@ pub const BATTERY_LOW: &str = "BATTERY_LOW";
 pub const BOOT_INCOMPLETE: &str = "BOOT_INCOMPLETE";
 pub const BATTERY_UNHEALTHY: &str = "BATTERY_UNHEALTHY";
 pub const NO_DEFAULT_NETWORK: &str = "NO_DEFAULT_NETWORK";
+pub const STORAGE_LOW: &str = "STORAGE_LOW";
+pub const MEMORY_LOW: &str = "MEMORY_LOW";
 
 /// Step identifiers.
 pub const STEP_TRANSPORT: &str = "transport";
@@ -87,7 +89,7 @@ const OPTIONAL_STEPS: [&str; 2] = [STEP_NETWORK, STEP_HARDWARE];
 const TRANSPORT_ERRORS: [&str; 3] = [USB_DISCONNECTED, USB_SESSION_CHANGED, ADB_UNAUTHORIZED];
 
 /// Codes a probe may report; anything else degrades to `PROBE_FAILED`.
-const ERROR_CODES: [&str; 10] = [
+const ERROR_CODES: [&str; 12] = [
     USB_DISCONNECTED,
     USB_SESSION_CHANGED,
     ADB_UNAUTHORIZED,
@@ -98,6 +100,8 @@ const ERROR_CODES: [&str; 10] = [
     BATTERY_UNHEALTHY,
     NO_DEFAULT_NETWORK,
     BATTERY_LOW,
+    STORAGE_LOW,
+    MEMORY_LOW,
 ];
 
 /// Default `full_diagnostics` threshold, matching the scenario registry.
@@ -149,11 +153,25 @@ pub(crate) fn run_observed(
     }
     match scenario {
         PHONE_DIAGNOSTICS => match min_battery_param(params, None) {
-            Ok(min_battery) => run_checks(serial, min_battery, &mut probe, &mut cancelled, notify),
+            Ok(min_battery) => run_checks(
+                serial,
+                min_battery,
+                false,
+                &mut probe,
+                &mut cancelled,
+                notify,
+            ),
             Err(message) => error(message),
         },
         FULL_DIAGNOSTICS => match min_battery_param(params, Some(DEFAULT_MIN_BATTERY)) {
-            Ok(min_battery) => run_checks(serial, min_battery, &mut probe, &mut cancelled, notify),
+            Ok(min_battery) => run_checks(
+                serial,
+                min_battery,
+                true,
+                &mut probe,
+                &mut cancelled,
+                notify,
+            ),
             Err(message) => error(message),
         },
         _ => error("unknown scenario"),
@@ -220,6 +238,7 @@ fn result(
 fn run_checks(
     device_id: &str,
     min_battery: Option<u8>,
+    check_resources: bool,
     probe: &mut impl FnMut(&str) -> Result<Vec<u8>, &'static str>,
     cancelled: &mut impl FnMut() -> bool,
     notify: &mut dyn FnMut(&Value),
@@ -286,8 +305,10 @@ fn run_checks(
             }
             STEP_BOOT => probe(PROBE_BOOT).and_then(|raw| check_boot(&raw)),
             STEP_BATTERY => probe(PROBE_BATTERY).and_then(|raw| check_battery(&raw)),
-            STEP_STORAGE => probe(PROBE_STORAGE).and_then(|raw| check_storage(&raw)),
-            STEP_MEMORY => probe(PROBE_MEMORY).and_then(|raw| check_memory(&raw)),
+            STEP_STORAGE => {
+                probe(PROBE_STORAGE).and_then(|raw| check_storage(&raw, check_resources))
+            }
+            STEP_MEMORY => probe(PROBE_MEMORY).and_then(|raw| check_memory(&raw, check_resources)),
             STEP_NETWORK => probe(PROBE_NETWORK).and_then(|raw| {
                 let proxy = match probe("proxy") {
                     Ok(v) => Some(!matches!(
@@ -592,23 +613,33 @@ fn parse_battery_level(text: &str) -> Option<u8> {
 }
 
 /// `df -k /data` -> total and free bytes of the `/data` filesystem.
-fn check_storage(raw: &[u8]) -> StepOutcome {
+const MIN_STORAGE_FREE_BYTES: u64 = 1024 * 1024 * 1024; // 1 GiB
+const MIN_MEMORY_AVAILABLE_BYTES: u64 = 200 * 1024 * 1024; // 200 MiB
+
+fn check_storage(raw: &[u8], check_threshold: bool) -> StepOutcome {
     let text = String::from_utf8_lossy(raw);
     let (total_bytes, free_bytes) = parse_storage(&text)?;
+    let low = check_threshold && free_bytes < MIN_STORAGE_FREE_BYTES;
+    let summary = if low {
+        format!(
+            "Мало места: {:.1} из {:.1} ГиБ (минимум 1.0 ГиБ)",
+            free_bytes as f64 / GIB,
+            total_bytes as f64 / GIB
+        )
+    } else {
+        format!(
+            "Доступно {:.1} из {:.1} ГиБ",
+            free_bytes as f64 / GIB,
+            total_bytes as f64 / GIB
+        )
+    };
     Ok((
         fields(&[
             ("total_bytes", json!(total_bytes)),
             ("free_bytes", json!(free_bytes)),
-            (
-                "summary",
-                json!(format!(
-                    "Доступно {:.1} из {:.1} ГиБ",
-                    free_bytes as f64 / GIB,
-                    total_bytes as f64 / GIB
-                )),
-            ),
+            ("summary", json!(summary)),
         ]),
-        None,
+        low.then_some(STORAGE_LOW),
     ))
 }
 
@@ -648,23 +679,30 @@ fn parse_kilobytes(token: &str) -> Result<u64, &'static str> {
 }
 
 /// `/proc/meminfo` -> total and available bytes.
-fn check_memory(raw: &[u8]) -> StepOutcome {
+fn check_memory(raw: &[u8], check_threshold: bool) -> StepOutcome {
     let text = String::from_utf8_lossy(raw);
     let (total_bytes, available_bytes) = parse_memory(&text)?;
+    let low = check_threshold && available_bytes < MIN_MEMORY_AVAILABLE_BYTES;
+    let summary = if low {
+        format!(
+            "Мало памяти: {:.0} МиБ из {:.1} ГиБ (минимум 200 МиБ)",
+            available_bytes as f64 / (1024.0 * 1024.0),
+            total_bytes as f64 / GIB
+        )
+    } else {
+        format!(
+            "Доступно {:.1} из {:.1} ГиБ",
+            available_bytes as f64 / GIB,
+            total_bytes as f64 / GIB
+        )
+    };
     Ok((
         fields(&[
             ("total_bytes", json!(total_bytes)),
             ("available_bytes", json!(available_bytes)),
-            (
-                "summary",
-                json!(format!(
-                    "Доступно {:.1} из {:.1} ГиБ",
-                    available_bytes as f64 / GIB,
-                    total_bytes as f64 / GIB
-                )),
-            ),
+            ("summary", json!(summary)),
         ]),
-        None,
+        low.then_some(MEMORY_LOW),
     ))
 }
 
