@@ -141,19 +141,70 @@ pub fn proxy(raw: &[u8]) -> Result<(Option<&str>, &str), &'static str> {
         Err(UNKNOWN)
     }
 }
-#[derive(PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Exit {
     pub ip: IpAddr,
     pub cc: String,
+    pub country_name: String,
+    pub city: String,
+    pub isp: String,
+    pub source: &'static str,
 }
+
+fn clean_meta(value: Option<&str>) -> String {
+    let raw = value.unwrap_or("").trim();
+    if raw.chars().count() > 80 || raw.chars().any(char::is_control) {
+        String::new()
+    } else {
+        raw.to_owned()
+    }
+}
+
+fn json_body(bytes: &[u8]) -> &[u8] {
+    if bytes.starts_with(b"HTTP/") {
+        if let Some(pos) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+            return &bytes[pos + 4..];
+        }
+        if let Some(pos) = bytes.windows(2).position(|w| w == b"\n\n") {
+            return &bytes[pos + 2..];
+        }
+    }
+    bytes
+}
+
 pub fn external(bytes: &[u8]) -> Result<Exit, &'static str> {
-    let bad = "Не удалось подтвердить IP и страну. Проверьте наличие curl на Android";
+    let bad = "Не удалось подтвердить внешний IP и страну с телефона";
     if bytes.len() > 16384 {
         return Err(bad);
     }
-    let data: Value = serde_json::from_slice(bytes).map_err(|_| bad)?;
-    let ip: IpAddr = data["ip"].as_str().ok_or(bad)?.parse().map_err(|_| bad)?;
-    let cc = data["country"].as_str().ok_or(bad)?.to_ascii_uppercase();
+    let body = json_body(bytes);
+    let data: Value = serde_json::from_slice(body).map_err(|_| bad)?;
+    let (ip_str, cc_str, country_name, city, isp, source) =
+        if let (Some(ip), Some(cc)) = (data["ip"].as_str(), data["country"].as_str()) {
+            (
+                ip,
+                cc,
+                String::new(),
+                clean_meta(data["city"].as_str()),
+                clean_meta(data["org"].as_str()),
+                "country-is",
+            )
+        } else if data["status"].as_str() == Some("success") {
+            let ip = data["query"].as_str().ok_or(bad)?;
+            let cc = data["countryCode"].as_str().ok_or(bad)?;
+            (
+                ip,
+                cc,
+                clean_meta(data["country"].as_str()),
+                clean_meta(data["city"].as_str()),
+                clean_meta(data["isp"].as_str()),
+                "ip-api",
+            )
+        } else {
+            return Err(bad);
+        };
+    let ip: IpAddr = ip_str.trim().parse().map_err(|_| bad)?;
+    let cc = cc_str.trim().to_ascii_uppercase();
     if cc.len() != 2
         || !cc.bytes().all(|b| b.is_ascii_uppercase())
         || ip.is_unspecified()
@@ -162,7 +213,14 @@ pub fn external(bytes: &[u8]) -> Result<Exit, &'static str> {
     {
         return Err(bad);
     }
-    Ok(Exit { ip, cc })
+    Ok(Exit {
+        ip,
+        cc,
+        country_name,
+        city,
+        isp,
+        source,
+    })
 }
 pub fn network_id(raw: &[u8]) -> Option<&str> {
     std::str::from_utf8(raw)

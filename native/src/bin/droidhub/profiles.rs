@@ -12,8 +12,11 @@ use rusqlite::{
 };
 use std::{
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const BUSY_TIMEOUT: Duration = Duration::from_millis(500);
@@ -187,6 +190,60 @@ impl Extra {
         Ok((template, notes))
     }
 }
+struct PingState {
+    cascade_id: String,
+    started: Instant,
+    entry: Option<super::network::Timing>,
+    exit: Option<super::network::Timing>,
+    rx: Option<
+        mpsc::Receiver<(
+            Option<super::network::Timing>,
+            Option<super::network::Timing>,
+        )>,
+    >,
+}
+
+impl PingState {
+    fn start(row: &Row) -> Self {
+        let entry_host = row.entry_host.clone();
+        let entry_port = row.entry_port;
+        let exit_host = row.exit_host.clone();
+        let exit_port = row.exit_port;
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let e1 = (!entry_host.trim().is_empty())
+                .then(|| super::network::measure_node(&entry_host, entry_port));
+            let e2 = (!exit_host.trim().is_empty())
+                .then(|| super::network::measure_node(&exit_host, exit_port));
+            let _ = tx.send((e1, e2));
+        });
+        Self {
+            cascade_id: row.id.clone(),
+            started: Instant::now(),
+            entry: None,
+            exit: None,
+            rx: Some(rx),
+        }
+    }
+
+    fn poll(&mut self) -> bool {
+        if let Some(rx) = &self.rx {
+            match rx.try_recv() {
+                Ok((entry, exit)) => {
+                    self.entry = entry;
+                    self.exit = exit;
+                    self.rx = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => return true,
+            }
+        }
+        false
+    }
+}
+
 #[derive(Default)]
 pub struct Profiles {
     demo: Option<Connection>,
@@ -199,6 +256,7 @@ pub struct Profiles {
     notice: Option<String>,
     draft: Option<Draft>,
     pending: Option<Pending>,
+    ping: Option<PingState>,
 }
 
 impl Profiles {
@@ -356,11 +414,6 @@ impl Profiles {
                 self.loaded = true;
             }
         }
-
-        ui.collapsing("Источник данных", |ui| {
-            ui.monospace(path.display().to_string());
-            ui.weak("Шаблоны и заметки скрыты. Запись только после подтверждения.");
-        });
         self.content(ui);
     }
 
@@ -393,6 +446,10 @@ impl Profiles {
     fn content(&mut self, ui: &mut egui::Ui) {
         let mut reload = false;
         let mut create = false;
+        let ping_busy = self.ping.as_mut().is_some_and(PingState::poll);
+        if ping_busy {
+            ui.ctx().request_repaint_after(Duration::from_millis(120));
+        }
         super::chrome::toolbar(ui, |ui| {
             if let Some(row) = self
                 .rows
@@ -418,6 +475,23 @@ impl Profiles {
                     self.draft = None;
                     self.notice = None;
                     self.error = None;
+                }
+                let has_hosts =
+                    !row.entry_host.trim().is_empty() || !row.exit_host.trim().is_empty();
+                if self.demo.is_none()
+                    && ui
+                        .add_enabled(
+                            has_hosts && !ping_busy,
+                            egui::Button::new(if ping_busy {
+                                "Проверка…"
+                            } else {
+                                "Проверить пинг"
+                            }),
+                        )
+                        .on_hover_text("Проверить TCP-доступность моста и выходного сервера")
+                        .clicked()
+                {
+                    self.ping = Some(PingState::start(&row));
                 }
                 if ui.add(super::chrome::destructive("Удалить")).clicked() {
                     self.pending = Some(Pending::Delete {
@@ -580,32 +654,96 @@ impl Profiles {
             return;
         };
 
-        ui.separator();
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(row.name.as_str()).strong().size(17.));
-            if row.is_active {
-                ui.colored_label(crate::chrome::colors().good, "АКТИВЕН");
+        ui.add_space(10.);
+        super::chrome::surface().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(row.name.as_str()).font(super::chrome::bold(ui, 16.)));
+                if row.is_active {
+                    super::chrome::status_pill(ui, "Активный", super::chrome::StatusKind::Good);
+                }
+                super::chrome::status_pill(
+                    ui,
+                    protocol_title(&row.protocol),
+                    super::chrome::StatusKind::Muted,
+                );
+                if !row.country.is_empty() {
+                    super::chrome::status_pill(
+                        ui,
+                        &format!("Страна {}", row.country),
+                        super::chrome::StatusKind::Muted,
+                    );
+                }
+                super::chrome::trailing(ui, |ui| {
+                    ui.weak(format!("ID {} · {}", row.id, row.updated_at));
+                });
+            });
+            ui.add_space(10.);
+            let ping = self.ping.as_ref().filter(|p| p.cascade_id == row.id);
+            let node_box = |ui: &mut egui::Ui,
+                            title: &str,
+                            addr: String,
+                            timing: Option<super::network::Timing>,
+                            pending: bool| {
+                let c = super::chrome::colors();
+                let border = match timing {
+                    Some(Err(_)) => c.error.gamma_multiply(0.5),
+                    _ => c.line,
+                };
+                egui::Frame::new()
+                    .fill(c.inset)
+                    .stroke(egui::Stroke::new(1_f32, border))
+                    .corner_radius(8)
+                    .inner_margin(egui::Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(title).font(super::chrome::bold(ui, 12.5)));
+                            if pending {
+                                ui.spinner();
+                            } else if let Some(Ok(ms)) = timing {
+                                super::chrome::status_pill(
+                                    ui,
+                                    &format!("{ms} мс"),
+                                    super::chrome::StatusKind::Good,
+                                );
+                            } else if let Some(Err(err)) = timing {
+                                super::chrome::status_pill(
+                                    ui,
+                                    err,
+                                    super::chrome::StatusKind::Error,
+                                );
+                            }
+                        });
+                        ui.monospace(addr);
+                    });
+            };
+            let pending = ping.is_some_and(|p| p.rx.is_some());
+            ui.horizontal_wrapped(|ui| {
+                node_box(
+                    ui,
+                    "Мост (Entry)",
+                    format!("{}:{}", dash(&row.entry_host), row.entry_port),
+                    ping.and_then(|p| p.entry),
+                    pending && !row.entry_host.trim().is_empty(),
+                );
+                ui.weak("→");
+                node_box(
+                    ui,
+                    "Выход (Exit)",
+                    format!("{}:{}", dash(&row.exit_host), row.exit_port),
+                    ping.and_then(|p| p.exit),
+                    pending && !row.exit_host.trim().is_empty(),
+                );
+            });
+            if let Some(p) = ping.filter(|p| p.rx.is_none()) {
+                ui.add_space(6.);
+                ui.weak(format!(
+                    "TCP-пинг проверен с компьютера {} с назад.",
+                    p.started.elapsed().as_secs()
+                ));
+                ui.ctx().request_repaint_after(Duration::from_secs(1));
             }
-            ui.weak(format!("ID {}", row.id));
         });
-        ui.monospace(format!(
-            "Вход: {}:{} → Выход: {}:{}",
-            dash(&row.entry_host),
-            row.entry_port,
-            dash(&row.exit_host),
-            row.exit_port
-        ));
-        ui.monospace(format!(
-            "Протокол: {} ({})",
-            protocol_title(&row.protocol),
-            row.protocol
-        ));
-        ui.monospace(format!("Страна: {}", country_value(&row.country)));
-        ui.weak(format!("Обновлено: {}", row.updated_at));
-        ui.add_space(6.);
-        if row.is_active {
-            ui.weak("Профиль уже активен. Активным может быть только один профиль.");
-        }
     }
 
     fn draft_ui(&mut self, ui: &mut egui::Ui) {
@@ -856,14 +994,6 @@ fn protocol_title(protocol: &str) -> &str {
         "socks5_proxy" => "SOCKS5-прокси",
         "direct" => "Прямое подключение",
         other => other,
-    }
-}
-
-fn country_value(country: &str) -> &str {
-    if country.is_empty() {
-        "страна не задана"
-    } else {
-        country
     }
 }
 

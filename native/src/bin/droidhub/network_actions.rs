@@ -15,12 +15,50 @@ pub(super) enum Operation {
     Online,
     Apply,
     Rotate,
+    Repair,
 }
 
 impl Operation {
     pub fn changes_state(self) -> bool {
-        matches!(self, Self::Apply | Self::Rotate)
+        matches!(self, Self::Apply | Self::Rotate | Self::Repair)
     }
+}
+
+fn cascade_endpoints(path: &Path, serial: &str) -> Option<(String, String, i64, String, i64)> {
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    let cascade_id: String = db
+        .query_row(
+            "SELECT cascade_id FROM phone_bindings WHERE serial=?",
+            [serial],
+            |r| r.get(0),
+        )
+        .unwrap_or_default();
+    db.query_row(
+        "SELECT name, entry_host, entry_port, exit_host, exit_port
+           FROM cascade_profiles
+          WHERE (?1='' AND is_active=1) OR (?1<>'' AND id=?1)
+          LIMIT 1",
+        [cascade_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+    )
+    .ok()
+}
+
+fn check_cascade_servers(path: &Path, serial: &str) -> Option<(String, Vec<String>)> {
+    let (name, entry_host, entry_port, exit_host, exit_port) = cascade_endpoints(path, serial)?;
+    let mut failures = Vec::new();
+    for (label, host, port) in [
+        ("Мост", entry_host.as_str(), entry_port),
+        ("Выход", exit_host.as_str(), exit_port),
+    ] {
+        if host.trim().is_empty() {
+            continue;
+        }
+        if let Err(reason) = super::network::measure_node(host, port) {
+            failures.push(format!("{label} ({host}:{port}): {reason}"));
+        }
+    }
+    Some((name, failures))
 }
 
 fn rotation_url(path: &Path, serial: &str) -> Result<Zeroizing<String>> {
@@ -148,6 +186,200 @@ pub(super) fn run(
                 },
                 || thread::sleep(Duration::from_secs(1)),
             )
+        }
+        Operation::Repair => {
+            let dir = super::history::storage_dir();
+            let path = dir.join("network-module.sqlite3");
+            let mut log: Vec<(&'static str, Level, String)> = Vec::new();
+            let initial = inspect()?;
+            check()?;
+
+            if !initial.can_auto_repair()
+                && initial.level() <= Level::Info
+                && initial.confirmed_ip.is_some()
+            {
+                let mut report = initial;
+                report.add(
+                    "Автопочинка",
+                    Level::Ok,
+                    "Проблем не обнаружено — маршрут и страна в норме.",
+                );
+                return Ok(report);
+            }
+
+            if initial.wifi_connected == Some(false) && initial.confirmed_ip.is_none() {
+                let mut report = initial;
+                report.add(
+                    "Автопочинка",
+                    Level::Error,
+                    "На телефоне выключен Wi-Fi. Включите Wi-Fi и повторите починку.",
+                );
+                return Ok(report);
+            }
+
+            let mut changed = false;
+
+            // 1. Отключаем строгий частный DNS, если он задан вручную и может ломать прокси/VPN.
+            if initial.review_dns {
+                check()?;
+                match proxy::DnsPlan::prepare(serial, transport).and_then(|plan| plan.execute()) {
+                    Ok(_) => {
+                        log.push((
+                            "Автопочинка · DNS",
+                            Level::Ok,
+                            "Отключён ручной частный DNS.".into(),
+                        ));
+                        changed = true;
+                    }
+                    Err(e) => {
+                        log.push(("Автопочинка · DNS", Level::Warning, e.into()));
+                    }
+                }
+            }
+
+            // 2. Чиним системный HTTP-прокси (применяем для http_proxy или сбрасываем лишний).
+            if initial.review_proxy {
+                check()?;
+                let action = if initial.mode == "http_proxy" {
+                    proxy::Action::Apply
+                } else {
+                    proxy::Action::Clear
+                };
+                match proxy::prepare(serial, transport, action).and_then(|plan| plan.execute()) {
+                    Ok(msg) => {
+                        log.push(("Автопочинка · Прокси", Level::Ok, msg.into()));
+                        changed = true;
+                    }
+                    Err(e) => {
+                        log.push(("Автопочинка · Прокси", Level::Warning, e.into()));
+                    }
+                }
+            }
+
+            // 3. Для VLESS-каскада сначала проверяем серверы, затем переподключаем V2Box.
+            if initial.mode == "vless_cascade"
+                && (initial.needs_v2box_connect
+                    || initial.ip_probe_failed
+                    || initial.confirmed_ip.is_none()
+                    || (initial.country_mismatch && rotation_url(&path, serial).is_err()))
+            {
+                check()?;
+                if let Some((cascade_name, failures)) = check_cascade_servers(&path, serial) {
+                    if !failures.is_empty() {
+                        let mut report = initial;
+                        for (title, level, msg) in log {
+                            report.add(title, level, msg);
+                        }
+                        report.add(
+                            "Автопочинка · Серверы",
+                            Level::Error,
+                            format!(
+                                "Проблема на стороне каскада «{cascade_name}», а не телефона: {}. Выберите рабочий каскад или проверьте сервер.",
+                                failures.join("; ")
+                            ),
+                        );
+                        return Ok(report);
+                    }
+                    log.push((
+                        "Автопочинка · Серверы",
+                        Level::Ok,
+                        format!("Серверы каскада «{cascade_name}» отвечают по TCP."),
+                    ));
+                }
+
+                let profile = network_profile::load(&path, serial)?;
+                match vless_uri(&path, serial) {
+                    Ok(uri) => {
+                        check()?;
+                        match droidhub_core::usb::Device::new(serial, transport).apply_vless(
+                            uri,
+                            &dir.join("device-input"),
+                            session,
+                            || {
+                                active()
+                                    && network_profile::load(&path, serial)
+                                        .is_ok_and(|p| p == profile)
+                            },
+                        ) {
+                            Ok(()) => {
+                                log.push((
+                                    "Автопочинка · V2Box",
+                                    Level::Ok,
+                                    "Профиль передан в V2Box, VPN подключён.".into(),
+                                ));
+                                changed = true;
+                                thread::sleep(Duration::from_millis(1500));
+                            }
+                            Err(e) => {
+                                log.push(("Автопочинка · V2Box", Level::Error, e.into()));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        log.push(("Автопочинка · V2Box", Level::Error, e.into()));
+                    }
+                }
+            }
+
+            // 4. Повторная проверка выхода в интернет после починки.
+            let mut report = if changed { inspect()? } else { initial };
+
+            // 5. Если IP есть, но страна не совпадает и задана ссылка смены IP — выполняем ротацию.
+            if report.country_mismatch && report.confirmed_ip.is_some() {
+                if let Ok(url) = rotation_url(&path, serial) {
+                    check()?;
+                    let profile = network_profile::load(&path, serial)?;
+                    let rotated = rotate(
+                        || {
+                            check()?;
+                            if network_profile::load(&path, serial)? != profile {
+                                return Err("Привязка изменилась во время ротации.");
+                            }
+                            inspect()
+                        },
+                        || {
+                            let response = hub_client::agent()
+                                .get(url.as_str())
+                                .header("User-Agent", "DroidHub-Rotate/1.0")
+                                .call()
+                                .map_err(|_| "Не удалось вызвать ссылку смены IP.")?;
+                            if !response.status().is_success() {
+                                return Err("Сервер смены IP вернул ошибку.");
+                            }
+                            Ok(())
+                        },
+                        || thread::sleep(Duration::from_secs(1)),
+                    );
+                    match rotated {
+                        Ok(fresh) => {
+                            report = fresh;
+                            log.push((
+                                "Автопочинка · Ротация IP",
+                                Level::Ok,
+                                "IP обновлён автоматически.".into(),
+                            ));
+                        }
+                        Err(e) => {
+                            log.push(("Автопочинка · Ротация IP", Level::Warning, e.into()));
+                        }
+                    }
+                }
+            }
+
+            for (title, level, msg) in log {
+                report.add(title, level, msg);
+            }
+            if report.confirmed_ip.is_some()
+                && !report.country_mismatch
+                && report.level() <= Level::Info
+            {
+                report.add(
+                    "Автопочинка",
+                    Level::Ok,
+                    "Сеть восстановлена и готова к сценариям.",
+                );
+            }
+            Ok(report)
         }
     }
 }

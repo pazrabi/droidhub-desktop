@@ -31,6 +31,17 @@ pub(super) struct Report {
     pub review_proxy: bool,
     pub review_dns: bool,
     pub confirmed_ip: Option<std::net::IpAddr>,
+    pub exit_cc: String,
+    pub exit_city: String,
+    pub expected_country: String,
+    pub country_mismatch: bool,
+    pub mode: String,
+    pub vpn_active: Option<bool>,
+    pub vpn_is_v2box: bool,
+    pub wifi_connected: Option<bool>,
+    pub observed_proxy: bool,
+    pub needs_v2box_connect: bool,
+    pub ip_probe_failed: bool,
 }
 impl Report {
     pub(super) fn add(&mut self, title: &'static str, level: Level, message: impl Into<String>) {
@@ -42,6 +53,13 @@ impl Report {
     }
     pub fn level(&self) -> Level {
         self.steps.iter().map(|s| s.level).max().unwrap_or(Info)
+    }
+    pub fn can_auto_repair(&self) -> bool {
+        self.review_dns
+            || self.review_proxy
+            || self.needs_v2box_connect
+            || self.country_mismatch
+            || (self.ip_probe_failed && !self.mode.is_empty() && self.wifi_connected != Some(false))
     }
     pub fn failure(code: &'static str) -> Self {
         let (title, message) = match code {
@@ -101,14 +119,11 @@ fn compare(
         "vless_cascade" if vpn == Some(true) => {
             let owners = vpn_owners(owner);
             if owners.len() == 1 && owners.contains(V2BOX) {
-                (
-                    Warning,
-                    "VPN обслуживает V2Box. Проверьте выбранный профиль в приложении.",
-                )
+                (Good, "VPN активен (V2Box)")
             } else if owners.len() == 1 {
                 (Error, "Активно другое приложение VPN")
             } else {
-                (Warning, "Не удалось определить приложение VPN")
+                (Info, "VPN активен")
             }
         }
         _ => (
@@ -173,17 +188,24 @@ fn persist(
         probe_method TEXT NOT NULL,checked_at TEXT NOT NULL,last_error TEXT NOT NULL)",
     )
     .map_err(|_| error)?;
+    let method = if via_proxy {
+        "native_proxy_https:country-is"
+    } else if exit.source == "ip-api" {
+        "native_nc:ip-api"
+    } else {
+        "native_https:country-is"
+    };
     let changed=tx.execute(
         "INSERT INTO phone_exit_states(serial,exit_ip,country_code,country_name,city,isp,
             vpn_active,http_proxy,private_dns_mode,wifi_ssid,probe_method,checked_at,last_error)
-         VALUES(?1,?2,?3,'','','',?4,'',?6,'',?7,?5,'')
+         VALUES(?1,?2,?3,?8,?9,?10,?4,'',?6,'',?7,?5,'')
          ON CONFLICT(serial) DO UPDATE SET exit_ip=excluded.exit_ip,country_code=excluded.country_code,
-            country_name='',city='',isp='',vpn_active=excluded.vpn_active,http_proxy='',
+            country_name=excluded.country_name,city=excluded.city,isp=excluded.isp,vpn_active=excluded.vpn_active,http_proxy='',
             private_dns_mode=excluded.private_dns_mode,wifi_ssid='',probe_method=excluded.probe_method,
             checked_at=excluded.checked_at,last_error=''
          WHERE julianday(phone_exit_states.checked_at)<julianday(excluded.checked_at)
             OR phone_exit_states.checked_at=''",
-        params![s,exit.ip.to_string(),exit.cc,vpn,checked,dns,if via_proxy { "native_proxy_https:country-is" } else { "native_https:country-is" }]
+        params![s,exit.ip.to_string(),exit.cc,vpn,checked,dns,method,exit.country_name,exit.city,exit.isp]
     ).map_err(|_|error)?;
     if changed != 1 {
         return Err("Уже есть более свежая проверка");
@@ -293,7 +315,17 @@ pub fn inspect(
     let config = Zeroizing::new(read("proxy_settings")?);
     let (summary, validated) = network_status(&raw, None).ok_or("Нет данных Android о сети")?;
     let wifi = read_wifi(read("wifi_status"))?;
-    let mut report = Report::default();
+    let mut report = Report {
+        mode: p.mode.clone(),
+        expected_country: p.country.clone(),
+        vpn_active: vpn,
+        wifi_connected: match &wifi {
+            Wifi::Connected(_) => Some(true),
+            Wifi::Disconnected => Some(false),
+            Wifi::Unknown => None,
+        },
+        ..Report::default()
+    };
     report.add("USB / ADB", Good, "Телефон отвечает");
     let level = match validated {
         Some(true) => Good,
@@ -375,9 +407,13 @@ pub fn inspect(
         vpn,
         owner.as_deref().and_then(|b| std::str::from_utf8(b).ok()),
     );
+    let owners = vpn_owners(owner.as_deref().and_then(|b| std::str::from_utf8(b).ok()));
+    report.vpn_is_v2box = vpn == Some(true) && owners.len() == 1 && owners.contains(V2BOX);
+    report.observed_proxy = observed.is_some();
+    report.needs_v2box_connect = p.mode == "vless_cascade" && vpn == Some(false);
     report.review_proxy = match p.mode.as_str() {
         "http_proxy" => valid_endpoint(&p.endpoint) && observed != Some(p.endpoint.as_str()),
-        "direct" | "" => observed.is_some(),
+        "direct" | "" | "vless_cascade" => observed.is_some(),
         _ => false,
     };
     report.add("Профиль", level, verdict);
@@ -386,7 +422,7 @@ pub fn inspect(
         report.add(
             "Внешний IP",
             Warning,
-            "Запрос пропущен. Сначала подтвердите адрес прокси в привязке телефона.",
+            "Запрос пропущен. Сначала уберите лишний HTTP-прокси или подтвердите привязку.",
         );
     }
     let exit = if online && (observed.is_none() || via_proxy) {
@@ -397,13 +433,14 @@ pub fn inspect(
         } {
             Ok(raw) => external(&raw),
             Err("TIMEOUT" | "PROBE_FAILED") => {
-                Err("IP недоступен. Проверьте подключение и наличие curl на телефоне")
+                Err("IP недоступен. Проверьте подключение телефона и работу VPN/прокси")
             }
             Err(e) => return Err(e),
         };
         match response {
             Ok(exit) => Some(exit),
             Err(message) => {
+                report.ip_probe_failed = true;
                 report.add("Внешний IP", Error, message);
                 None
             }
@@ -423,12 +460,16 @@ pub fn inspect(
         {
             report.confirmed_ip = Some(exit.ip);
         }
+        report.exit_cc = exit.cc.clone();
+        report.exit_city = exit.city.clone();
         let (level, description) = country_result(&exit.cc, &p.country);
-        report.add(
-            "Внешний IP",
-            level,
-            format!("{} · {} · {description}", exit.ip, exit.cc),
-        );
+        report.country_mismatch = level == Error;
+        let location = if exit.city.is_empty() {
+            format!("{} · {} · {description}", exit.ip, exit.cc)
+        } else {
+            format!("{} · {} ({}) · {description}", exit.ip, exit.cc, exit.city)
+        };
+        report.add("Внешний IP", level, location);
         if let Err(e) = persist(path, s, &p, &exit, vpn, dns, via_proxy, &checked) {
             if e == CHANGED {
                 return Err(e);
@@ -831,5 +872,37 @@ WifiInfo: SSID: "Private", BSSID: aa:bb:cc:dd:ee:ff"#;
         assert_eq!(country_result("DE", "NL").0, Error);
         assert_eq!(country_result("DE", "").0, Info);
         assert_eq!(country_result("DE", "DE").0, Good);
+    }
+
+    #[test]
+    fn external_parses_http_wrapped_ip_api_and_v2box_is_ok_when_verified() {
+        let http_reply = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"status\":\"success\",\"country\":\"Germany\",\"countryCode\":\"DE\",\"city\":\"Frankfurt am Main\",\"isp\":\"1&1 Versatel GmbH\",\"query\":\"23.27.67.164\"}";
+        let exit = external(http_reply).unwrap();
+        assert_eq!(exit.ip.to_string(), "23.27.67.164");
+        assert_eq!(exit.cc, "DE");
+        assert_eq!(exit.city, "Frankfurt am Main");
+        assert_eq!(exit.source, "ip-api");
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TABLE phone_bindings(serial,mode,endpoint,expected_country,updated_at,cascade_id);INSERT INTO phone_bindings VALUES('A','vless_cascade','','DE','old','')")
+            .unwrap();
+        let vpn_net = b"Active default network: 105\nCurrent Networks:\n  NetworkAgentInfo{network{105} nc{Transports: WIFI|VPN Capabilities: INTERNET&VALIDATED}}\nStatus:\n";
+        let report = inspect(&path, "A", true, |key| match key {
+            "network" => Ok(vpn_net.to_vec()),
+            "wifi_status" => Ok(b"Wifi is connected to \"LabWiFi\"".to_vec()),
+            "proxy_settings" => Ok(OFF.into()),
+            "vpn_owner" => Ok(b"10169:dev.hexasoftware.v2box\n".to_vec()),
+            "public_ip" => Ok(http_reply.to_vec()),
+            _ => panic!("unexpected step {key}"),
+        })
+        .unwrap();
+        assert!(report.level() <= Info);
+        assert!(report.vpn_is_v2box);
+        assert_eq!(report.confirmed_ip.unwrap().to_string(), "23.27.67.164");
+        assert!(!report.country_mismatch);
+        assert!(!report.can_auto_repair());
     }
 }

@@ -122,7 +122,16 @@ fn screen(xml: &[u8]) -> Probe<Screen> {
         return Ok(Screen::Consent);
     }
     Ok(match (status.as_deref(), button) {
-        (Some("connected" | "подключено"), _) => Screen::Connected,
+        (Some(s), _)
+            if (s == "connected"
+                || s.starts_with("connected,")
+                || s.starts_with("connected ")
+                || s == "подключено"
+                || s.starts_with("подключено,")
+                || s.starts_with("подключено ")) =>
+        {
+            Screen::Connected
+        }
         (Some("disconnected" | "not connected" | "не подключено" | "отключено"), Some((x, y))) => {
             Screen::Connect(x, y)
         }
@@ -238,7 +247,12 @@ mod tests {
         for s in ["НЕ ПОДКЛЮЧЕНО", "Disconnected", "not connected"] {
             assert_eq!(screen(xml(s, "").as_bytes()), Ok(Screen::Connect(60, 60)));
         }
-        for s in ["Подключено", "Connected"] {
+        for s in [
+            "Подключено",
+            "Подключено, нажмите для проверки",
+            "Connected",
+            "Connected, tap to check",
+        ] {
             assert_eq!(screen(xml(s, "").as_bytes()), Ok(Screen::Connected));
         }
         for s in ["Connecting", "reconnected", ""] {

@@ -33,10 +33,12 @@ fn read(c: &Connection, s: &str) -> Result<Option<Row>> {
 #[derive(Default)]
 struct Draft {
     serial: String,
+    display_name: String,
     original: Option<Row>,
     edit: Row,
     clear: [bool; 3],
     confirm: bool,
+    auto_apply: bool,
     cascades: Vec<(String, String)>,
     picker: Option<(usize, Vec<(String, Zeroizing<String>)>)>,
     profile_name: String,
@@ -85,6 +87,8 @@ impl Draft {
         }
         Ok(Self {
             serial: s.into(),
+            display_name: s.into(),
+            auto_apply: true,
             cascades,
             original,
             edit,
@@ -210,163 +214,316 @@ pub struct Bindings {
     draft: Option<Draft>,
     message: String,
     pub(super) saved: bool,
+    pub(super) auto_apply_serial: Option<String>,
 }
 impl Bindings {
-    pub(super) fn open(&mut self, path: &Path, serial: &str) {
+    pub(super) fn is_open(&self) -> bool {
+        self.draft.is_some()
+    }
+
+    pub(super) fn open_named(&mut self, path: &Path, serial: &str, display_name: &str) {
         *self = Self::default();
         match Draft::load(path, serial) {
-            Ok(d) => self.draft = Some(d),
+            Ok(mut d) => {
+                d.display_name = display_name.to_owned();
+                self.draft = Some(d);
+            }
             Err(e) => self.message = e.into(),
         }
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, path: &Path, selected: &BTreeMap<String, String>) {
-        if selected.len() != 1 {
-            self.draft = None;
-            ui.label("Выберите один телефон в таблице");
+        if self.draft.is_none() {
+            if !self.message.is_empty() {
+                ui.weak(&self.message);
+            }
             return;
         }
-        let s = selected.keys().next().unwrap();
-        if self.draft.as_ref().is_some_and(|d| d.serial != *s) {
-            *self = Self::default()
+        let Some(serial) = selected.keys().next() else {
+            self.draft = None;
+            return;
+        };
+        if self.draft.as_ref().is_some_and(|d| d.serial != *serial) {
+            self.draft = None;
+            return;
         }
-        if ui.button(format!("Загрузить привязку · {s}")).clicked() {
-            self.open(path, s);
-        }
-        ui.label(&self.message);
-        let Some(d) = &mut self.draft else { return };
-        ui.heading(format!("Привязка сети — {s}"));
-        egui::Grid::new(("binding-fields", s))
-            .num_columns(2)
-            .show(ui, |ui| {
-                ui.label("Имя слота (напр. phone-01)");
-                ui.text_edit_singleline(&mut d.edit.slot);
-                ui.end_row();
-                ui.label("Как подключается телефон");
-                egui::ComboBox::from_id_salt("network-mode")
-                    .selected_text(mode_label(&d.edit.mode))
-                    .show_ui(ui, |ui| {
-                        for mode in MODES {
-                            if ui
-                                .selectable_value(&mut d.edit.mode, mode.into(), mode_label(mode))
-                                .changed()
-                            {
-                                d.picker = None;
-                            }
-                        }
-                    });
-                ui.end_row();
-                ui.label("Через какой каскад");
-                let current = d
-                    .cascades
-                    .iter()
-                    .find(|(id, _)| id == &d.edit.cascade)
-                    .map(|(_, label)| label.as_str())
-                    .unwrap_or("Каскад удалён");
-                egui::ComboBox::from_id_salt("network-cascade")
-                    .selected_text(current)
-                    .show_ui(ui, |ui| {
-                        for (id, label) in &d.cascades {
-                            ui.selectable_value(&mut d.edit.cascade, id.clone(), label);
-                        }
-                    });
-                ui.end_row();
-                ui.label("Нужная страна (BG, US или ANY_FOREIGN)");
-                ui.text_edit_singleline(&mut d.edit.country);
-                ui.end_row();
-            });
-        ui.weak("Пустое поле сохраняет прежнее значение. Данные записываются в базу Desktop без шифрования.");
-        for (i, label) in [
-            "Адрес прокси (если HTTP/SOCKS5)",
-            "Персональная vless:// ссылка",
-            "Ссылка смены IP (если есть)",
-        ]
-        .iter()
-        .enumerate()
-        {
-            if (i == 0 && !matches!(d.edit.mode.as_str(), "http_proxy" | "socks5_proxy"))
-                || (i == 1 && d.edit.mode != "vless_cascade")
+
+        let mut close_modal = false;
+        let mut action: Option<bool> = None;
+
+        let modal = super::chrome::modal("network-binding-modal").show(ui.ctx(), |ui| {
+            ui.set_width(540.);
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) && !egui::Popup::is_any_open(ui.ctx())
             {
-                continue;
+                close_modal = true;
+                return;
             }
+            let Some(d) = self.draft.as_mut() else {
+                return;
+            };
             ui.horizontal(|ui| {
-                ui.label(*label);
-                ui.add_enabled(
-                    !d.clear[i],
-                    egui::TextEdit::singleline(&mut *d.edit.secrets[i]).password(true),
+                ui.label(
+                    egui::RichText::new(format!("Настройка сети · {}", d.display_name))
+                        .font(super::chrome::bold(ui, 17.)),
                 );
-                ui.checkbox(&mut d.clear[i], "Очистить");
-                if i < 2 && d.edit.mode != "socks5_proxy" && ui.button("Из Хранилища…").clicked()
-                {
-                    let file = super::history::storage_dir().join("vault.dhv");
-                    d.picker = None;
-                    self.message.clear();
-                    match droidhub_core::vault::proxy_choices(&file, i == 1) {
-                        Ok(items) if items.is_empty() => {
-                            self.message = if i == 0 {
-                                "Нет HTTP-прокси без авторизации в формате host:port."
-                            } else {
-                                "Нет сохранённых ссылок vless:// с адресом и портом."
+                super::chrome::trailing(ui, |ui| {
+                    ui.weak(&d.serial);
+                });
+            });
+            ui.add_space(6.);
+            ui.separator();
+            ui.add_space(6.);
+
+            egui::ScrollArea::vertical()
+                .max_height((ui.ctx().screen_rect().height() - 210.).max(180.))
+                .show(ui, |ui| {
+                    egui::Grid::new(("binding-fields", &d.serial))
+                        .num_columns(2)
+                        .spacing([14., 8.])
+                        .show(ui, |ui| {
+                            ui.label("Способ подключения");
+                            egui::ComboBox::from_id_salt("network-mode")
+                                .width(310.)
+                                .selected_text(mode_label(&d.edit.mode))
+                                .show_ui(ui, |ui| {
+                                    for mode in MODES {
+                                        if ui
+                                            .selectable_value(
+                                                &mut d.edit.mode,
+                                                mode.into(),
+                                                mode_label(mode),
+                                            )
+                                            .changed()
+                                        {
+                                            d.picker = None;
+                                        }
+                                    }
+                                });
+                            ui.end_row();
+
+                            if d.edit.mode != "direct" {
+                                ui.label("Каскад / сервер");
+                                let current = d
+                                    .cascades
+                                    .iter()
+                                    .find(|(id, _)| id == &d.edit.cascade)
+                                    .map(|(_, label)| label.as_str())
+                                    .unwrap_or("Каскад удалён");
+                                egui::ComboBox::from_id_salt("network-cascade")
+                                    .width(310.)
+                                    .selected_text(current)
+                                    .show_ui(ui, |ui| {
+                                        for (id, label) in &d.cascades {
+                                            ui.selectable_value(
+                                                &mut d.edit.cascade,
+                                                id.clone(),
+                                                label,
+                                            );
+                                        }
+                                    });
+                                ui.end_row();
                             }
-                            .into()
+
+                            ui.label("Слот (метка)");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut d.edit.slot)
+                                    .hint_text("Например, phone-01")
+                                    .desired_width(310.),
+                            );
+                            ui.end_row();
+
+                            ui.label("Ожидаемая страна");
+                            ui.vertical(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut d.edit.country)
+                                        .hint_text("DE, GB, FR, NL, US или ANY_FOREIGN")
+                                        .desired_width(310.),
+                                );
+                                ui.add_space(3.);
+                                ui.horizontal_wrapped(|ui| {
+                                    for code in ["DE", "GB", "FR", "NL", "BG", "US", "ANY_FOREIGN"]
+                                    {
+                                        let active =
+                                            d.edit.country.trim().eq_ignore_ascii_case(code);
+                                        if ui
+                                            .selectable_label(
+                                                active,
+                                                egui::RichText::new(code).size(11.5),
+                                            )
+                                            .clicked()
+                                        {
+                                            d.edit.country = code.to_owned();
+                                        }
+                                    }
+                                    if !d.edit.country.is_empty()
+                                        && ui.small_button("Очистить").clicked()
+                                    {
+                                        d.edit.country.clear();
+                                    }
+                                });
+                            });
+                            ui.end_row();
+                        });
+
+                    ui.add_space(8.);
+                    ui.weak("Секретные поля: пустое поле сохраняет прежнее значение.");
+                    ui.add_space(4.);
+                    for (i, label, hint) in [
+                        (0usize, "Адрес прокси (host:port)", "Например, 1.2.3.4:8080"),
+                        (
+                            1usize,
+                            "Персональная vless:// ссылка",
+                            "Оставьте пустым для шаблона каскада",
+                        ),
+                        (2usize, "Ссылка смены IP (опционально)", "https://…"),
+                    ] {
+                        if (i == 0
+                            && !matches!(d.edit.mode.as_str(), "http_proxy" | "socks5_proxy"))
+                            || (i == 1 && d.edit.mode != "vless_cascade")
+                        {
+                            continue;
                         }
-                        Ok(items) => d.picker = Some((i, items)),
-                        Err(error) => self.message = error,
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(label);
+                        });
+                        ui.horizontal(|ui| {
+                            ui.add_enabled(
+                                !d.clear[i],
+                                egui::TextEdit::singleline(&mut *d.edit.secrets[i])
+                                    .password(true)
+                                    .hint_text(hint)
+                                    .desired_width(320.),
+                            );
+                            ui.checkbox(&mut d.clear[i], "Очистить");
+                            if i < 2
+                                && d.edit.mode != "socks5_proxy"
+                                && ui.button("Из Хранилища…").clicked()
+                            {
+                                let file = super::history::storage_dir().join("vault.dhv");
+                                d.picker = None;
+                                self.message.clear();
+                                match droidhub_core::vault::proxy_choices(&file, i == 1) {
+                                    Ok(items) if items.is_empty() => {
+                                        self.message = if i == 0 {
+                                            "Нет HTTP-прокси без авторизации в формате host:port."
+                                        } else {
+                                            "Нет сохранённых ссылок vless:// с адресом и портом."
+                                        }
+                                        .into()
+                                    }
+                                    Ok(items) => d.picker = Some((i, items)),
+                                    Err(error) => self.message = error,
+                                }
+                            }
+                        });
+                        ui.add_space(4.);
                     }
+                    let mut picked: Option<(usize, Zeroizing<String>)> = None;
+                    let mut close_picker = false;
+                    if let Some((index, items)) = &d.picker {
+                        let idx = *index;
+                        super::chrome::surface().inner_margin(8).show(ui, |ui| {
+                            ui.strong(if idx == 0 {
+                                "HTTP-прокси из Хранилища"
+                            } else {
+                                "VLESS из Хранилища"
+                            });
+                            egui::ScrollArea::vertical()
+                                .id_salt("network-vault-picker")
+                                .max_height(130.)
+                                .show(ui, |ui| {
+                                    for (title, value) in items {
+                                        if ui.button(title).clicked() {
+                                            picked = Some((idx, value.clone()));
+                                            close_picker = true;
+                                        }
+                                    }
+                                });
+                            if ui.button("Закрыть список").clicked() {
+                                close_picker = true;
+                            }
+                        });
+                    }
+                    if let Some((idx, value)) = picked {
+                        d.edit.secrets[idx] = value;
+                        d.clear[idx] = false;
+                    }
+                    if close_picker {
+                        d.picker = None;
+                    }
+                    if d.edit.mode == "http_proxy" {
+                        if let Some(dir) = path.parent() {
+                            ui.collapsing("Сохранённые адреса HTTP", |ui| {
+                                d.saved_profiles(ui, dir)
+                            });
+                        }
+                    }
+
+                    if d.edit.mode != "socks5_proxy" {
+                        ui.add_space(6.);
+                        super::chrome::labeled_checkbox(
+                            ui,
+                            true,
+                            &mut d.auto_apply,
+                            "Сразу применить и проверить на телефоне",
+                        );
+                    }
+
+                    if d.original.is_some() {
+                        ui.add_space(8.);
+                        ui.collapsing(
+                            "Опасная зона · удаление привязки",
+                            |ui| {
+                                ui.checkbox(&mut d.confirm, "Подтверждаю удаление привязки");
+                                if d.confirm
+                                    && ui
+                                        .add(super::chrome::destructive("Удалить привязку"))
+                                        .clicked()
+                                {
+                                    action = Some(true);
+                                }
+                            },
+                        );
+                    }
+                });
+
+            if !self.message.is_empty() {
+                ui.add_space(4.);
+                ui.colored_label(super::chrome::colors().error, &self.message);
+            }
+
+            ui.add_space(10.);
+            ui.separator();
+            ui.add_space(8.);
+            super::chrome::trailing(ui, |ui| {
+                let save_label = if d.auto_apply && d.edit.mode != "socks5_proxy" {
+                    "Сохранить и применить"
+                } else {
+                    "Сохранить"
+                };
+                if ui.add(super::chrome::primary(save_label)).clicked() {
+                    action = Some(false);
+                }
+                if ui.button("Отмена").clicked() {
+                    close_modal = true;
                 }
             });
-        }
-        if let Some((index, items)) = &d.picker {
-            ui.label(if *index == 0 {
-                "HTTP-прокси Android из Хранилища"
-            } else {
-                "VLESS из Хранилища"
-            });
-            let mut close = false;
-            egui::ScrollArea::vertical()
-                .id_salt("network-vault-picker")
-                .max_height(160.)
-                .show(ui, |ui| {
-                    for (title, value) in items {
-                        if ui.button(title).clicked() {
-                            d.edit.secrets[*index] = value.clone();
-                            d.clear[*index] = false;
-                            close = true;
-                        }
-                    }
-                });
-            if close || ui.button("Отмена").clicked() {
-                d.picker = None;
-            }
-        }
-        if d.edit.mode == "http_proxy" {
-            if let Some(dir) = path.parent() {
-                ui.collapsing("Сохранённые адреса HTTP", |ui| {
-                    d.saved_profiles(ui, dir)
-                });
-            }
-        }
-        let mut action = None;
-        if ui.button("Отмена").clicked() {
+        });
+
+        if close_modal || modal.should_close() {
             *self = Self::default();
             return;
         }
-        let d = self.draft.as_mut().unwrap();
-        if ui.button("Сохранить привязку").clicked() {
-            action = Some(false)
-        }
-        if d.original.is_some() {
-            ui.checkbox(&mut d.confirm, "Подтверждаю удаление привязки");
-            if d.confirm && ui.button("Удалить привязку").clicked() {
-                action = Some(true)
-            }
-        }
         if let Some(delete) = action {
+            let d = self.draft.as_ref().unwrap();
+            let auto_apply = !delete && d.auto_apply && d.edit.mode != "socks5_proxy";
+            let serial_for_apply = d.serial.clone();
             match d.write(path, delete) {
                 Ok(()) => {
                     self.draft = None;
                     self.saved = true;
-                    self.message = "Готово.".into()
+                    self.auto_apply_serial = auto_apply.then_some(serial_for_apply);
+                    self.message.clear();
                 }
                 Err(e) => self.message = e.into(),
             }

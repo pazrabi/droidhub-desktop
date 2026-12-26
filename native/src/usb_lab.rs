@@ -395,7 +395,7 @@ fn exec_body(shared: &Shared, service: &str) -> Option<String> {
         "exec:settings get system system_locales" => Some("de-DE".into()),
         "exec:settings get system time_12_24" => Some("24".into()),
         "exec:for k in global_http_proxy_pac http_proxy global_http_proxy_host global_http_proxy_port global_http_proxy_exclusion_list private_dns_mode; do settings get global $k; done"=>Some(format!("null\n{}\nnull\nnull\nnull\nopportunistic\n",world.proxy.as_deref().unwrap_or(":0").trim())),
-        "exec:curl -q -fsS --max-time 4 --max-filesize 16384 https://api.country.is"=>Some(r#"{"ip":"203.0.113.8","country":"PL"}"#.into()),
+        s if s.starts_with("exec:curl -q -fsS") && s.contains("https://api.country.is") => Some(r#"{"ip":"203.0.113.8","country":"PL"}"#.into()),
         "exec:dumpsys power" => Some(
             if world.settings?.0 {
                 "mWakefulness=Awake"

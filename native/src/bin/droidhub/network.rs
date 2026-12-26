@@ -56,8 +56,24 @@ struct ExitState {
 }
 
 const TCP_LIMIT: Duration = Duration::from_secs(3);
-type Timing = Result<u128, &'static str>;
+pub(super) type Timing = Result<u128, &'static str>;
 const TIMEOUT: &str = "Время ожидания истекло";
+
+pub(super) fn measure_node(host: &str, port: i64) -> Timing {
+    let guard = Arc::new(());
+    measure(host, port, Instant::now(), Arc::downgrade(&guard))
+}
+
+#[derive(Debug, Default, Clone)]
+pub(super) struct PhoneOverview {
+    pub slot: String,
+    pub mode: String,
+    pub cascade_name: String,
+    pub expected_country: String,
+    pub cached_ip: String,
+    pub cached_cc: String,
+    pub cached_stale: Option<&'static str>,
+}
 
 fn measure(host: &str, port: i64, started: Instant, active: Weak<()>) -> Timing {
     use std::net::{TcpStream, ToSocketAddrs};
@@ -234,6 +250,7 @@ fn check_ui(ui: &mut egui::Ui, c: &Cascade, check: &mut Option<Check>, ask: &mut
 #[derive(Default)]
 pub struct Network {
     pub(super) cascades_tab: bool,
+    pub(super) show_help: bool,
     check: Option<Check>,
     ask_check: bool,
     path: String,
@@ -245,6 +262,65 @@ pub struct Network {
 }
 
 impl Network {
+    pub(super) fn active_cascade_badge(&self) -> Option<(String, String)> {
+        if Path::new(&self.path) != default_path() || !self.loaded {
+            return None;
+        }
+        self.snapshot
+            .cascades
+            .iter()
+            .find(|c| c.is_active)
+            .map(|c| (c.name.clone(), c.expected_country.clone()))
+    }
+
+    pub(super) fn phone_overview(&self, serial: &str) -> PhoneOverview {
+        if Path::new(&self.path) != default_path() || !self.loaded {
+            return PhoneOverview::default();
+        }
+        let binding = self.snapshot.bindings.iter().find(|b| b.serial == serial);
+        let cascade = binding.and_then(|b| {
+            (b.mode != "direct")
+                .then(|| {
+                    self.snapshot.cascades.iter().find(|c| {
+                        if b.cascade_id.is_empty() {
+                            c.is_active
+                        } else {
+                            c.id == b.cascade_id
+                        }
+                    })
+                })
+                .flatten()
+        });
+        let exit = self.snapshot.exits.iter().find(|e| e.serial == serial);
+        let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now());
+        let cached_stale = exit.and_then(|e| {
+            let updates = binding
+                .map(|b| b.updated_at.as_str())
+                .into_iter()
+                .chain(cascade.map(|c| c.updated_at.as_str()));
+            stale_reason(now, &e.checked_at, updates)
+        });
+        let expected_country = binding
+            .map(|b| {
+                if b.expected_country.is_empty() {
+                    cascade.map_or("", |c| c.expected_country.as_str())
+                } else {
+                    b.expected_country.as_str()
+                }
+            })
+            .unwrap_or("")
+            .to_owned();
+        PhoneOverview {
+            slot: binding.map_or(String::new(), |b| b.slot_name.clone()),
+            mode: binding.map_or(String::new(), |b| b.mode.clone()),
+            cascade_name: cascade.map_or(String::new(), |c| c.name.clone()),
+            expected_country,
+            cached_ip: exit.map_or(String::new(), |e| e.exit_ip.clone()),
+            cached_cc: exit.map_or(String::new(), |e| e.country_code.clone()),
+            cached_stale,
+        }
+    }
+
     pub(super) fn profile_label(&self, serial: &str) -> String {
         if Path::new(&self.path) != default_path() || !self.loaded {
             return "—".into();
@@ -301,6 +377,33 @@ impl Network {
         let mut scan = false;
         super::chrome::toolbar(ui, |ui| {
             ui.label(RichText::new("Сеть").font(super::chrome::bold(ui, 19.)));
+            if let Some((name, cc)) = self.active_cascade_badge() {
+                let badge = if cc.is_empty() {
+                    format!("Каскад · {name}")
+                } else {
+                    format!("Каскад · {name} [{cc}]")
+                };
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(badge)
+                                .size(12.)
+                                .color(super::chrome::colors().muted),
+                        )
+                        .fill(super::chrome::colors().inset)
+                        .stroke(egui::Stroke::new(1_f32, super::chrome::colors().line))
+                        .corner_radius(6),
+                    )
+                    .on_hover_text(
+                        "Активный каскад по умолчанию. Нажмите, чтобы открыть список серверов.",
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                    && !busy
+                {
+                    self.cascades_tab = true;
+                }
+            }
             super::chrome::trailing(ui, |ui| {
                 if !self.cascades_tab && allowed && count > 0 {
                     let label = match count {
@@ -311,6 +414,13 @@ impl Network {
                     scan = ui
                         .add_enabled(!busy, crate::chrome::primary_if(!busy, label))
                         .clicked();
+                }
+                if ui
+                    .button("?")
+                    .on_hover_text("Как устроена сеть, каскад и автопочинка")
+                    .clicked()
+                {
+                    self.show_help = true;
                 }
                 ui.add_enabled_ui(!busy, |ui| {
                     if super::chrome::segmented(
@@ -323,30 +433,52 @@ impl Network {
                 });
             });
         });
-        ui.add_space(12.);
+        if self.show_help {
+            let modal = crate::chrome::modal("network-help-modal").show(ui.ctx(), |ui| {
+                ui.set_width(520.);
+                ui.label(RichText::new("Как работает сеть в DroidHub").font(super::chrome::bold(ui, 17.)));
+                ui.add_space(8.);
+                ui.label("Схема движения трафика:");
+                super::chrome::surface().inner_margin(10).show(ui, |ui| {
+                    ui.monospace("Телефон (V2Box) → Мост (РФ) → Зарубежный сервер / Прокси → Интернет");
+                });
+                ui.add_space(8.);
+                for (title, desc) in [
+                    ("1. Каскады и серверы", "Хранят адреса моста, выхода и шаблон VLESS. Если сервер упал или сменился — просто добавьте новый профиль и сделайте его активным."),
+                    ("2. Привязка телефона", "Закрепляет за каждым телефоном его слот, каскад (или прокси) и ожидаемую страну (например, DE, GB, FR)."),
+                    ("3. Автопочинка", "Кнопка «Починить» сама отключает мешающий частный DNS, убирает конфликтные прокси, проверяет доступность VPS, запускает V2Box и перепроверяет внешний IP."),
+                    ("4. Защита сценариев", "Перед запуском прогрева DroidHub проверяет реальный внешний IP и страну прямо с телефона. Если VPN выключен или страна не та — сценарий остановится до входа в аккаунт."),
+                ] {
+                    ui.strong(title);
+                    ui.weak(desc);
+                    ui.add_space(4.);
+                }
+                ui.add_space(6.);
+                super::chrome::trailing(ui, |ui| {
+                    if ui.add(super::chrome::primary("Понятно")).clicked() {
+                        self.show_help = false;
+                    }
+                });
+            });
+            if modal.should_close() {
+                self.show_help = false;
+            }
+        }
+        ui.add_space(10.);
         scan
     }
 
     pub(super) fn leave_page(&mut self) {
         self.ask_check = false;
+        self.show_help = false;
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, allowed: bool) {
         if !allowed {
             return;
         }
-        if self.loaded && self.cascades_tab && !self.snapshot.cascades.is_empty() {
-            ui.collapsing(
-                "Проверка серверов с компьютера",
-                |ui| self.show_cascades(ui, allowed),
-            );
-        }
-        if self.loaded && (!self.snapshot.bindings.is_empty() || !self.snapshot.exits.is_empty()) {
-            ui.collapsing("Сохранённые результаты", |ui| {
-                self.show_bindings(ui)
-            });
-        }
         if let Some(error) = &self.error {
+            ui.add_space(8.);
             ui.colored_label(
                 crate::chrome::colors().error,
                 "Не удалось прочитать базу сети",
@@ -356,25 +488,45 @@ impl Network {
         if Path::new(&self.path) != default_path() {
             ui.weak("Открыта другая база для просмотра. Редактирование и проверка телефонов используют основную базу.");
         }
-        ui.collapsing("База сети · только чтение", |ui| {
-            if ui.button("Открыть основную базу").clicked() {
-                self.path = default_path().to_string_lossy().into_owned();
-                self.clear_source();
-                self.refresh_main();
-            }
-            if ui
-                .add(
-                    egui::TextEdit::singleline(&mut self.path)
-                        .desired_width(ui.available_width() - 18.),
-                )
-                .changed()
-            {
-                self.clear_source();
-            }
-            if ui.button("Загрузить").clicked() {
-                self.reload();
-            }
-        });
+        ui.add_space(10.);
+        ui.collapsing(
+            "Служебные сведения · база сети",
+            |ui| {
+                if self.loaded
+                    && (!self.snapshot.bindings.is_empty() || !self.snapshot.exits.is_empty())
+                {
+                    ui.collapsing(
+                        "Архив сохранённых привязок и выходов",
+                        |ui| self.show_bindings(ui),
+                    );
+                }
+                if self.loaded && self.cascades_tab && !self.snapshot.cascades.is_empty() {
+                    ui.collapsing(
+                        "Расширенная проверка серверов",
+                        |ui| self.show_cascades(ui, allowed),
+                    );
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Открыть основную базу").clicked() {
+                        self.path = default_path().to_string_lossy().into_owned();
+                        self.clear_source();
+                        self.refresh_main();
+                    }
+                    if ui.button("Перечитать").clicked() {
+                        self.reload();
+                    }
+                });
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.path)
+                            .desired_width((ui.available_width() - 18.).max(200.)),
+                    )
+                    .changed()
+                {
+                    self.clear_source();
+                }
+            },
+        );
     }
     fn clear_source(&mut self) {
         self.ask_check = false;

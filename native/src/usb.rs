@@ -110,11 +110,15 @@ impl<'a> Device<'a> {
             "proxy" => "exec:settings get global http_proxy".into(),
             "proxy_settings" => "exec:for k in global_http_proxy_pac http_proxy global_http_proxy_host global_http_proxy_port global_http_proxy_exclusion_list private_dns_mode; do settings get global $k; done".into(),
             "vpn_owner" => "exec:dumpsys vpn_management".into(),
-            "public_ip" => "exec:curl -q -fsS --max-time 4 --max-filesize 16384 https://api.country.is".into(),
+            "public_ip" => concat!(
+                "exec:curl -q -fsS --max-time 6 --max-filesize 16384 https://api.country.is",
+                " || (printf 'GET /json/?fields=status,country,countryCode,city,isp,query HTTP/1.1\\r\\nHost: ip-api.com\\r\\nConnection: close\\r\\n\\r\\n'; sleep 2) | toybox nc -w 6 208.95.112.1 80",
+                " || (printf 'GET /json/?fields=status,country,countryCode,city,isp,query HTTP/1.1\\r\\nHost: ip-api.com\\r\\nConnection: close\\r\\n\\r\\n'; sleep 2) | toybox nc -w 6 ip-api.com 80"
+            ).into(),
             #[cfg(feature = "eframe")]
             "public_ip_proxy" => {
                 let endpoint = params.as_str().filter(|v| crate::network_profile::valid_endpoint(v)).ok_or(FAILED)?;
-                format!("exec:curl -q -fsS --max-time 4 --max-filesize 16384 --noproxy '' --proxy http://{endpoint} https://api.country.is")
+                format!("exec:curl -q -fsS --max-time 6 --max-filesize 16384 --noproxy '' --proxy http://{endpoint} https://api.country.is")
             }
             "power" => "exec:dumpsys power".into(),
             "focus" => "exec:dumpsys window displays".into(),
