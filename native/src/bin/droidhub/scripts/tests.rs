@@ -580,3 +580,22 @@ fn compact_layout_shows_more_scripts_without_hiding_actions() {
         assert!(!cells.iter().any(|(s, _)| s == "Подробнее"));
     }
 }
+
+#[test]
+fn three_scenario_modes_match_google_continuous_and_hybrid_labels() {
+    assert_eq!(
+        ScenarioKind::for_scenario("google_warmup"),
+        ScenarioKind::Continuous
+    );
+    assert_eq!(
+        ScenarioKind::for_scenario("account_warmup"),
+        ScenarioKind::Scheduled
+    );
+    assert_eq!(
+        ScenarioKind::for_scenario("full_diagnostics"),
+        ScenarioKind::OneShot
+    );
+    assert_eq!(ScenarioKind::Continuous.section_title(), "Постоянные");
+    assert_eq!(ScenarioKind::Scheduled.section_title(), "Гибридные");
+    assert_eq!(ScenarioKind::OneShot.section_title(), "Разовые");
+}

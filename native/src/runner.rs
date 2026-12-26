@@ -89,10 +89,12 @@ pub fn validate(req: &Value) -> Result<()> {
                 p["auth_route"].as_str(),
                 Some("android_settings" | "browser")
             );
+            let mode_ok = matches!(p["run_mode"].as_str(), Some("continuous" | "hybrid"));
             account_ok
                 && region_ok
                 && days_ok
                 && auth_ok
+                && mode_ok
                 && p["strict_env"].is_boolean()
                 && p["force_session"].is_boolean()
                 && p["tg_notify"].is_boolean()
@@ -132,7 +134,7 @@ pub fn validate(req: &Value) -> Result<()> {
         Some("phone_diagnostics" | "settings_check") => ("1.0.0", 0),
         Some("full_diagnostics") => ("1.1.0", 2),
         Some("phone_geo_setup") => ("1.0.0", 1 + usize::from(p.get("check_network").is_some())),
-        Some("google_warmup") => ("1.2.0", 7),
+        Some("google_warmup") => ("1.3.0", 8),
         Some("google_region_check") => ("1.0.0", 4),
         Some("account_warmup") => ("1.2.0", 4),
         _ => ("1.0.0", 1),
@@ -665,6 +667,10 @@ pub(crate) fn worker(path: PathBuf, source: impl Read, mut out: impl Write) -> R
                     force_session: params["force_session"] == true,
                     tg_notify: params["tg_notify"] != false,
                     human_checkpoint_timeout_secs: None,
+                    run_mode: params["run_mode"]
+                        .as_str()
+                        .unwrap_or("continuous")
+                        .to_owned(),
                 };
                 let plan_store = crate::google_warmup_store::PlanStore::new(
                     path.with_file_name("google_warmup_plans.json"),
@@ -745,6 +751,7 @@ pub(crate) fn worker(path: PathBuf, source: impl Read, mut out: impl Write) -> R
                     force_session: true,
                     tg_notify: params["tg_notify"] != false,
                     human_checkpoint_timeout_secs: None,
+                    run_mode: "hybrid".to_owned(),
                 };
                 let plan_store = crate::google_warmup_store::PlanStore::new(
                     path.with_file_name("google_warmup_plans.json"),
@@ -1698,8 +1705,9 @@ fn scope_change_requires_new_confirmation() {
 fn google_warmup_validation_and_network_verify_work() {
     let valid_req = json!({
         "scenario": "google_warmup",
-        "version": "1.2.0",
+        "version": "1.3.0",
         "params": {
+            "run_mode": "continuous",
             "account_entry_id": "0123456789abcdef0123456789abcdef",
             "region": "DE",
             "target_days": 14,
@@ -1711,6 +1719,14 @@ fn google_warmup_validation_and_network_verify_work() {
         "bindings": {"A": "7"}
     });
     assert!(validate(&valid_req).is_ok());
+
+    let mut hybrid_req = valid_req.clone();
+    hybrid_req["params"]["run_mode"] = json!("hybrid");
+    assert!(validate(&hybrid_req).is_ok());
+
+    let mut bad_mode = valid_req.clone();
+    bad_mode["params"]["run_mode"] = json!("turbo");
+    assert!(validate(&bad_mode).is_err());
 
     let mut two_targets = valid_req.clone();
     two_targets["bindings"] = json!({"A": "7", "B": "8"});

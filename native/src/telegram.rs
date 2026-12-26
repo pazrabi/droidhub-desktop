@@ -32,15 +32,96 @@ fn key() -> Result<keyring::Entry> {
     )
     .map_err(|_| MISSING)
 }
-fn response(status: u16, bytes: &[u8]) -> Result<Value> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BotCommand {
+    Status,
+    Pause(Option<String>),
+    Resume(Option<String>),
+    Cancel(Option<String>),
+    CheckRegion(Option<String>),
+    Help,
+}
+
+fn response_value(status: u16, bytes: &[u8]) -> Result<Value> {
     if status != 200 || bytes.len() > 65536 {
         return Err(FAILED);
     }
     let mut payload: Value = serde_json::from_slice(bytes).map_err(|_| FAILED)?;
-    if payload["ok"] != true || !payload["result"].is_object() {
+    if payload["ok"] != true {
         return Err(FAILED);
     }
     Ok(payload["result"].take())
+}
+
+fn response(status: u16, bytes: &[u8]) -> Result<Value> {
+    let val = response_value(status, bytes)?;
+    if !val.is_object() {
+        return Err(FAILED);
+    }
+    Ok(val)
+}
+
+pub fn parse_command(text: &str) -> Option<BotCommand> {
+    let trimmed = text.trim();
+    if !trimmed.starts_with('/') {
+        return None;
+    }
+    let mut parts = trimmed.splitn(2, char::is_whitespace);
+    let raw_cmd = parts.next()?;
+    let cmd = raw_cmd
+        .split('@')
+        .next()
+        .unwrap_or(raw_cmd)
+        .to_ascii_lowercase();
+    let arg = parts
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    match cmd.as_str() {
+        "/status" | "/stat" | "/s" => Some(BotCommand::Status),
+        "/pause" | "/hold" => Some(BotCommand::Pause(arg)),
+        "/resume" | "/continue" | "/go" => Some(BotCommand::Resume(arg)),
+        "/stop" | "/cancel" | "/end" => Some(BotCommand::Cancel(arg)),
+        "/region" | "/geo" => Some(BotCommand::CheckRegion(arg)),
+        "/help" | "/start" => Some(BotCommand::Help),
+        _ => None,
+    }
+}
+
+fn parse_updates(
+    expected_chat_id: &str,
+    bytes: &[u8],
+    status: u16,
+) -> Result<(i64, Vec<BotCommand>)> {
+    let result = response_value(status, bytes)?;
+    let Some(items) = result.as_array() else {
+        return Err(FAILED);
+    };
+    let mut next_offset = 0i64;
+    let mut commands = Vec::new();
+    for update in items {
+        if let Some(uid) = update["update_id"].as_i64() {
+            next_offset = next_offset.max(uid.saturating_add(1));
+        }
+        let msg = &update["message"];
+        if !msg.is_object() {
+            continue;
+        }
+        let chat_ok = msg["chat"]["id"]
+            .as_i64()
+            .is_some_and(|id| id.to_string() == expected_chat_id);
+        // Never allow foreign Telegram chats to control devices or plans.
+        if !chat_ok {
+            continue;
+        }
+        if let Some(text) = msg["text"].as_str() {
+            if let Some(cmd) = parse_command(text) {
+                commands.push(cmd);
+            }
+        }
+    }
+    Ok((next_offset, commands))
 }
 impl Destination {
     fn new(token: Secret, chat: Secret) -> Result<Self> {
@@ -83,7 +164,7 @@ impl Destination {
         #[cfg(not(any(windows, target_os = "macos")))]
         Err(MISSING)
     }
-    fn call(&self, method: &str, fields: &[(&str, &str)]) -> Result<Value> {
+    fn call_raw(&self, method: &str, fields: &[(&str, &str)]) -> Result<(u16, Vec<u8>)> {
         let url = Zeroizing::new(format!(
             "https://api.telegram.org/bot{}/{method}",
             self.token.as_str()
@@ -99,6 +180,10 @@ impl Destination {
             .limit(65536)
             .read_to_vec()
             .map_err(|_| FAILED)?;
+        Ok((status, bytes))
+    }
+    fn call(&self, method: &str, fields: &[(&str, &str)]) -> Result<Value> {
+        let (status, bytes) = self.call_raw(method, fields)?;
         response(status, &bytes)
     }
     fn verify(&self) -> Result<()> {
@@ -120,13 +205,27 @@ impl Destination {
         Ok(())
     }
 }
-pub(crate) fn send(message: &str) -> bool {
+pub fn send(message: &str) -> bool {
     let Ok(d) = crate::hub_client::background_read(Destination::load) else {
         return false;
     };
     let text = format!("[DroidHub Desktop] {message}");
     d.call("sendMessage", &[("chat_id", &d.chat), ("text", &text)])
         .is_ok()
+}
+pub fn poll_commands(offset: i64) -> Result<(i64, Vec<BotCommand>)> {
+    let d = crate::hub_client::background_read(Destination::load)?;
+    let offset_str = offset.max(0).to_string();
+    let (status, bytes) = d.call_raw(
+        "getUpdates",
+        &[
+            ("offset", &offset_str),
+            ("timeout", "0"),
+            ("allowed_updates", r#"["message"]"#),
+        ],
+    )?;
+    let (next, cmds) = parse_updates(d.chat.as_str(), &bytes, status)?;
+    Ok((offset.max(next), cmds))
 }
 pub fn check() -> Result<()> {
     Destination::load()?.verify()
@@ -200,5 +299,45 @@ mod tests {
         ] {
             assert_eq!(response(200, data.as_bytes()), Err(FAILED))
         }
+    }
+    #[test]
+    fn parses_commands_and_rejects_foreign_chats() {
+        assert_eq!(parse_command("/status"), Some(BotCommand::Status));
+        assert_eq!(
+            parse_command("/STATUS@DroidHubBot"),
+            Some(BotCommand::Status)
+        );
+        assert_eq!(
+            parse_command("/pause DE"),
+            Some(BotCommand::Pause(Some("DE".into())))
+        );
+        assert_eq!(parse_command("/resume"), Some(BotCommand::Resume(None)));
+        assert_eq!(
+            parse_command("/stop 3113"),
+            Some(BotCommand::Cancel(Some("3113".into())))
+        );
+        assert_eq!(
+            parse_command("/region GB"),
+            Some(BotCommand::CheckRegion(Some("GB".into())))
+        );
+        assert_eq!(parse_command("/help"), Some(BotCommand::Help));
+        assert_eq!(parse_command("hello"), None);
+        assert_eq!(parse_command("/unknown"), None);
+
+        let payload = json!({
+            "ok": true,
+            "result": [
+                {"update_id": 10, "message": {"chat": {"id": 999}, "text": "/stop"}},
+                {"update_id": 11, "message": {"chat": {"id": -123}, "text": "/pause DE"}},
+                {"update_id": 12, "message": {"chat": {"id": -123}, "text": "/status@bot"}}
+            ]
+        })
+        .to_string();
+        let (next, cmds) = parse_updates("-123", payload.as_bytes(), 200).unwrap();
+        assert_eq!(next, 13);
+        assert_eq!(
+            cmds,
+            vec![BotCommand::Pause(Some("DE".into())), BotCommand::Status]
+        );
     }
 }

@@ -299,6 +299,54 @@ impl<'de> Deserialize<'de> for RegionHistoryEntry {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanActionEntry {
+    pub at: String,
+    pub kind: String,
+    pub text: String,
+}
+
+impl Serialize for PlanActionEntry {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("PlanActionEntry", 3)?;
+        state.serialize_field("at", &self.at)?;
+        state.serialize_field("kind", &self.kind)?;
+        state.serialize_field("text", &self.text)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for PlanActionEntry {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let object = value
+            .as_object()
+            .ok_or_else(|| de_err::<D::Error>("action entry must be an object"))?;
+        Ok(Self {
+            at: optional_string::<D::Error>(object, "at", "")?,
+            kind: optional_string::<D::Error>(object, "kind", "")?,
+            text: optional_string::<D::Error>(object, "text", "")?,
+        })
+    }
+}
+
+pub fn normalize_run_mode(raw: &str) -> &'static str {
+    if raw.trim().eq_ignore_ascii_case("hybrid") || raw.trim().eq_ignore_ascii_case("scheduled") {
+        "hybrid"
+    } else {
+        "continuous"
+    }
+}
+
+pub fn target_waves_for_day(day: u32, _target_days: u32) -> u32 {
+    match day {
+        0..=1 => 2,
+        2..=3 => 3,
+        _ => 4,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanRecord {
     pub account_entry_id: String,
     pub region: String,
@@ -323,12 +371,19 @@ pub struct PlanRecord {
     pub auto_retry_count: u32,
     pub auto_retry_date: String,
     pub auto_retry_after: String,
+    pub run_mode: String,
+    pub current_activity: String,
+    pub activity_updated_at: String,
+    pub next_wave_at: String,
+    pub waves_today: u32,
+    pub waves_date: String,
+    pub action_log: Vec<PlanActionEntry>,
 }
 
 impl Serialize for PlanRecord {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut state = serializer.serialize_struct("PlanRecord", 23)?;
+        let mut state = serializer.serialize_struct("PlanRecord", 30)?;
         state.serialize_field("account_entry_id", &self.account_entry_id)?;
         state.serialize_field("region", &self.region)?;
         state.serialize_field("device_id", &self.device_id)?;
@@ -352,6 +407,13 @@ impl Serialize for PlanRecord {
         state.serialize_field("auto_retry_count", &self.auto_retry_count)?;
         state.serialize_field("auto_retry_date", &self.auto_retry_date)?;
         state.serialize_field("auto_retry_after", &self.auto_retry_after)?;
+        state.serialize_field("run_mode", &self.run_mode)?;
+        state.serialize_field("current_activity", &self.current_activity)?;
+        state.serialize_field("activity_updated_at", &self.activity_updated_at)?;
+        state.serialize_field("next_wave_at", &self.next_wave_at)?;
+        state.serialize_field("waves_today", &self.waves_today)?;
+        state.serialize_field("waves_date", &self.waves_date)?;
+        state.serialize_field("action_log", &self.action_log)?;
         state.end()
     }
 }
@@ -393,11 +455,26 @@ impl<'de> Deserialize<'de> for PlanRecord {
                 .collect(),
             Some(_) => Vec::new(),
         };
+        let action_log = match object.get("action_log") {
+            None | Some(serde_json::Value::Null) => Vec::new(),
+            Some(serde_json::Value::Array(items)) => items
+                .iter()
+                .filter_map(|item| PlanActionEntry::deserialize(item.clone()).ok())
+                .collect(),
+            Some(_) => Vec::new(),
+        };
         let auto_retry_count = object
             .get("auto_retry_count")
             .and_then(serde_json::Value::as_u64)
             .and_then(|v| u32::try_from(v).ok())
             .unwrap_or(0);
+        let waves_today = object
+            .get("waves_today")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(0);
+        // Legacy records without `run_mode` keep their daily hybrid cadence until switched.
+        let run_mode = optional_string::<D::Error>(object, "run_mode", "hybrid")?;
         Ok(Self {
             account_entry_id: optional_string::<D::Error>(object, "account_entry_id", "")?,
             region: optional_string::<D::Error>(object, "region", "")?,
@@ -422,6 +499,13 @@ impl<'de> Deserialize<'de> for PlanRecord {
             auto_retry_count,
             auto_retry_date: optional_string::<D::Error>(object, "auto_retry_date", "")?,
             auto_retry_after: optional_string::<D::Error>(object, "auto_retry_after", "")?,
+            run_mode: normalize_run_mode(&run_mode).to_owned(),
+            current_activity: optional_string::<D::Error>(object, "current_activity", "")?,
+            activity_updated_at: optional_string::<D::Error>(object, "activity_updated_at", "")?,
+            next_wave_at: optional_string::<D::Error>(object, "next_wave_at", "")?,
+            waves_today,
+            waves_date: optional_string::<D::Error>(object, "waves_date", "")?,
+            action_log,
         })
     }
 }
@@ -451,6 +535,7 @@ pub enum PlanChange {
     Pause { paused: bool, after_session: bool },
     End,
     DailyTime(chrono::NaiveTime),
+    RunMode(String),
 }
 
 pub struct PlanStore {
@@ -835,7 +920,39 @@ impl PlanStore {
         force_session: bool,
         today: Option<&str>,
     ) -> Result<(u32, DayWarmupRule, bool), PlanError> {
+        self.prepare_session_with_mode(
+            account_entry_id,
+            device_id,
+            region,
+            target_days,
+            auth_route,
+            strict_env,
+            tg_notify,
+            auto_continue,
+            force_session,
+            "hybrid",
+            today,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_session_with_mode(
+        &self,
+        account_entry_id: &str,
+        device_id: &str,
+        region: &str,
+        target_days: u32,
+        auth_route: &str,
+        strict_env: bool,
+        tg_notify: bool,
+        auto_continue: bool,
+        force_session: bool,
+        run_mode: &str,
+        today: Option<&str>,
+    ) -> Result<(u32, DayWarmupRule, bool), PlanError> {
         let today_str = today.map(str::to_owned).unwrap_or_else(today_string);
+        let norm_mode = normalize_run_mode(run_mode);
+        let continuous = norm_mode == "continuous";
         self.with_edit(|plans| {
             let needs_new = match plans.get(account_entry_id) {
                 None => true,
@@ -868,6 +985,13 @@ impl PlanStore {
                         auto_retry_count: 0,
                         auto_retry_date: String::new(),
                         auto_retry_after: String::new(),
+                        run_mode: norm_mode.to_owned(),
+                        current_activity: String::new(),
+                        activity_updated_at: String::new(),
+                        next_wave_at: String::new(),
+                        waves_today: 0,
+                        waves_date: String::new(),
+                        action_log: Vec::new(),
                     },
                 );
                 return Ok(((1, get_day_rule(1, target_days), false), true));
@@ -891,16 +1015,177 @@ impl PlanStore {
             if !force_session && (plan.paused || plan.status == "paused") {
                 return Err(PlanError::Probe("WARMUP_PLAN_PAUSED"));
             }
-            if !force_session && plan.last_session_date == today_str {
+            if !force_session && !continuous && plan.last_session_date == today_str {
                 return Err(PlanError::Probe("WARMUP_DAY_COOLDOWN"));
             }
             let plan = plans.get_mut(account_entry_id).expect("plan exists");
             plan.auth_route = auth_route.to_owned();
             plan.strict_env = strict_env;
             plan.tg_notify = tg_notify;
+            plan.run_mode = norm_mode.to_owned();
             let next_day = completed + 1;
             Ok(((next_day, get_day_rule(next_day, target_days), false), true))
         })
+    }
+
+    pub fn set_activity(
+        &self,
+        account_entry_id: &str,
+        activity: &str,
+        next_wave_at: Option<&str>,
+        action_kind: Option<&str>,
+        action_text: Option<&str>,
+    ) -> Result<(), String> {
+        let now_iso = now_rfc3339(Utc::now());
+        self.with_edit(|plans| {
+            let Some(plan) = plans.get_mut(account_entry_id) else {
+                return Ok(((), false));
+            };
+            plan.current_activity = activity.to_owned();
+            plan.activity_updated_at = now_iso.clone();
+            if let Some(next_at) = next_wave_at {
+                plan.next_wave_at = next_at.to_owned();
+            }
+            if let Some(text) = action_text.filter(|t| !t.trim().is_empty()) {
+                plan.action_log.push(PlanActionEntry {
+                    at: now_iso,
+                    kind: action_kind.unwrap_or("info").to_owned(),
+                    text: text.to_owned(),
+                });
+                let len = plan.action_log.len();
+                if len > 40 {
+                    plan.action_log.drain(0..len - 40);
+                }
+            }
+            Ok(((), true))
+        })
+        .map_err(|error| error.to_string())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_wave_progress(
+        &self,
+        account_entry_id: &str,
+        device_id: &str,
+        region: &str,
+        target_days: u32,
+        day: u32,
+        phase: &str,
+        target_waves: u32,
+        next_wave_at: &str,
+        activity: &str,
+        action_text: &str,
+        auth_route: &str,
+        strict_env: bool,
+        tg_notify: bool,
+        today: Option<&str>,
+    ) -> Result<(PlanRecord, bool), String> {
+        let today_str = today.map(str::to_owned).unwrap_or_else(today_string);
+        let now_iso = now_rfc3339(Utc::now());
+        self.with_edit(|plans| {
+            let Some(plan) = plans.get_mut(account_entry_id) else {
+                return Ok((
+                    (
+                        PlanRecord {
+                            account_entry_id: account_entry_id.to_owned(),
+                            region: region.to_owned(),
+                            device_id: device_id.to_owned(),
+                            target_days,
+                            auth_route: auth_route.to_owned(),
+                            strict_env,
+                            tg_notify,
+                            auto_continue: true,
+                            paused: false,
+                            pause_after: false,
+                            daily_time: String::new(),
+                            next_session_at: String::new(),
+                            completed_days: 0,
+                            last_session_date: String::new(),
+                            last_session_at: String::new(),
+                            status: "cancelled".to_owned(),
+                            history: Vec::new(),
+                            region_status: GoogleRegionStatus::default(),
+                            region_history: Vec::new(),
+                            used_topics: Vec::new(),
+                            auto_retry_count: 0,
+                            auto_retry_date: String::new(),
+                            auto_retry_after: String::new(),
+                            run_mode: "continuous".to_owned(),
+                            current_activity: String::new(),
+                            activity_updated_at: String::new(),
+                            next_wave_at: String::new(),
+                            waves_today: 0,
+                            waves_date: String::new(),
+                            action_log: Vec::new(),
+                        },
+                        false,
+                    ),
+                    false,
+                ));
+            };
+            if plan.status == "cancelled" {
+                return Ok(((plan.clone(), false), false));
+            }
+            if plan.waves_date != today_str {
+                plan.waves_date = today_str.clone();
+                plan.waves_today = 0;
+            }
+            plan.waves_today += 1;
+            plan.account_entry_id = account_entry_id.to_owned();
+            plan.region = region.to_owned();
+            plan.device_id = device_id.to_owned();
+            plan.target_days = target_days;
+            plan.auth_route = auth_route.to_owned();
+            plan.strict_env = strict_env;
+            plan.tg_notify = tg_notify;
+            plan.run_mode = "continuous".to_owned();
+            plan.paused |= plan.pause_after || plan.status == "paused";
+            plan.pause_after = false;
+            plan.last_session_at = now_iso.clone();
+            plan.auto_retry_count = 0;
+            plan.auto_retry_date.clear();
+            plan.auto_retry_after.clear();
+            plan.current_activity = activity.to_owned();
+            plan.activity_updated_at = now_iso.clone();
+            plan.next_wave_at = next_wave_at.to_owned();
+            if !action_text.trim().is_empty() {
+                plan.action_log.push(PlanActionEntry {
+                    at: now_iso.clone(),
+                    kind: "wave".to_owned(),
+                    text: action_text.to_owned(),
+                });
+                let len = plan.action_log.len();
+                if len > 40 {
+                    plan.action_log.drain(0..len - 40);
+                }
+            }
+            let day_completed =
+                plan.waves_today >= target_waves.max(1) && plan.last_session_date != today_str;
+            if day_completed {
+                plan.completed_days = plan.completed_days.max(day);
+                plan.last_session_date = today_str.clone();
+                plan.history.push(PlanHistoryEntry {
+                    day,
+                    date: today_str,
+                    phase: phase.to_owned(),
+                    at: now_iso,
+                });
+                let len = plan.history.len();
+                if len > 60 {
+                    plan.history.drain(0..len - 60);
+                }
+            }
+            let done = plan.completed_days >= plan.target_days;
+            plan.paused &= !done;
+            plan.status = if done { "completed" } else { "active" }.to_owned();
+            if done {
+                plan.next_wave_at.clear();
+                plan.next_session_at.clear();
+                plan.current_activity = "План завершён".to_owned();
+            }
+            Ok(((plan.clone(), day_completed), true))
+        })
+        .map_err(|error| error.to_string())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -947,6 +1232,13 @@ impl PlanStore {
                     auto_retry_count: 0,
                     auto_retry_date: String::new(),
                     auto_retry_after: String::new(),
+                    run_mode: "hybrid".to_owned(),
+                    current_activity: String::new(),
+                    activity_updated_at: String::new(),
+                    next_wave_at: String::new(),
+                    waves_today: 0,
+                    waves_date: String::new(),
+                    action_log: Vec::new(),
                 });
                 if plan.status == "cancelled" {
                     return Ok((plan, false));
@@ -1065,6 +1357,32 @@ impl PlanStore {
                     plan.pause_after = false;
                     plan.next_session_at.clear();
                 }
+                PlanChange::RunMode(mode) => {
+                    let norm = normalize_run_mode(&mode);
+                    plan.run_mode = norm.to_owned();
+                    let now_iso = now_rfc3339(Utc::now());
+                    if norm == "continuous" {
+                        plan.next_wave_at.clear();
+                        plan.current_activity = "Постоянный 24/7 режим включён".to_owned();
+                    } else {
+                        plan.next_wave_at.clear();
+                        plan.current_activity = "Гибридный ежедневный режим".to_owned();
+                    }
+                    plan.activity_updated_at = now_iso.clone();
+                    plan.action_log.push(PlanActionEntry {
+                        at: now_iso,
+                        kind: "mode".to_owned(),
+                        text: if norm == "continuous" {
+                            "Переключён на постоянный режим 24/7".to_owned()
+                        } else {
+                            "Переключён на гибридный режим".to_owned()
+                        },
+                    });
+                    let len = plan.action_log.len();
+                    if len > 40 {
+                        plan.action_log.drain(0..len - 40);
+                    }
+                }
                 PlanChange::DailyTime(time) => {
                     let now = Local::now();
                     let minimum = parse_rfc3339_utc(&plan.last_session_at)
@@ -1108,15 +1426,26 @@ impl PlanStore {
             if plan.paused || plan.pause_after || plan.status == "paused" || !plan.auto_continue {
                 continue;
             }
-            if plan.last_session_date == today_str {
-                continue;
-            }
             if !plan.auto_retry_after.trim().is_empty() && plan.auto_retry_date == today_str {
                 if let Some(retry_at) = parse_rfc3339_utc(&plan.auto_retry_after) {
                     if current < retry_at {
                         continue;
                     }
                 }
+            }
+            if plan.run_mode == "continuous" {
+                if !plan.next_wave_at.trim().is_empty() {
+                    if let Some(next_at) = parse_rfc3339_utc(&plan.next_wave_at) {
+                        if current < next_at {
+                            continue;
+                        }
+                    }
+                }
+                due.push(plan);
+                continue;
+            }
+            if plan.last_session_date == today_str {
+                continue;
             }
             if !plan.next_session_at.trim().is_empty() {
                 let next_at = parse_rfc3339_utc(&plan.next_session_at)
@@ -1911,5 +2240,107 @@ mod tests {
             .unwrap();
         assert_eq!(store.unfinished().unwrap().len(), 0);
         assert_eq!(store.completed().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn continuous_mode_waves_action_log_and_legacy_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("google_warmup_plans.json");
+        let id = "11223344556677889900aabbccddeeff";
+        // Legacy JSON without run_mode defaults cleanly to hybrid.
+        let legacy = format!(
+            r#"{{"{id}":{{"account_entry_id":"{id}","region":"DE","device_id":"USB1","target_days":7,"completed_days":2,"status":"active"}}}}"#
+        );
+        std::fs::write(&path, legacy).unwrap();
+        let store = PlanStore::new(&path);
+        let p = store.get(id).unwrap().unwrap();
+        assert_eq!(p.run_mode, "hybrid");
+
+        // Switching to continuous mode allows multi-wave scheduling.
+        store
+            .apply_change(&p, PlanChange::RunMode("continuous".into()))
+            .unwrap();
+        let (day, _, done) = store
+            .prepare_session_with_mode(
+                id,
+                "USB1",
+                "DE",
+                7,
+                "android_settings",
+                true,
+                true,
+                true,
+                false,
+                "continuous",
+                Some("2026-12-27"),
+            )
+            .unwrap();
+        assert_eq!(day, 3);
+        assert!(!done);
+
+        // Waves progress and advance completed_days only once daily quota is reached.
+        let (p1, day_done1) = store
+            .record_wave_progress(
+                id,
+                "USB1",
+                "DE",
+                7,
+                3,
+                "wave",
+                2,
+                "2099-01-01T00:00:00Z",
+                "Пауза отдыха",
+                "Волна 1/2",
+                "android_settings",
+                true,
+                true,
+                Some("2026-12-27"),
+            )
+            .unwrap();
+        assert!(!day_done1);
+        assert_eq!(p1.waves_today, 1);
+        assert_eq!(p1.completed_days, 2);
+        // Not due yet because next_wave_at is in the future.
+        let now = Utc::now();
+        assert!(store
+            .due_plans(Some(now), Some("2026-12-27"))
+            .unwrap()
+            .is_empty());
+
+        let (p2, day_done2) = store
+            .record_wave_progress(
+                id,
+                "USB1",
+                "DE",
+                7,
+                3,
+                "wave",
+                2,
+                "2020-01-01T00:00:00Z",
+                "Ночной сон",
+                "Волна 2/2",
+                "android_settings",
+                true,
+                true,
+                Some("2026-12-27"),
+            )
+            .unwrap();
+        assert!(day_done2);
+        assert_eq!(p2.completed_days, 3);
+        assert_eq!(
+            store
+                .due_plans(Some(now), Some("2026-12-27"))
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // Action log caps cleanly at 40 entries.
+        for i in 0..45 {
+            store
+                .set_activity(id, "Тест", None, Some("info"), Some(&format!("entry {i}")))
+                .unwrap();
+        }
+        assert_eq!(store.get(id).unwrap().unwrap().action_log.len(), 40);
     }
 }

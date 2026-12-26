@@ -721,6 +721,7 @@ pub struct WarmupOptions {
     pub force_session: bool,
     pub tg_notify: bool,
     pub human_checkpoint_timeout_secs: Option<u64>,
+    pub run_mode: String,
 }
 
 impl Default for WarmupOptions {
@@ -735,8 +736,79 @@ impl Default for WarmupOptions {
             force_session: false,
             tg_notify: true,
             human_checkpoint_timeout_secs: None,
+            run_mode: "hybrid".to_owned(),
         }
     }
+}
+
+/// Checks whether the given UTC time falls into the target region's nighttime sleep window (23:00–08:30).
+pub fn is_region_nighttime(
+    profile: &RegionProfile,
+    now_utc: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    let Ok(tz) = profile.timezone.parse::<chrono_tz::Tz>() else {
+        return false;
+    };
+    let local = now_utc.with_timezone(&tz);
+    use chrono::Timelike;
+    let mins = local.hour() * 60 + local.minute();
+    mins >= 23 * 60 || mins < 8 * 60 + 30
+}
+
+/// Computes the next morning wakeup timestamp (08:30 + random jitter) in the target region's timezone.
+pub fn next_morning_utc(
+    profile: &RegionProfile,
+    now_utc: chrono::DateTime<chrono::Utc>,
+) -> chrono::DateTime<chrono::Utc> {
+    let jitter_mins = i64::from(rand_range(0, 40));
+    let Ok(tz) = profile.timezone.parse::<chrono_tz::Tz>() else {
+        return now_utc + chrono::Duration::hours(8) + chrono::Duration::minutes(jitter_mins);
+    };
+    use chrono::{TimeZone, Timelike};
+    let local = now_utc.with_timezone(&tz);
+    let mins = local.hour() * 60 + local.minute();
+    let date = if mins < 8 * 60 + 30 {
+        local.date_naive()
+    } else {
+        local
+            .date_naive()
+            .succ_opt()
+            .unwrap_or_else(|| local.date_naive())
+    };
+    let target_naive = date
+        .and_hms_opt(8, 30, 0)
+        .unwrap_or_else(|| local.naive_local());
+    let local_wake = tz
+        .from_local_datetime(&target_naive)
+        .earliest()
+        .unwrap_or(local);
+    local_wake.with_timezone(&chrono::Utc) + chrono::Duration::minutes(jitter_mins)
+}
+
+/// Returns `(next_wave_utc, is_night_sleep)` for continuous 24/7 mode.
+pub fn next_wave_time_utc(
+    profile: &RegionProfile,
+    now_utc: chrono::DateTime<chrono::Utc>,
+    day_done: bool,
+) -> (chrono::DateTime<chrono::Utc>, bool) {
+    if day_done || is_region_nighttime(profile, now_utc) {
+        return (next_morning_utc(profile, now_utc), true);
+    }
+    let rest_mins = i64::from(rand_range(25, 75));
+    let candidate = now_utc + chrono::Duration::minutes(rest_mins);
+    if is_region_nighttime(profile, candidate) {
+        return (next_morning_utc(profile, candidate), true);
+    }
+    (candidate, false)
+}
+
+fn format_region_time(profile: &RegionProfile, utc: chrono::DateTime<chrono::Utc>) -> String {
+    if let Ok(tz) = profile.timezone.parse::<chrono_tz::Tz>() {
+        return utc.with_timezone(&tz).format("%H:%M").to_string();
+    }
+    utc.with_timezone(&chrono::Local)
+        .format("%H:%M")
+        .to_string()
 }
 
 // ---------------------------------------------------------------------------
@@ -2104,6 +2176,7 @@ struct WarmupParams<'a> {
     browser_pkg: Option<&'a str>,
     base_dir: &'a Path,
     checkpoint_timeout: Option<f64>,
+    run_mode: &'a str,
 }
 
 fn guard_ip_and_account(
@@ -2545,6 +2618,13 @@ fn perform_heavy_day_warmup(
         .as_ref()
         .is_none_or(|p| p.region_status.checked_date != today_str);
     if needs_daily_region_check && !cancelled() {
+        let _ = plan_store.set_activity(
+            params.account_entry_id,
+            &format!("Проверка региона {}", profile.code),
+            None,
+            None,
+            None,
+        );
         let _ = check_google_account_region(
             device,
             env,
@@ -2610,6 +2690,13 @@ fn perform_heavy_day_warmup(
         let query = topics[topic_idx % topics.len()];
         topic_idx += 1;
         used_this_session.push(query.to_owned());
+        let _ = plan_store.set_activity(
+            params.account_entry_id,
+            &format!("Поиск Google · {query}"),
+            None,
+            None,
+            None,
+        );
         let search_url = format!(
             "https://www.google.com/search?hl={}&gl={}&q={}",
             profile.hl,
@@ -2678,6 +2765,13 @@ fn perform_heavy_day_warmup(
 
         // Фаза Б: Google News (начиная со 2-го дня)
         if params.rule.visit_news && env.now_secs() < session_deadline {
+            let _ = plan_store.set_activity(
+                params.account_entry_id,
+                &format!("Google News · {}", profile.code),
+                None,
+                None,
+                None,
+            );
             let news_url = format!(
                 "https://news.google.com/?hl={}&gl={}&ceid={}",
                 profile.locale, profile.code, profile.ceid
@@ -2704,6 +2798,13 @@ fn perform_heavy_day_warmup(
             let yt_query = yt_topics[yt_idx % yt_topics.len()];
             yt_idx += 1;
             used_this_session.push(yt_query.to_owned());
+            let _ = plan_store.set_activity(
+                params.account_entry_id,
+                &format!("YouTube · {yt_query}"),
+                None,
+                None,
+                None,
+            );
             let yt_search_url = format!(
                 "https://www.youtube.com/results?search_query={}&hl={}&gl={}",
                 url_encode_query(yt_query),
@@ -2783,6 +2884,13 @@ fn perform_heavy_day_warmup(
         if params.rule.visit_maps && env.now_secs() < session_deadline {
             let maps_q = maps_list[maps_idx % maps_list.len()];
             maps_idx += 1;
+            let _ = plan_store.set_activity(
+                params.account_entry_id,
+                "Google Maps · маршруты",
+                None,
+                None,
+                None,
+            );
             let maps_url = format!(
                 "https://www.google.com/maps/search/{}/?hl={}",
                 url_encode_query(&maps_q.replace('+', " ")),
@@ -2808,6 +2916,13 @@ fn perform_heavy_day_warmup(
         // Фаза Д: Gmail (начиная с 7-го дня)
         if params.rule.visit_gmail && env.now_secs() < session_deadline {
             if device.package_installed("com.google.android.gm")? {
+                let _ = plan_store.set_activity(
+                    params.account_entry_id,
+                    "Gmail · проверка почты",
+                    None,
+                    None,
+                    None,
+                );
                 device.launch_app("com.google.android.gm")?;
                 if !safe_sleep(env, rand_f64(4.0, 6.5), cancelled) {
                     return Ok(false);
@@ -2835,6 +2950,13 @@ fn perform_heavy_day_warmup(
         // Фаза Е: Google Play витрина (начиная с 15-го дня)
         if params.rule.visit_play_store && env.now_secs() < session_deadline {
             if device.package_installed("com.android.vending")? {
+                let _ = plan_store.set_activity(
+                    params.account_entry_id,
+                    "Google Play · витрина",
+                    None,
+                    None,
+                    None,
+                );
                 device.launch_app("com.android.vending")?;
                 if !safe_sleep(env, rand_f64(4.0, 6.5), cancelled) {
                     return Ok(false);
@@ -2865,21 +2987,72 @@ fn perform_heavy_day_warmup(
     }
 
     let _ = plan_store.record_used_topics(params.account_entry_id, &used_this_session);
-    let saved_plan = plan_store
-        .record_session(
-            params.account_entry_id,
-            params.device_id,
-            profile.code,
-            params.days_goal,
-            params.current_day,
-            params.rule.phase,
-            already_completed,
-            params.auth_route,
-            params.strict_env,
-            params.tg_notify,
-            None,
-        )
-        .map_err(|_| PROBE_FAILED)?;
+    let is_continuous = params.run_mode == "continuous";
+    let (saved_plan, day_completed) = if is_continuous {
+        let now_utc = chrono::Utc::now();
+        let target_waves =
+            crate::google_warmup_store::target_waves_for_day(params.current_day, params.days_goal);
+        let cur_waves = existing_plan
+            .as_ref()
+            .filter(|p| p.waves_date == today_str)
+            .map_or(0, |p| p.waves_today)
+            + 1;
+        let will_complete_day = cur_waves >= target_waves;
+        let (next_utc, is_sleep) = next_wave_time_utc(profile, now_utc, will_complete_day);
+        let next_iso = next_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let wake_hhmm = format_region_time(profile, next_utc);
+        let next_activity = if is_sleep {
+            format!("Ночной сон ({}) до {wake_hhmm}", profile.code)
+        } else {
+            format!("Пауза отдыха до {wake_hhmm} ({})", profile.code)
+        };
+        let action_text = if will_complete_day {
+            format!(
+                "День {}/{} закрыт · волна {}/{} · {}",
+                params.current_day, params.days_goal, cur_waves, target_waves, next_activity
+            )
+        } else {
+            format!(
+                "Волна {}/{} (день {}) завершена · {}",
+                cur_waves, target_waves, params.current_day, next_activity
+            )
+        };
+        plan_store
+            .record_wave_progress(
+                params.account_entry_id,
+                params.device_id,
+                profile.code,
+                params.days_goal,
+                params.current_day,
+                params.rule.phase,
+                target_waves,
+                &next_iso,
+                &next_activity,
+                &action_text,
+                params.auth_route,
+                params.strict_env,
+                params.tg_notify,
+                None,
+            )
+            .map_err(|_| PROBE_FAILED)?
+    } else {
+        let p = plan_store
+            .record_session(
+                params.account_entry_id,
+                params.device_id,
+                profile.code,
+                params.days_goal,
+                params.current_day,
+                params.rule.phase,
+                already_completed,
+                params.auth_route,
+                params.strict_env,
+                params.tg_notify,
+                None,
+            )
+            .map_err(|_| PROBE_FAILED)?;
+        (p, true)
+    };
     if saved_plan.status == "completed" {
         let final_region = check_google_account_region(
             device,
@@ -2923,6 +3096,11 @@ fn perform_heavy_day_warmup(
         env.notify(&format!(
             "🏁 [{}] Прогрев Google ({}) полностью завершён: {}/{} дней! {region_summary}",
             params.device_id, profile.code, params.days_goal, params.days_goal
+        ));
+    } else if is_continuous && !day_completed {
+        env.notify(&format!(
+            "🌊 [{}] Волна дня {}/{} ({}) завершена. Следующая волна запустится автоматически.",
+            params.device_id, params.current_day, params.days_goal, profile.code
         ));
     } else {
         env.notify(&format!(
@@ -3168,8 +3346,9 @@ pub fn run(
     };
 
     // 3. Проверка правил многодневной отлеги (план прогрева)
+    let run_mode = crate::google_warmup_store::normalize_run_mode(&options.run_mode);
     let plan_info = match recorder.evaluate(STEP_PLAN_CHECK, || {
-        match plan_store.prepare_session(
+        match plan_store.prepare_session_with_mode(
             &options.account_entry_id,
             device_id,
             profile.code,
@@ -3179,6 +3358,7 @@ pub fn run(
             options.tg_notify,
             true,
             options.force_session,
+            run_mode,
             None,
         ) {
             Ok(value) => Ok(value),
@@ -3190,8 +3370,33 @@ pub fn run(
         None => return recorder.finish(),
     };
     let (current_day, rule, already_completed) = plan_info;
+    // In continuous 24/7 mode, respect nighttime in target region (23:00–08:30)
+    // unless the operator explicitly forced an immediate test launch.
+    if run_mode == "continuous" && !options.force_session {
+        let now_utc = chrono::Utc::now();
+        if is_region_nighttime(profile, now_utc) {
+            let wake_utc = next_morning_utc(profile, now_utc);
+            let wake_iso = wake_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            let wake_hhmm = format_region_time(profile, wake_utc);
+            let activity = format!("Ночной сон ({}) до {wake_hhmm}", profile.code);
+            let _ = plan_store.set_activity(
+                &options.account_entry_id,
+                &activity,
+                Some(&wake_iso),
+                Some("sleep"),
+                Some(&format!(
+                    "Автономный ночной сон до {wake_hhmm} ({})",
+                    profile.code
+                )),
+            );
+            recorder.record(STEP_WARMUP, true, None);
+            recorder.result["status"] = json!("succeeded");
+            return recorder.finish();
+        }
+    }
     let minutes_goal = match options.session_minutes {
         Some(minutes) => minutes.clamp(1, 60),
+        None if run_mode == "continuous" => rule.session_minutes.clamp(6, 12),
         None => rule.session_minutes,
     };
 
@@ -3281,6 +3486,7 @@ pub fn run(
         browser_pkg,
         base_dir: &base_dir,
         checkpoint_timeout,
+        run_mode,
     };
     let warmup_ok = recorder.evaluate_flag(STEP_WARMUP, || {
         perform_heavy_day_warmup(
@@ -4374,6 +4580,7 @@ mod tests {
             browser_pkg: Some("com.android.chrome"),
             base_dir: dir.path(),
             checkpoint_timeout: Some(0.0),
+            run_mode: "hybrid",
         };
         let acc = AccountCredentials {
             login: zeroize::Zeroizing::new("user@gmail.com".into()),
@@ -4497,5 +4704,32 @@ mod tests {
         assert_eq!(saved.region_status.detected_code, "RU");
         assert_eq!(saved.region_status.state, "appeal_submitted");
         assert!(!saved.region_status.appeal_submitted_at.is_empty());
+    }
+
+    #[test]
+    fn continuous_nighttime_and_wave_scheduling_respect_region_timezone() {
+        use chrono::TimeZone;
+        let de = region_profile("DE").unwrap();
+        // 2026-12-27 01:00 UTC -> 02:00 CET (nighttime in DE)
+        let night = chrono::Utc.with_ymd_and_hms(2026, 12, 27, 1, 0, 0).unwrap();
+        assert!(is_region_nighttime(de, night));
+        let (next, is_sleep) = next_wave_time_utc(de, night, false);
+        assert!(is_sleep);
+        assert!(next > night);
+
+        // 2026-12-27 12:00 UTC -> 13:00 CET (daytime in DE)
+        let noon = chrono::Utc
+            .with_ymd_and_hms(2026, 12, 27, 12, 0, 0)
+            .unwrap();
+        assert!(!is_region_nighttime(de, noon));
+        let (rest_next, rest_sleep) = next_wave_time_utc(de, noon, false);
+        assert!(!rest_sleep);
+        assert!(rest_next > noon);
+        assert!(rest_next - noon <= chrono::Duration::minutes(75));
+
+        // When day quota is done, always sleep until next morning.
+        let (done_next, done_sleep) = next_wave_time_utc(de, noon, true);
+        assert!(done_sleep);
+        assert!(done_next > noon + chrono::Duration::hours(12));
     }
 }

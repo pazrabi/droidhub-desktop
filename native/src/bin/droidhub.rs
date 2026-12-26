@@ -120,6 +120,8 @@ struct Park {
     warmup_plans: warmup_plans_ui::WarmupPlansPanel,
     warmup_auto_poll: Option<Instant>,
     warmup_auto_pending: Option<mpsc::Receiver<(Option<String>, BTreeMap<String, String>)>>,
+    tg_cmd_poll: Option<Instant>,
+    tg_cmd_pending: Option<mpsc::Receiver<bool>>,
     displayed_scripts_tab: Option<usize>,
     picker: Option<picker::Picker>,
     workspace: picker::Workspace,
@@ -345,6 +347,293 @@ impl Park {
             ui_ctx.request_repaint();
         });
     }
+
+    fn poll_telegram_commands(&mut self, ctx: &egui::Context, allowed: bool) {
+        if let Some(rx) = &self.tg_cmd_pending {
+            match rx.try_recv() {
+                Ok(changed) => {
+                    self.tg_cmd_pending = None;
+                    if changed {
+                        self.warmup_plans.refresh();
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(_) => {
+                    self.tg_cmd_pending = None;
+                }
+            }
+        }
+        if !allowed {
+            return;
+        }
+        if self
+            .tg_cmd_poll
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(12))
+        {
+            return;
+        }
+        self.tg_cmd_poll = Some(Instant::now());
+        let plans_path = droidhub_core::google_warmup_store::PlanStore::default_path();
+        let state_path = droidhub_core::paths::storage_dir().join("telegram_poll_state.json");
+        let ready_devices: BTreeMap<String, String> = self
+            .rows
+            .iter()
+            .filter_map(|row| {
+                if row["status"].as_str() != Some("ready") {
+                    return None;
+                }
+                Some((
+                    row["serial"].as_str()?.to_owned(),
+                    row["transport"].as_str()?.to_owned(),
+                ))
+            })
+            .collect();
+        let (tx, rx) = mpsc::channel();
+        self.tg_cmd_pending = Some(rx);
+        let ui_ctx = ctx.clone();
+        thread::spawn(move || {
+            let changed = process_telegram_commands(&plans_path, &state_path, &ready_devices);
+            let _ = tx.send(changed);
+            ui_ctx.request_repaint();
+        });
+    }
+}
+
+fn is_transient_warmup_error(code: Option<&str>) -> bool {
+    matches!(
+        code,
+        Some("NETWORK_UNVERIFIED" | "NETWORK_COUNTRY_MISMATCH" | "PROBE_FAILED" | "UI_DUMP_FAILED")
+    )
+}
+
+fn read_tg_offset(state_path: &std::path::Path) -> i64 {
+    std::fs::read_to_string(state_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| v["last_update_id"].as_i64())
+        .unwrap_or(0)
+}
+
+fn write_tg_offset(state_path: &std::path::Path, offset: i64) {
+    if let Some(dir) = state_path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let body = json!({ "last_update_id": offset }).to_string();
+    let _ = std::fs::write(state_path, body);
+}
+
+fn match_plan_target<'a>(
+    plans: &'a [droidhub_core::google_warmup_store::PlanRecord],
+    target: Option<&str>,
+) -> Vec<&'a droidhub_core::google_warmup_store::PlanRecord> {
+    let Some(raw) = target.map(str::trim).filter(|s| !s.is_empty()) else {
+        return plans.iter().collect();
+    };
+    let needle = raw.to_ascii_lowercase();
+    plans
+        .iter()
+        .filter(|p| {
+            p.region.eq_ignore_ascii_case(raw)
+                || p.device_id.to_ascii_lowercase().contains(&needle)
+                || p.account_entry_id.to_ascii_lowercase().starts_with(&needle)
+        })
+        .collect()
+}
+
+fn process_telegram_commands(
+    plans_path: &std::path::Path,
+    state_path: &std::path::Path,
+    ready_devices: &BTreeMap<String, String>,
+) -> bool {
+    use droidhub_core::telegram::BotCommand;
+    let offset = read_tg_offset(state_path);
+    let Ok((next_offset, commands)) = droidhub_core::telegram::poll_commands(offset) else {
+        return false;
+    };
+    if next_offset > offset {
+        write_tg_offset(state_path, next_offset);
+    }
+    if commands.is_empty() {
+        return false;
+    }
+    let store = droidhub_core::google_warmup_store::PlanStore::new(plans_path.to_path_buf());
+    let mut changed = false;
+    for cmd in commands {
+        let plans = store.unfinished().unwrap_or_default();
+        match cmd {
+            BotCommand::Help => {
+                droidhub_core::telegram::send(
+                    "Команды управления:\n/status — статус планов\n/pause [DE|serial] — пауза\n/resume [DE|serial] — продолжить\n/stop [DE|serial] — завершить план\n/region [DE|serial] — проверка региона Google",
+                );
+            }
+            BotCommand::Status => {
+                if plans.is_empty() {
+                    droidhub_core::telegram::send("Активных планов прогрева сейчас нет.");
+                } else {
+                    let mut lines = Vec::new();
+                    for p in &plans {
+                        let mode = if p.run_mode == "continuous" {
+                            "24/7"
+                        } else {
+                            "гибрид"
+                        };
+                        let state = if p.paused || p.status == "paused" {
+                            "пауза"
+                        } else if p.pause_after {
+                            "пауза после волны"
+                        } else {
+                            "активен"
+                        };
+                        let act = if p.current_activity.trim().is_empty() {
+                            "—"
+                        } else {
+                            p.current_activity.as_str()
+                        };
+                        let reg = if p.region_status.detected_code.is_empty() {
+                            "?".to_owned()
+                        } else {
+                            format!(
+                                "{}{}",
+                                p.region_status.detected_code,
+                                if p.region_status.matches_target {
+                                    "✅"
+                                } else {
+                                    "⚠️"
+                                }
+                            )
+                        };
+                        lines.push(format!(
+                            "• {} ({mode}, {state}) День {}/{} · регион {reg}\n  {}",
+                            p.region, p.completed_days, p.target_days, act
+                        ));
+                    }
+                    droidhub_core::telegram::send(&lines.join("\n"));
+                }
+            }
+            BotCommand::Pause(target) => {
+                let matched = match_plan_target(&plans, target.as_deref());
+                if matched.is_empty() {
+                    droidhub_core::telegram::send("Подходящий активный план не найден.");
+                } else {
+                    for p in matched {
+                        if store.set_paused(&p.account_entry_id, true).is_ok() {
+                            let _ = store.set_activity(
+                                &p.account_entry_id,
+                                "На паузе (Telegram)",
+                                None,
+                                Some("tg"),
+                                Some("Поставлен на паузу через Telegram"),
+                            );
+                            changed = true;
+                        }
+                    }
+                    droidhub_core::telegram::send("⏸ Поставлено на паузу.");
+                }
+            }
+            BotCommand::Resume(target) => {
+                let matched = match_plan_target(&plans, target.as_deref());
+                if matched.is_empty() {
+                    droidhub_core::telegram::send("Подходящий план не найден.");
+                } else {
+                    for p in matched {
+                        if store.set_paused(&p.account_entry_id, false).is_ok() {
+                            let _ = store.clear_auto_retry(&p.account_entry_id);
+                            let _ = store.set_activity(
+                                &p.account_entry_id,
+                                "Возобновлён (Telegram)",
+                                Some(""),
+                                Some("tg"),
+                                Some("Возобновлён через Telegram"),
+                            );
+                            changed = true;
+                        }
+                    }
+                    droidhub_core::telegram::send("▶️ Прогрев возобновлён.");
+                }
+            }
+            BotCommand::Cancel(target) => {
+                let matched = match_plan_target(&plans, target.as_deref());
+                if matched.is_empty() {
+                    droidhub_core::telegram::send("Подходящий активный план не найден.");
+                } else if target.is_none() && matched.len() > 1 {
+                    droidhub_core::telegram::send(
+                        "Найдено несколько планов. Укажите регион или serial: /stop DE",
+                    );
+                } else {
+                    for p in matched {
+                        if store.cancel_plan(&p.account_entry_id).is_ok() {
+                            let _ = store.set_activity(
+                                &p.account_entry_id,
+                                "Остановлен (Telegram)",
+                                Some(""),
+                                Some("tg"),
+                                Some("Завершён через Telegram"),
+                            );
+                            changed = true;
+                        }
+                    }
+                    droidhub_core::telegram::send("🛑 План прогрева завершён.");
+                }
+            }
+            BotCommand::CheckRegion(target) => {
+                let matched = match_plan_target(&plans, target.as_deref());
+                let Some(plan) = matched.first() else {
+                    droidhub_core::telegram::send("Подходящий план не найден.");
+                    continue;
+                };
+                let Some(tid) = ready_devices.get(&plan.device_id) else {
+                    let known = if plan.region_status.detected_code.is_empty() {
+                        "не проверялся".to_owned()
+                    } else {
+                        plan.region_status.detected_code.clone()
+                    };
+                    droidhub_core::telegram::send(&format!(
+                        "Телефон {} не подключён по USB. Последний регион Google: {known}.",
+                        plan.device_id
+                    ));
+                    continue;
+                };
+                let plan_req = json!({
+                    "op": "plan",
+                    "scenario": "google_region_check",
+                    "version": "1.0.0",
+                    "params": {
+                        "account_entry_id": plan.account_entry_id,
+                        "region": plan.region,
+                        "submit_appeal": false,
+                        "tg_notify": true,
+                    },
+                    "bindings": { &plan.device_id: tid },
+                });
+                match runner::handle(&plan_req) {
+                    Ok(planned) if planned["instance"].is_string() => {
+                        let mut start_req = plan_req;
+                        start_req["instance"] = planned["instance"].clone();
+                        start_req["op"] = json!("start");
+                        start_req["request_id"] = json!(format!(
+                            "tg-region-{}-{}",
+                            std::process::id(),
+                            std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_nanos()
+                        ));
+                        let _ = runner::handle(&start_req);
+                        droidhub_core::telegram::send(&format!(
+                            "🔎 Запущена проверка региона {} на {}.",
+                            plan.region, plan.device_id
+                        ));
+                    }
+                    _ => {
+                        droidhub_core::telegram::send(
+                            "Не удалось запустить проверку региона (занято или ошибка USB).",
+                        );
+                    }
+                }
+            }
+        }
+    }
+    changed
 }
 
 fn dispatch_due_warmup_plans(
@@ -380,6 +669,24 @@ fn dispatch_due_warmup_plans(
             continue;
         }
         if status.failed_today(chrono::Local::now().date_naive()) {
+            let code = status.finished_code();
+            if plan.run_mode == "continuous" && is_transient_warmup_error(code) {
+                match store.record_auto_retry(&plan.account_entry_id, None) {
+                    Ok(Some(updated)) => {
+                        blockers.insert(
+                            plan.account_entry_id.clone(),
+                            format!(
+                                "Временный сбой ({}). Автоповтор {}/3.",
+                                code.unwrap_or("сети"),
+                                updated.auto_retry_count
+                            ),
+                        );
+                        continue;
+                    }
+                    Ok(None) => {}
+                    Err(_) => {}
+                }
+            }
             blockers.insert(
                 plan.account_entry_id.clone(),
                 "После ошибки сегодня повтор возможен только вручную".into(),
@@ -415,8 +722,9 @@ fn dispatch_due_warmup_plans(
     let plan_req = json!({
         "op": "plan",
         "scenario": "google_warmup",
-        "version": "1.2.0",
+        "version": "1.3.0",
         "params": {
+            "run_mode": plan.run_mode,
             "account_entry_id": plan.account_entry_id,
             "region": plan.region,
             "target_days": plan.target_days,
@@ -498,6 +806,7 @@ impl eframe::App for Park {
         self.actions.poll();
         let allowed = !self.demo && self.snapshot.is_none() && self.pilot_end.is_none();
         self.poll_warmup_auto_dispatch(ctx, allowed);
+        self.poll_telegram_commands(ctx, allowed);
 
         self.screens.poll(&self.rows, |s| {
             self.organizer

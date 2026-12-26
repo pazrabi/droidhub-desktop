@@ -23,6 +23,8 @@ fn choice_name(field: &str, value: &str) -> &'static str {
         "JP" => "Япония",
         "SG" => "Сингапур",
         "AU" => "Австралия",
+        "continuous" => "Постоянный 24/7",
+        "hybrid" => "Гибридный (по дням)",
         "android_settings" => "В настройках телефона",
         "browser" if field == "auth_route" => "В браузере",
         "browser" => "Браузер",
@@ -47,6 +49,7 @@ fn days_label(days: i64) -> String {
 
 fn field_label(name: &str) -> &'static str {
     match name {
+        "run_mode" => "Режим работы",
         "target_days" => "Длительность в днях",
         "region" => "Страна",
         "auth_route" => "Способ входа в Google",
@@ -407,6 +410,7 @@ impl Actions {
             auth_route,
             strict_env,
             tg_notify,
+            run_mode,
         } = action
         else {
             return;
@@ -415,6 +419,7 @@ impl Actions {
             return;
         }
         let params = json!({
+            "run_mode": run_mode,
             "account_entry_id": account_entry_id,
             "region": region,
             "target_days": target_days,
@@ -427,7 +432,7 @@ impl Actions {
         let plan_req = json!({
             "op": "plan",
             "scenario": "google_warmup",
-            "version": "1.2.0",
+            "version": "1.3.0",
             "params": params,
             "bindings": bindings,
         });
@@ -639,7 +644,7 @@ impl Actions {
             // Keep the remaining options in the request, even with the section closed.
             let (main, advanced): (&[&str], &[&str]) = match s["id"].as_str() {
                 Some("google_warmup") => (
-                    &["target_days", "region", "auth_route"],
+                    &["run_mode", "target_days", "region", "auth_route"],
                     &["strict_env", "tg_notify"],
                 ),
                 Some("account_warmup") => (&["platform", "duration_cycles"], &["required_country"]),
@@ -677,7 +682,7 @@ impl Actions {
             }
         }
         if google {
-            ui.weak("Для следующих сеансов оставьте DroidHub открытым, компьютер включённым без перехода в сон, а телефон подключённым по USB. Пропущенные дни не засчитываются.");
+            ui.weak("В постоянном режиме 24/7 волны активности, паузы и ночной сон по времени региона идут автоматически. Управлять можно из панели или в Telegram: /status, /pause, /resume, /stop, /region.");
         }
         if geo && self.params["check_network"] == true {
             ui.label("Для проверки страны телефон отправит запрос на api.country.is. Сервис увидит внешний IP-адрес.");

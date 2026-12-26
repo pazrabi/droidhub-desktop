@@ -65,7 +65,7 @@ impl Example {
                 "Прогрев Google  ·  DE",
                 black.1,
                 black.0,
-                Scheduled,
+                Continuous,
                 Progress::Count(8 + u32::from(self.day_finished), 30, "дней"),
                 if self.day_finished {
                     Action::Open
@@ -87,7 +87,7 @@ impl Example {
                 } else {
                     Status::Usb
                 },
-                Scheduled,
+                Continuous,
                 Progress::Count(6, 15, "дней"),
                 if self.connected {
                     Action::Observe
@@ -110,7 +110,7 @@ impl Example {
                 } else {
                     Status::Running
                 },
-                Continuous,
+                Scheduled,
                 Progress::Count(cycles, 8, "циклов"),
                 if cycles == 8 {
                     Action::Open
