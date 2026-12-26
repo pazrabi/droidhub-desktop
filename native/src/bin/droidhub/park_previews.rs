@@ -75,7 +75,8 @@ impl Tile<'_> {
                 ui.add(
                     egui::Image::new(texture)
                         .fit_to_exact_size(ui.available_size())
-                        .maintain_aspect_ratio(true),
+                        .maintain_aspect_ratio(true)
+                        .corner_radius(8.),
                 );
             }
             Self::Failed(error) => {
@@ -244,6 +245,15 @@ impl Thumbnails {
             self.snapshot(ctx, target);
         }
         ctx.request_repaint_after(POLL_INTERVAL);
+    }
+    pub(crate) fn aspect(&self, serial: &str, tid: &str) -> Option<f32> {
+        match self.tile(serial, tid) {
+            Some(Tile::Frame(texture, _)) => {
+                let size = texture.size_vec2();
+                (size.x > 0. && size.y > 0.).then_some(size.x / size.y)
+            }
+            _ => None,
+        }
     }
     pub(crate) fn tile(&self, serial: &str, tid: &str) -> Option<Tile<'_>> {
         if self.wall.active.get(serial).is_none_or(|t| t != tid) {

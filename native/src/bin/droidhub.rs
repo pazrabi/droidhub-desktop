@@ -1565,16 +1565,33 @@ impl Park {
         } else {
             park_columns(ui.available_width()).min(visible_rows.len().max(1))
         };
-        let width = if table {
-            ui.available_width().max(461.)
+        let preview_aspect = (!table)
+            .then(|| {
+                visible_rows
+                    .iter()
+                    .filter_map(|row| {
+                        let serial = row["serial"].as_str()?;
+                        let tid = row["transport"].as_str()?;
+                        self.thumbnails.aspect(serial, tid)
+                    })
+                    .reduce(f32::max)
+            })
+            .flatten();
+        let (width, preview_height) = if table {
+            let w = ui.available_width().max(461.);
+            (
+                w,
+                ((w - 18.) * 2.).min((ui.available_height() - 124.).max(176.)),
+            )
         } else {
-            let max_col = if columns >= 3 { 234. } else { 430. };
-            (ui.available_width() / columns as f32 - 8.)
-                .clamp(164., max_col)
-                .floor()
+            park_card_size(
+                ui.available_width(),
+                ui.available_height(),
+                columns,
+                preview_aspect,
+            )
         };
         let preview_width = width - 18.;
-        let preview_height = (preview_width * 2.).min((ui.available_height() - 124.).max(176.));
         let page_rows = ((ui.available_height() - park_table::HEIGHT) / (park_table::HEIGHT + 2.))
             .floor()
             .max(1.) as usize;
@@ -1804,14 +1821,20 @@ impl Park {
                                                     ),
                                                     egui::StrokeKind::Inside,
                                                 );
+                                                let inner_rect = rect.shrink(1.);
                                                 let mut preview = ui.new_child(
-                                                    egui::UiBuilder::new().max_rect(rect).layout(
-                                                        egui::Layout::top_down(egui::Align::Center)
+                                                    egui::UiBuilder::new()
+                                                        .max_rect(inner_rect)
+                                                        .layout(
+                                                            egui::Layout::top_down(
+                                                                egui::Align::Center,
+                                                            )
                                                             .with_main_align(egui::Align::Center),
-                                                    ),
+                                                        ),
                                                 );
-                                                preview
-                                                    .set_clip_rect(rect.intersect(ui.clip_rect()));
+                                                preview.set_clip_rect(
+                                                    inner_rect.intersect(ui.clip_rect()),
+                                                );
                                                 if ready {
                                                     if self.card.is_some()
                                                         && self.current_row == Some(keys[i])
@@ -2009,11 +2032,61 @@ fn park_columns(width: f32) -> usize {
     ((width / 172.).floor() as usize).max(1)
 }
 
+fn park_card_size(avail_w: f32, avail_h: f32, columns: usize, aspect: Option<f32>) -> (f32, f32) {
+    let cols = columns.max(1) as f32;
+    let max_col = if columns >= 3 { 234. } else { 430. };
+    let slot_w = (avail_w / cols - 8.).clamp(164., max_col);
+    let max_preview_w = (slot_w - 18.).max(146.);
+    let max_preview_h = (avail_h - 124.).max(176.);
+    let ratio = aspect.unwrap_or(0.47).clamp(0.42, 2.3);
+    let fit_w = max_preview_w.min(max_preview_h * ratio);
+    let fit_h = (fit_w / ratio).min(max_preview_h);
+    let preview_w = fit_w.clamp(146., max_preview_w).floor();
+    let preview_h = fit_h.clamp(176., max_preview_h).floor();
+    let card_w = (preview_w + 18.).clamp(164., slot_w.floor());
+    (card_w, preview_h)
+}
+
 #[test]
 fn park_grid_matches_tk_slot_width() {
     for (width, count) in [(0., 1), (343., 1), (344., 2), (527., 3), (688., 4)] {
         assert_eq!(park_columns(width), count);
     }
+}
+
+#[test]
+fn park_card_size_fits_phone_aspect_across_window_sizes() {
+    // 9:20 portrait phone (720x1600, aspect = 0.45) in standard window: no wide black bars.
+    let (w, h) = park_card_size(1000., 620., 1, Some(0.45));
+    let preview_w = w - 18.;
+    assert_eq!(h, 496.);
+    assert!(
+        (preview_w - h * 0.45).abs() <= 2.,
+        "preview_w={preview_w}, h={h}"
+    );
+
+    // Tall window grows cleanly up to max_col without excess bars.
+    let (w, h) = park_card_size(1200., 900., 1, Some(0.45));
+    let preview_w = w - 18.;
+    assert!(w <= 430. && h <= 776.);
+    assert!(
+        (preview_w - h * 0.45).abs() <= 2.,
+        "preview_w={preview_w}, h={h}"
+    );
+
+    // Narrow window respects available width and shrinks height proportionally.
+    let (w, h) = park_card_size(300., 800., 1, Some(0.45));
+    assert!(w <= 292. && w >= 164.);
+    assert!(((w - 18.) / h - 0.45).abs() < 0.02);
+
+    // Small/short window keeps minimum usable card width and height.
+    let (w, h) = park_card_size(700., 300., 1, Some(0.45));
+    assert!(w >= 164. && h >= 176.);
+
+    // Landscape phone avoids tall vertical black bars.
+    let (w, h) = park_card_size(1000., 620., 1, Some(2.0));
+    assert_eq!(w, 430.);
+    assert!((h - (w - 18.) / 2.0).abs() <= 2., "w={w}, h={h}");
 }
 
 fn app_icon() -> egui::IconData {
