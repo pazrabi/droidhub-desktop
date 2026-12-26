@@ -33,6 +33,18 @@ pub enum ToolId {
     RestartApp,
     /// Verifies and summarizes active device environment (timezone, locale, 12/24h).
     ReadEnv,
+    /// Dismisses safe ANR/crash and localized EU/GDPR/DMA consent popups.
+    DismissConsentAndPopups,
+    /// Read-only check verifying the active Google account matches expected email.
+    VerifyActiveAccount,
+    /// Checks network connectivity and validated internet state for recovery decisions.
+    NetworkHealProbe,
+    /// Generates a 6-digit RFC 6238 TOTP code from a Base32 secret (value stays zeroized).
+    TotpCode,
+    /// Performs bounded, randomized vertical reading scrolls with cancellation checks.
+    HumanScrollAndRead,
+    /// Wakes a sleeping screen and swipes away non-PIN lockscreens safely.
+    ScreenWakeSafe,
 }
 
 impl ToolId {
@@ -43,6 +55,12 @@ impl ToolId {
             Self::StorageJanitor => "tool_storage_janitor",
             Self::RestartApp => "tool_restart_app",
             Self::ReadEnv => "tool_read_env",
+            Self::DismissConsentAndPopups => "tool_dismiss_popups",
+            Self::VerifyActiveAccount => "tool_verify_account",
+            Self::NetworkHealProbe => "tool_network_heal",
+            Self::TotpCode => "tool_totp_code",
+            Self::HumanScrollAndRead => "tool_human_scroll",
+            Self::ScreenWakeSafe => "tool_screen_wake",
         }
     }
 }
@@ -363,6 +381,355 @@ pub fn read_env(host: &dyn ToolHost, ctx: ToolContext) -> Result<ToolOutcome, &'
     })
 }
 
+/// Optional input adapter for tools that tap, swipe, wake, or sleep inside the live lease.
+pub trait ToolInputHost: ToolHost {
+    fn input_tap(&self, x: u32, y: u32) -> Result<(), &'static str>;
+    fn input_swipe(
+        &self,
+        x1: u32,
+        y1: u32,
+        x2: u32,
+        y2: u32,
+        duration_ms: u32,
+    ) -> Result<(), &'static str>;
+    fn input_key(&self, key: u32) -> Result<(), &'static str>;
+    fn sleep(&self, seconds: f64) -> bool;
+}
+
+const SAFE_CONSENT_BUTTONS: &[&str] = &[
+    "Accept all",
+    "Принять все",
+    "Alle akzeptieren",
+    "Tout accepter",
+    "Alles accepteren",
+    "Zaakceptuj wszystko",
+    "I agree",
+    "Принимаю",
+    "Ich stimme zu",
+    "J'accepte",
+    "Ik ga akkoord",
+    "Zgadzam się",
+    "Link all",
+    "Keep all services linked",
+    "Связать все сервисы",
+    "Alle Dienste verknüpfen",
+    "Associer tous les services",
+    "Alle services koppelen",
+    "Got it",
+    "Понятно",
+];
+
+fn random_u32(bound: u32) -> u32 {
+    if bound == 0 {
+        return 0;
+    }
+    let mut bytes = [0u8; 4];
+    let _ = getrandom::fill(&mut bytes);
+    u32::from_le_bytes(bytes) % bound
+}
+
+fn read_ui_xml(host: &dyn ToolHost) -> Result<Option<String>, &'static str> {
+    if host.cancelled() {
+        return Err("CANCELLED");
+    }
+    let _ = check_shell(host, "uiautomator dump /data/local/tmp/window_dump.xml", 8)?;
+    check_shell(host, "cat /data/local/tmp/window_dump.xml", 5)
+}
+
+/// Generates a 6-digit RFC 6238 TOTP code. The code is wrapped in `Zeroizing` and never logged.
+pub fn totp_code(
+    secret: &str,
+    timestamp_secs: Option<u64>,
+    ctx: ToolContext,
+) -> Result<(ToolOutcome, Option<zeroize::Zeroizing<String>>), &'static str> {
+    let _guard = ctx.enter()?;
+    match crate::warmup_helpers::generate_totp_code(secret, timestamp_secs, 30) {
+        Ok(code) => Ok((
+            ToolOutcome {
+                tool: ToolId::TotpCode,
+                status: ToolStatus::Ok,
+                code: None,
+                summary: "2FA-код сформирован".to_owned(),
+                warnings: Vec::new(),
+            },
+            Some(code),
+        )),
+        Err(_) => Ok((
+            ToolOutcome {
+                tool: ToolId::TotpCode,
+                status: ToolStatus::Warning,
+                code: Some("INVALID_TOTP_SECRET"),
+                summary: "Не удалось сформировать 2FA-код (проверьте ключ)".to_owned(),
+                warnings: vec!["некорректный 2FA-ключ".to_owned()],
+            },
+            None,
+        )),
+    }
+}
+
+/// Wakes a sleeping display and swipes up to dismiss a swipe-only lockscreen.
+/// Never attempts to guess a PIN/password — returns `Warning(SCREEN_LOCKED)` if locked.
+pub fn screen_wake_safe(
+    host: &dyn ToolInputHost,
+    ctx: ToolContext,
+    screen_w: u32,
+    screen_h: u32,
+) -> Result<ToolOutcome, &'static str> {
+    let _guard = ctx.enter()?;
+    let power = check_shell(host, "dumpsys power", 6)?.unwrap_or_default();
+    let awake = power.lines().any(|l| l.trim() == "mWakefulness=Awake");
+    if !awake {
+        if let Err(code) = host.input_key(224) {
+            if is_fatal_tool_error(code) {
+                return Err(code);
+            }
+        }
+        if !host.sleep(0.8) {
+            return Err("CANCELLED");
+        }
+    }
+    let focus = check_shell(host, "dumpsys window displays", 6)?.unwrap_or_default();
+    let locked = |txt: &str| {
+        txt.contains("isKeyguardShowing=true")
+            || txt.contains("mShowingLockscreen=true")
+            || txt.contains("mDreamingLockscreen=true")
+    };
+    if locked(&focus) {
+        let w = screen_w.max(720);
+        let h = screen_h.max(1280);
+        if let Err(code) = host.input_swipe(w / 2, (h * 4) / 5, w / 2, h / 4, 300) {
+            if is_fatal_tool_error(code) {
+                return Err(code);
+            }
+        }
+        if !host.sleep(0.7) {
+            return Err("CANCELLED");
+        }
+        let after = check_shell(host, "dumpsys window displays", 6)?.unwrap_or_default();
+        if locked(&after) {
+            return Ok(ToolOutcome {
+                tool: ToolId::ScreenWakeSafe,
+                status: ToolStatus::Warning,
+                code: Some("SCREEN_LOCKED"),
+                summary: "Экран заблокирован PIN/паролем".to_owned(),
+                warnings: vec!["экран заблокирован".to_owned()],
+            });
+        }
+    }
+    Ok(ToolOutcome {
+        tool: ToolId::ScreenWakeSafe,
+        status: ToolStatus::Ok,
+        code: None,
+        summary: if awake {
+            "Экран уже активен и разблокирован".to_owned()
+        } else {
+            "Экран разбужен и разблокирован".to_owned()
+        },
+        warnings: Vec::new(),
+    })
+}
+
+/// Performs bounded, randomized vertical reading scrolls with natural pauses.
+pub fn human_scroll_and_read(
+    host: &dyn ToolInputHost,
+    ctx: ToolContext,
+    screen_w: u32,
+    screen_h: u32,
+    rounds: u32,
+) -> Result<ToolOutcome, &'static str> {
+    let _guard = ctx.enter()?;
+    let w = screen_w.max(720);
+    let h = screen_h.max(1280);
+    let count = rounds.clamp(1, 6);
+    for _ in 0..count {
+        if host.cancelled() {
+            return Err("CANCELLED");
+        }
+        let x1 = (w * 35 / 100) + random_u32((w * 30 / 100).max(1));
+        let dx = i64::from(random_u32(48)) - 24;
+        let x2 = (i64::from(x1) + dx).clamp(10, i64::from(w.saturating_sub(10))) as u32;
+        let y1 = (h * 68 / 100) + random_u32((h * 14 / 100).max(1));
+        let y2 = (h * 26 / 100) + random_u32((h * 14 / 100).max(1));
+        let dur = 280 + random_u32(280);
+        if let Err(code) = host.input_swipe(x1, y1, x2, y2, dur) {
+            if is_fatal_tool_error(code) {
+                return Err(code);
+            }
+            return Ok(ToolOutcome {
+                tool: ToolId::HumanScrollAndRead,
+                status: ToolStatus::Warning,
+                code: Some(code),
+                summary: "Скролл прерван временной ошибкой".to_owned(),
+                warnings: vec!["временная ошибка скролла".to_owned()],
+            });
+        }
+        let pause = 1.6 + (f64::from(random_u32(24)) / 10.0);
+        if !host.sleep(pause) {
+            return Err("CANCELLED");
+        }
+    }
+    Ok(ToolOutcome {
+        tool: ToolId::HumanScrollAndRead,
+        status: ToolStatus::Ok,
+        code: None,
+        summary: format!("Выполнено скроллов: {count}"),
+        warnings: Vec::new(),
+    })
+}
+
+/// Dismisses ANR/crash dialogs and localized EU/GDPR/DMA consent banners safely.
+pub fn dismiss_consent_and_popups(
+    host: &dyn ToolInputHost,
+    ctx: ToolContext,
+) -> Result<(ToolOutcome, u32), &'static str> {
+    let _guard = ctx.enter()?;
+    let mut dismissed = 0u32;
+    for _ in 0..2 {
+        let Some(xml) = read_ui_xml(host)? else {
+            break;
+        };
+        if xml.trim().is_empty() {
+            break;
+        }
+        let target = if crate::warmup_helpers::is_anr_or_crash_dialog(&xml) {
+            crate::warmup_helpers::find_anr_dismiss_button(&xml)
+        } else {
+            crate::warmup_helpers::find_action_button(&xml, SAFE_CONSENT_BUTTONS)
+        };
+        let Some((x, y)) = target else {
+            break;
+        };
+        if let Err(code) = host.input_tap(x, y) {
+            if is_fatal_tool_error(code) {
+                return Err(code);
+            }
+            break;
+        }
+        dismissed += 1;
+        if !host.sleep(1.0) {
+            return Err("CANCELLED");
+        }
+    }
+    Ok((
+        ToolOutcome {
+            tool: ToolId::DismissConsentAndPopups,
+            status: ToolStatus::Ok,
+            code: None,
+            summary: if dismissed == 0 {
+                "Попапов и баннеров согласия нет".to_owned()
+            } else {
+                format!("Закрыто попапов/баннеров: {dismissed}")
+            },
+            warnings: Vec::new(),
+        },
+        dismissed,
+    ))
+}
+
+/// Read-only verification that the active account badge matches `expected_email`.
+pub fn verify_active_account(
+    host: &dyn ToolHost,
+    ctx: ToolContext,
+    expected_email: &str,
+) -> Result<ToolOutcome, &'static str> {
+    let _guard = ctx.enter()?;
+    let target = expected_email.trim().to_lowercase();
+    if target.is_empty() {
+        return Ok(ToolOutcome {
+            tool: ToolId::VerifyActiveAccount,
+            status: ToolStatus::Skipped,
+            code: None,
+            summary: "Целевой аккаунт не указан".to_owned(),
+            warnings: Vec::new(),
+        });
+    }
+    let Some(xml) = read_ui_xml(host)? else {
+        return Ok(ToolOutcome {
+            tool: ToolId::VerifyActiveAccount,
+            status: ToolStatus::Skipped,
+            code: None,
+            summary: "Не удалось получить дамп экрана".to_owned(),
+            warnings: Vec::new(),
+        });
+    };
+    if let Some(active) = crate::warmup_helpers::extract_active_account_email(&xml) {
+        if active.eq_ignore_ascii_case(&target) {
+            return Ok(ToolOutcome {
+                tool: ToolId::VerifyActiveAccount,
+                status: ToolStatus::Ok,
+                code: None,
+                summary: format!("Аккаунт подтверждён: {active}"),
+                warnings: Vec::new(),
+            });
+        }
+        return Ok(ToolOutcome {
+            tool: ToolId::VerifyActiveAccount,
+            status: ToolStatus::Warning,
+            code: Some("ACCOUNT_MISMATCH"),
+            summary: format!("Открыт чужой аккаунт: {active}"),
+            warnings: vec![format!("чужой аккаунт {active}")],
+        });
+    }
+    let others = crate::warmup_helpers::detect_other_google_emails(&xml, &target);
+    if !others.is_empty() && !xml.to_lowercase().contains(&target) {
+        return Ok(ToolOutcome {
+            tool: ToolId::VerifyActiveAccount,
+            status: ToolStatus::Warning,
+            code: Some("ACCOUNT_MISMATCH"),
+            summary: format!("На экране другой аккаунт: {}", others.join(", ")),
+            warnings: vec!["найден чужой аккаунт".to_owned()],
+        });
+    }
+    Ok(ToolOutcome {
+        tool: ToolId::VerifyActiveAccount,
+        status: ToolStatus::Skipped,
+        code: None,
+        summary: "Метка аккаунта на текущем экране не видна".to_owned(),
+        warnings: Vec::new(),
+    })
+}
+
+/// Checks default network connectivity and Android internet validation state.
+/// Helps parent scripts distinguish transient unvalidated drops from offline state.
+pub fn network_heal_probe(
+    host: &dyn ToolHost,
+    ctx: ToolContext,
+) -> Result<ToolOutcome, &'static str> {
+    let _guard = ctx.enter()?;
+    let Some(raw) = check_shell(host, "dumpsys connectivity", 8)? else {
+        return Ok(ToolOutcome {
+            tool: ToolId::NetworkHealProbe,
+            status: ToolStatus::Skipped,
+            code: None,
+            summary: "Не удалось проверить состояние сети".to_owned(),
+            warnings: Vec::new(),
+        });
+    };
+    match crate::phone::internet_validated(raw.as_bytes()) {
+        Some(true) => Ok(ToolOutcome {
+            tool: ToolId::NetworkHealProbe,
+            status: ToolStatus::Ok,
+            code: None,
+            summary: "Сеть активна, интернет подтверждён Android".to_owned(),
+            warnings: Vec::new(),
+        }),
+        Some(false) => Ok(ToolOutcome {
+            tool: ToolId::NetworkHealProbe,
+            status: ToolStatus::Warning,
+            code: Some("NETWORK_UNVERIFIED"),
+            summary: "Сеть подключена, но интернет не подтверждён".to_owned(),
+            warnings: vec!["интернет не подтверждён".to_owned()],
+        }),
+        None => Ok(ToolOutcome {
+            tool: ToolId::NetworkHealProbe,
+            status: ToolStatus::Warning,
+            code: Some("NO_DEFAULT_NETWORK"),
+            summary: "Нет подтверждённой активной сети".to_owned(),
+            warnings: vec!["нет активной сети".to_owned()],
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -478,5 +845,124 @@ mod tests {
         let env = read_env(&host, ToolContext::new()).unwrap();
         assert!(env.summary.contains("Europe/Berlin"));
         assert!(env.summary.contains("24ч"));
+    }
+
+    struct FakeInputHost {
+        inner: FakeHost,
+        xml: RefCell<Vec<String>>,
+        focus: RefCell<Vec<String>>,
+        taps: RefCell<Vec<(u32, u32)>>,
+        swipes: RefCell<usize>,
+        keys: RefCell<Vec<u32>>,
+        connectivity: &'static str,
+    }
+
+    impl ToolHost for FakeInputHost {
+        fn shell(&self, cmd: &str, timeout_secs: u64) -> Result<String, &'static str> {
+            if cmd.contains("cat /data/local/tmp/window_dump.xml") {
+                return Ok(self.xml.borrow_mut().pop().unwrap_or_default());
+            }
+            if cmd.contains("dumpsys window displays") {
+                return Ok(self.focus.borrow_mut().pop().unwrap_or_default());
+            }
+            if cmd.contains("dumpsys connectivity") {
+                return Ok(self.connectivity.to_owned());
+            }
+            self.inner.shell(cmd, timeout_secs)
+        }
+        fn package_installed(&self, package: &str) -> Result<bool, &'static str> {
+            self.inner.package_installed(package)
+        }
+        fn cancelled(&self) -> bool {
+            false
+        }
+    }
+
+    impl ToolInputHost for FakeInputHost {
+        fn input_tap(&self, x: u32, y: u32) -> Result<(), &'static str> {
+            self.taps.borrow_mut().push((x, y));
+            Ok(())
+        }
+        fn input_swipe(
+            &self,
+            _x1: u32,
+            _y1: u32,
+            _x2: u32,
+            _y2: u32,
+            _duration_ms: u32,
+        ) -> Result<(), &'static str> {
+            *self.swipes.borrow_mut() += 1;
+            Ok(())
+        }
+        fn input_key(&self, key: u32) -> Result<(), &'static str> {
+            self.keys.borrow_mut().push(key);
+            Ok(())
+        }
+        fn sleep(&self, _seconds: f64) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn new_reusable_tools_work_safely_without_leaking_secrets() {
+        // 1. TOTP code never leaks into summary JSON.
+        let (totp_out, code) = totp_code("JBSWY3DPEHPK3PXP", Some(59), ToolContext::new()).unwrap();
+        assert_eq!(totp_out.status, ToolStatus::Ok);
+        let code_val = code.unwrap();
+        assert_eq!(code_val.len(), 6);
+        assert!(!totp_out.summary.contains(code_val.as_str()));
+
+        // 2. Bad TOTP secret returns Warning, never panics or aborts.
+        let (bad_totp, bad_code) = totp_code("not-base32!", Some(59), ToolContext::new()).unwrap();
+        assert_eq!(bad_totp.status, ToolStatus::Warning);
+        assert!(bad_code.is_none());
+
+        // 3. Screen wake unlocks swipe-only lockscreen; reports SCREEN_LOCKED on persistent lock.
+        let host = FakeInputHost {
+            inner: FakeHost {
+                power: "mWakefulness=Asleep\n".into(),
+                ..Default::default()
+            },
+            xml: RefCell::new(vec![
+                r#"<hierarchy><node content-desc="Google Account: User (other@gmail.com)" /></hierarchy>"#.into(),
+                r#"<hierarchy><node content-desc="Google Account: User (me@gmail.com)" /></hierarchy>"#.into(),
+                r#"<hierarchy><node text="Home" /></hierarchy>"#.into(),
+                r#"<hierarchy><node text="Accept all" bounds="[100,900][400,980]" /></hierarchy>"#.into(),
+            ]),
+            focus: RefCell::new(vec![
+                "".into(),
+                "isKeyguardShowing=true\n".into(),
+            ]),
+            taps: RefCell::new(Vec::new()),
+            swipes: RefCell::new(0),
+            keys: RefCell::new(Vec::new()),
+            connectivity: "Active default network: 100\nCurrent Networks:\n  NetworkAgentInfo{network{100} nc{Transports: WIFI Capabilities: INTERNET&VALIDATED} lp{}}\nStatus:\n",
+        };
+        let wake = screen_wake_safe(&host, ToolContext::new(), 1080, 2400).unwrap();
+        assert_eq!(wake.status, ToolStatus::Ok);
+        assert_eq!(*host.keys.borrow(), vec![224]);
+        assert_eq!(*host.swipes.borrow(), 1);
+
+        // 4. Dismiss EU consent popup safely.
+        let (pop, dismissed) = dismiss_consent_and_popups(&host, ToolContext::new()).unwrap();
+        assert_eq!(pop.status, ToolStatus::Ok);
+        assert_eq!(dismissed, 1);
+        assert_eq!(host.taps.borrow().len(), 1);
+
+        // 5. Account verifier confirms matching account and flags foreign account.
+        let ok_acc = verify_active_account(&host, ToolContext::new(), "me@gmail.com").unwrap();
+        assert_eq!(ok_acc.status, ToolStatus::Ok);
+        let bad_acc = verify_active_account(&host, ToolContext::new(), "me@gmail.com").unwrap();
+        assert_eq!(bad_acc.status, ToolStatus::Warning);
+        assert_eq!(bad_acc.code, Some("ACCOUNT_MISMATCH"));
+
+        // 6. Human scroll performs exact bounded count.
+        let scroll = human_scroll_and_read(&host, ToolContext::new(), 1080, 2400, 3).unwrap();
+        assert_eq!(scroll.status, ToolStatus::Ok);
+        assert_eq!(*host.swipes.borrow(), 4);
+
+        // 7. Network heal probe detects validated internet cleanly.
+        let net = network_heal_probe(&host, ToolContext::new()).unwrap();
+        assert_eq!(net.status, ToolStatus::Ok);
     }
 }
