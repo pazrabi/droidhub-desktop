@@ -4,8 +4,10 @@ use crate::google_warmup_store::{
     clear_checkpoint, consume_checkpoint_resumed, write_checkpoint, PlanError, PlanStore,
 };
 use crate::warmup_helpers::{
-    detect_other_google_emails, extract_content_edit_texts, find_action_button, generate_totp_code,
-    parse_google_accounts, parse_screen_dimensions, url_encode_query,
+    detect_other_google_emails, extract_active_account_email, extract_content_edit_texts,
+    find_account_avatar_button, find_action_button, find_anr_dismiss_button, generate_totp_code,
+    is_anr_or_crash_dialog, is_appeal_confirmation_screen, localized_country_names,
+    parse_country_association, parse_google_accounts, parse_screen_dimensions, url_encode_query,
 };
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -21,7 +23,85 @@ pub const STEP_NETWORK_PREFLIGHT: &str = "network_preflight";
 pub const STEP_ENV_CHECK: &str = "env_check";
 pub const STEP_APP_LAUNCH: &str = "app_launch";
 pub const STEP_AUTH: &str = "auth";
+pub const STEP_REGION_CHECK: &str = "region_check";
+pub const STEP_REGION_APPEAL: &str = "region_appeal";
 pub const STEP_WARMUP: &str = "warmup";
+
+pub const COUNTRY_ASSOCIATION_URL: &str =
+    "https://policies.google.com/country-association-form?source=policies-site&pageId=none";
+
+const SWITCH_ACCOUNT_BUTTONS: &[&str] = &[
+    "Switch account",
+    "Сменить аккаунт",
+    "Konto wechseln",
+    "Changer de compte",
+    "Ander account",
+    "Przełącz konto",
+    "Смяна на профила",
+    "Hesap değiştir",
+];
+
+const YOUTUBE_PROFILE_TAB_BUTTONS: &[&str] = &[
+    "You",
+    "Вы",
+    "Mein YouTube",
+    "Vous",
+    "Jij",
+    "Ty",
+    "Вие",
+    "Siz",
+];
+
+const APPEAL_REASON_BUTTONS: &[&str] = &[
+    "I permanently live in",
+    "I live in",
+    "My country is wrong",
+    "This country is incorrect",
+    "Permanent residence",
+    "Moved permanently",
+    "Я постоянно живу",
+    "Неверная страна",
+    "Переехал навсегда",
+    "Ich lebe dauerhaft",
+    "Falsches Land",
+    "Je vis en permanence",
+    "Pays incorrect",
+    "Ik woon permanent",
+    "Verkeerd land",
+    "Mieszkam na stałe",
+    "Другое",
+    "Other",
+];
+
+const APPEAL_SUBMIT_BUTTONS: &[&str] = &[
+    "Submit",
+    "Send",
+    "Request change",
+    "Send request",
+    "Отправить",
+    "Подать заявку",
+    "Absenden",
+    "Senden",
+    "Envoyer",
+    "Soumettre",
+    "Verzenden",
+    "Prześlij",
+    "Wyślij",
+    "Изпрати",
+    "Gönder",
+];
+
+const GOOGLE_ACCOUNT_SCREEN_MARKERS: &[&str] = &[
+    "accounts.google",
+    "myaccount.google",
+    "choose an account",
+    "select an account",
+    "выберите аккаунт",
+    "konto auswählen",
+    "choisir un compte",
+    "kies een account",
+    "wybierz konto",
+];
 
 pub const PROBE_FAILED: &str = "PROBE_FAILED";
 pub const USB_SESSION_CHANGED: &str = "USB_SESSION_CHANGED";
@@ -1138,6 +1218,84 @@ fn dismiss_eu_consent_or_dma_checked(
     Ok(tapped_any)
 }
 
+/// Будит экран телефона, если он уснул, и делает лёгкий свайп разблокировки (если нет PIN).
+fn ensure_screen_awake(
+    device: &dyn WarmupDevice,
+    env: &dyn WarmupEnv,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), &'static str> {
+    let Ok(power) = device.shell("dumpsys power", 5) else {
+        return Ok(());
+    };
+    let lower = power.to_lowercase();
+    if lower.contains("mwakefulness=asleep") || lower.contains("mwakefulness=dozing") {
+        device.input_key(224)?;
+        if !safe_sleep(env, 0.8, cancelled) {
+            return Ok(());
+        }
+        let (w, h) = screen_dimensions(device);
+        device.input_swipe(
+            w / 2,
+            (f64::from(h) * 0.82) as u32,
+            w / 2,
+            (f64::from(h) * 0.28) as u32,
+            300,
+        )?;
+        let _ = safe_sleep(env, 0.8, cancelled);
+    }
+    Ok(())
+}
+
+/// Закрывает системные диалоги Android ANR/crash, если приложение зависло.
+fn dismiss_anr_if_present(
+    device: &dyn WarmupDevice,
+    env: &dyn WarmupEnv,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<bool, &'static str> {
+    let xml = dump_ui(device);
+    if !is_anr_or_crash_dialog(&xml) {
+        return Ok(false);
+    }
+    if let Some((x, y)) = find_anr_dismiss_button(&xml) {
+        if let Err(code) = device.input_tap(x, y) {
+            if is_critical_error(code) || code == CANCELLED {
+                return Err(code);
+            }
+            return Ok(false);
+        }
+        let _ = safe_sleep(env, 1.0, cancelled);
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Устойчивый UI-дамп: при пустом ответе ждёт и закрывает возможный ANR-диалог.
+fn robust_dump_ui(
+    device: &dyn WarmupDevice,
+    env: &dyn WarmupEnv,
+    cancelled: &dyn Fn() -> bool,
+) -> String {
+    let first = dump_ui(device);
+    if !first.trim().is_empty() && !is_anr_or_crash_dialog(&first) {
+        return first;
+    }
+    if is_anr_or_crash_dialog(&first) {
+        let _ = dismiss_anr_if_present(device, env, cancelled);
+    } else if !safe_sleep(env, 0.9, cancelled) {
+        return String::new();
+    }
+    dump_ui(device)
+}
+
+/// Формирует URL проверки региона строго через AccountChooser (без хардкода `/u/1/`).
+pub fn country_association_chooser_url(account_login: &str) -> String {
+    format!(
+        "https://accounts.google.com/AccountChooser?Email={}&continue={}",
+        url_encode_query(account_login.trim()),
+        url_encode_query(COUNTRY_ASSOCIATION_URL),
+    )
+}
+
 /// Если приложение (YouTube/Gmail/Play Store) показало выбор аккаунта — выбирает целевой.
 pub fn select_target_account_in_app(
     device: &dyn WarmupDevice,
@@ -1157,8 +1315,15 @@ fn select_target_account_in_app_checked(
     if account_login.is_empty() || cancelled() {
         return Ok(());
     }
-    let xml_app = dump_ui(device);
+    let xml_app = robust_dump_ui(device, env, cancelled);
     if xml_app.trim().is_empty() {
+        return Ok(());
+    }
+    let target_norm = account_login.trim().to_lowercase();
+    if extract_active_account_email(&xml_app)
+        .is_some_and(|active| active.to_lowercase() == target_norm)
+    {
+        let _ = dismiss_eu_consent_or_dma_checked(device, env, cancelled, 2)?;
         return Ok(());
     }
     let keywords = [
@@ -1184,6 +1349,66 @@ fn select_target_account_in_app_checked(
         let _ = safe_sleep(env, 1.5, cancelled);
     }
     let _ = dismiss_eu_consent_or_dma_checked(device, env, cancelled, 2)?;
+    Ok(())
+}
+
+/// Проверяет активный аккаунт в YouTube/Gmail/Play Store через аватар или вкладку профиля
+/// и при несовпадении переключает именно на `account_login`.
+fn verify_and_switch_account_in_app_checked(
+    device: &dyn WarmupDevice,
+    env: &dyn WarmupEnv,
+    account_login: &str,
+    app_kind: &str,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), &'static str> {
+    select_target_account_in_app_checked(device, env, account_login, cancelled)?;
+    if account_login.is_empty() || cancelled() {
+        return Ok(());
+    }
+    let target_norm = account_login.trim().to_lowercase();
+    let (screen_w, screen_h) = screen_dimensions(device);
+    let xml = robust_dump_ui(device, env, cancelled);
+    if xml.trim().is_empty() {
+        return Ok(());
+    }
+    let badge = extract_active_account_email(&xml);
+    if badge
+        .as_deref()
+        .is_some_and(|e| e.to_lowercase() == target_norm)
+    {
+        return Ok(());
+    }
+    let foreign_badge = badge
+        .as_deref()
+        .is_some_and(|e| e.to_lowercase() != target_norm);
+    let opener = if app_kind == "youtube" && !foreign_badge {
+        find_action_button(&xml, YOUTUBE_PROFILE_TAB_BUTTONS)
+            .or_else(|| find_account_avatar_button(&xml, screen_w, screen_h))
+    } else {
+        find_account_avatar_button(&xml, screen_w, screen_h)
+    };
+    let Some((ax, ay)) = opener else {
+        return Ok(());
+    };
+    device.input_tap(ax, ay)?;
+    if !safe_sleep(env, 1.5, cancelled) {
+        return Ok(());
+    }
+    let mut xml_menu = robust_dump_ui(device, env, cancelled);
+    if let Some((sx, sy)) = find_action_button(&xml_menu, SWITCH_ACCOUNT_BUTTONS) {
+        device.input_tap(sx, sy)?;
+        if !safe_sleep(env, 1.5, cancelled) {
+            return Ok(());
+        }
+        xml_menu = robust_dump_ui(device, env, cancelled);
+    }
+    if let Some((tx, ty)) = find_action_button(&xml_menu, &[account_login]) {
+        device.input_tap(tx, ty)?;
+        let _ = safe_sleep(env, 2.0, cancelled);
+    } else {
+        let _ = device.input_key(4);
+        let _ = safe_sleep(env, 0.8, cancelled);
+    }
     Ok(())
 }
 
@@ -1954,16 +2179,34 @@ fn guard_ip_and_account(
             return Err(ACCOUNT_MISMATCH);
         }
     }
-    let xml_now = dump_ui(device);
-    let wrong_emails = detect_other_google_emails(&xml_now, &account.login);
-    if !wrong_emails.is_empty() && !xml_lower(&xml_now).contains(&account.login.to_lowercase()) {
-        env.notify(&format!(
-            "🚨 [{}] Обнаружен чужой аккаунт ({}) вместо {}. Останавливаю прогрев.",
-            params.device_id,
-            wrong_emails.join(", "),
-            account.login.as_str()
-        ));
-        return Err(ACCOUNT_MISMATCH);
+    let xml_now = robust_dump_ui(device, env, cancelled);
+    let target_norm = account.login.trim().to_lowercase();
+    if let Some(active_badge) = extract_active_account_email(&xml_now) {
+        if active_badge.to_lowercase() != target_norm {
+            env.notify(&format!(
+                "🚨 [{}] В бейдже активен чужой аккаунт ({active_badge}) вместо {}. Останавливаю прогрев.",
+                params.device_id,
+                account.login.as_str()
+            ));
+            return Err(ACCOUNT_MISMATCH);
+        }
+        return Ok(());
+    }
+    let lowered_now = xml_lower(&xml_now);
+    if GOOGLE_ACCOUNT_SCREEN_MARKERS
+        .iter()
+        .any(|m| lowered_now.contains(m))
+    {
+        let wrong_emails = detect_other_google_emails(&xml_now, &account.login);
+        if !wrong_emails.is_empty() && !lowered_now.contains(&target_norm) {
+            env.notify(&format!(
+                "🚨 [{}] Обнаружен чужой аккаунт ({}) вместо {}. Останавливаю прогрев.",
+                params.device_id,
+                wrong_emails.join(", "),
+                account.login.as_str()
+            ));
+            return Err(ACCOUNT_MISMATCH);
+        }
     }
     Ok(())
 }
@@ -2004,6 +2247,275 @@ fn check_age_gate(
     }
 }
 
+/// Проверяет регион Google-аккаунта на `policies.google.com/country-association-form`
+/// строго через `AccountChooser` (без хардкода `/u/1/`), сохраняет в `PlanStore`.
+#[allow(clippy::too_many_arguments)]
+fn check_google_account_region(
+    device: &dyn WarmupDevice,
+    env: &dyn WarmupEnv,
+    device_id: &str,
+    account_entry_id: &str,
+    account_login: &str,
+    target_region: &str,
+    browser_pkg: Option<&str>,
+    plan_store: &PlanStore,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<(String, String)>, &'static str> {
+    if cancelled() || account_login.trim().is_empty() {
+        return Ok(None);
+    }
+    let chooser_url = country_association_chooser_url(account_login);
+    device.open_url(&chooser_url, browser_pkg)?;
+    if !safe_sleep(env, 3.5, cancelled) {
+        return Ok(None);
+    }
+    let (_, screen_h) = screen_dimensions(device);
+    let mut xml = wait_and_dump_ui(device, env, cancelled, 12.0, screen_h);
+    let lowered_init = xml_lower(&xml);
+    if contains_any(&lowered_init, EU_CONSENT_SCREEN_KEYWORDS)
+        || contains_any(&lowered_init, DMA_LINK_SCREEN_KEYWORDS)
+    {
+        let _ = dismiss_eu_consent_or_dma_checked(device, env, cancelled, 3)?;
+        xml = wait_and_dump_ui(device, env, cancelled, 12.0, screen_h);
+    }
+    if let Some((px, py)) = find_action_button(&xml, &[account_login]) {
+        device.input_tap(px, py)?;
+        if !safe_sleep(env, 3.0, cancelled) {
+            return Ok(None);
+        }
+        xml = wait_and_dump_ui(device, env, cancelled, 12.0, screen_h);
+        let lowered_after = xml_lower(&xml);
+        if contains_any(&lowered_after, EU_CONSENT_SCREEN_KEYWORDS)
+            || contains_any(&lowered_after, DMA_LINK_SCREEN_KEYWORDS)
+        {
+            let _ = dismiss_eu_consent_or_dma_checked(device, env, cancelled, 3)?;
+            xml = wait_and_dump_ui(device, env, cancelled, 12.0, screen_h);
+        }
+    }
+    if xml.trim().is_empty() {
+        let _ = plan_store.record_region_check(
+            account_entry_id,
+            "",
+            "",
+            "unknown",
+            "Пустой ответ страницы региона",
+            false,
+            None,
+        );
+        return Ok(None);
+    }
+    if let Some(active) = extract_active_account_email(&xml) {
+        if active.to_lowercase() != account_login.trim().to_lowercase() {
+            let _ = plan_store.record_region_check(
+                account_entry_id,
+                "",
+                "",
+                "unknown",
+                &format!("Открыт другой аккаунт ({active})"),
+                false,
+                None,
+            );
+            return Ok(None);
+        }
+    }
+    let parsed = parse_country_association(&xml);
+    let (code, label, state) = match parsed {
+        Some((cc, lbl)) => {
+            let st = if cc.eq_ignore_ascii_case(target_region.trim()) {
+                "ok"
+            } else {
+                "mismatch"
+            };
+            (cc.to_owned(), lbl, st)
+        }
+        None => (String::new(), String::new(), "unknown"),
+    };
+    if let Ok(Some((_updated, prev_code))) =
+        plan_store.record_region_check(account_entry_id, &code, &label, state, "", false, None)
+    {
+        if !code.is_empty() && !prev_code.eq_ignore_ascii_case(&code) {
+            if state == "ok" {
+                env.notify(&format!(
+                    "🎉 [{device_id}] Регион аккаунта {account_login} подтверждён: {code}!"
+                ));
+            } else {
+                let from = if prev_code.is_empty() {
+                    "неизвестен".to_owned()
+                } else {
+                    prev_code
+                };
+                env.notify(&format!(
+                    "🌍 [{device_id}] Регион аккаунта {account_login} ({target_region}): {from} → {code}."
+                ));
+            }
+        }
+    }
+    if code.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some((code, label)))
+    }
+}
+
+/// По окончании срока прогрева подаёт заявку на смену региона Google, если он не совпал.
+#[allow(clippy::too_many_arguments)]
+fn submit_country_association_appeal(
+    device: &dyn WarmupDevice,
+    env: &dyn WarmupEnv,
+    device_id: &str,
+    account_entry_id: &str,
+    account_login: &str,
+    target_region: &str,
+    auth_route: &str,
+    browser_pkg: Option<&str>,
+    base_dir: &Path,
+    checkpoint_timeout: Option<f64>,
+    plan_store: &PlanStore,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<bool, &'static str> {
+    if cancelled() {
+        return Ok(false);
+    }
+    if let Ok(Some(plan)) = plan_store.get(account_entry_id) {
+        if plan.region_status.matches_target
+            && plan
+                .region_status
+                .detected_code
+                .eq_ignore_ascii_case(target_region)
+        {
+            return Ok(true);
+        }
+        if !plan.region_status.appeal_submitted_at.trim().is_empty() {
+            if let Ok(ts) =
+                chrono::DateTime::parse_from_rfc3339(&plan.region_status.appeal_submitted_at)
+            {
+                let days = chrono::Utc::now()
+                    .signed_duration_since(ts.with_timezone(&chrono::Utc))
+                    .num_days();
+                if days < 14 {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    let chooser_url = country_association_chooser_url(account_login);
+    device.open_url(&chooser_url, browser_pkg)?;
+    if !safe_sleep(env, 3.5, cancelled) {
+        return Ok(false);
+    }
+    let (_, screen_h) = screen_dimensions(device);
+    let mut xml = wait_and_dump_ui(device, env, cancelled, 12.0, screen_h);
+    let lowered_init = xml_lower(&xml);
+    if contains_any(&lowered_init, EU_CONSENT_SCREEN_KEYWORDS)
+        || contains_any(&lowered_init, DMA_LINK_SCREEN_KEYWORDS)
+    {
+        let _ = dismiss_eu_consent_or_dma_checked(device, env, cancelled, 3)?;
+        xml = wait_and_dump_ui(device, env, cancelled, 12.0, screen_h);
+    }
+    if let Some((px, py)) = find_action_button(&xml, &[account_login]) {
+        device.input_tap(px, py)?;
+        if !safe_sleep(env, 3.0, cancelled) {
+            return Ok(false);
+        }
+        xml = wait_and_dump_ui(device, env, cancelled, 12.0, screen_h);
+    }
+    if is_challenge_screen(&xml) {
+        let msg = format!(
+            "На форме смены региона Google ({target_region}) для {account_login} появилась капча/проверка. Пройдите её на телефоне."
+        );
+        let cp = CheckpointParams {
+            device_id,
+            account_login,
+            reason: "region_appeal",
+            code: AUTH_CHALLENGE_REQUIRED,
+            human_message: &msg,
+            auth_route,
+            screen_h,
+            base_dir,
+            timeout: effective_checkpoint_timeout(checkpoint_timeout),
+        };
+        match wait_for_human_checkpoint(device, env, &cp, cancelled, &is_challenge_screen)? {
+            CheckpointOutcome::Cancelled => return Ok(false),
+            CheckpointOutcome::SignedIn => return Ok(true),
+            CheckpointOutcome::Resumed(resumed_xml) => {
+                xml = resumed_xml;
+            }
+        }
+    }
+    let target_names = localized_country_names(target_region);
+    if !target_names.is_empty() {
+        if let Some((tx, ty)) = find_action_button(&xml, target_names) {
+            device.input_tap(tx, ty)?;
+            if !safe_sleep(env, 1.2, cancelled) {
+                return Ok(false);
+            }
+            xml = robust_dump_ui(device, env, cancelled);
+        }
+    }
+    if let Some((rx, ry)) = find_action_button(&xml, APPEAL_REASON_BUTTONS) {
+        device.input_tap(rx, ry)?;
+        if !safe_sleep(env, 1.2, cancelled) {
+            return Ok(false);
+        }
+        xml = robust_dump_ui(device, env, cancelled);
+    }
+    let fields = extract_content_edit_texts(&xml, screen_h);
+    if let Some((fx, fy)) = fields.first() {
+        device.input_tap(*fx, *fy)?;
+        let _ = safe_sleep(env, 0.5, cancelled);
+        let country_en = target_names.first().copied().unwrap_or(target_region);
+        let note = format!(
+            "I permanently live in {country_en} and use my Google account from this country."
+        );
+        let _ = device.input_text(&note);
+        let _ = safe_sleep(env, 0.6, cancelled);
+        let _ = device.input_key(4);
+        let _ = safe_sleep(env, 0.5, cancelled);
+        xml = robust_dump_ui(device, env, cancelled);
+    }
+    let current = plan_store
+        .get(account_entry_id)
+        .ok()
+        .flatten()
+        .map(|p| p.region_status)
+        .unwrap_or_default();
+    if let Some((sx, sy)) = find_action_button(&xml, APPEAL_SUBMIT_BUTTONS) {
+        device.input_tap(sx, sy)?;
+        if !safe_sleep(env, 3.0, cancelled) {
+            return Ok(false);
+        }
+        let xml_after = wait_and_dump_ui(device, env, cancelled, 12.0, screen_h);
+        if is_appeal_confirmation_screen(&xml_after) {
+            let _ = plan_store.record_region_check(
+                account_entry_id,
+                &current.detected_code,
+                &current.detected_label,
+                "appeal_submitted",
+                &format!("Заявка на смену региона → {target_region} отправлена"),
+                true,
+                None,
+            );
+            env.notify(&format!(
+                "📨 [{device_id}] Заявка на смену региона Google ({target_region}) для {account_login} отправлена!"
+            ));
+            return Ok(true);
+        }
+    }
+    let _ = plan_store.record_region_check(
+        account_entry_id,
+        &current.detected_code,
+        &current.detected_label,
+        "appeal_failed",
+        "Форма смены региона не подтвердила отправку — проверьте вручную",
+        false,
+        None,
+    );
+    env.notify(&format!(
+        "⚠️ [{device_id}] Не удалось автоматически отправить заявку на смену региона ({target_region}) для {account_login}. Проверьте country-association-form вручную."
+    ));
+    Ok(false)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn perform_heavy_day_warmup(
     device: &dyn WarmupDevice,
@@ -2015,16 +2527,64 @@ fn perform_heavy_day_warmup(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<bool, &'static str> {
     let profile = params.profile;
+    ensure_screen_awake(device, env, cancelled)?;
+    let _ = dismiss_anr_if_present(device, env, cancelled)?;
     let (screen_w, screen_h) = screen_dimensions(device);
     let session_deadline = env.now_secs() + params.minutes_goal * 60.0;
 
-    let mut topics: Vec<&str> = profile.search_topics.to_vec();
+    let existing_plan = plan_store.get(params.account_entry_id).ok().flatten();
+    let used_topics: Vec<String> = existing_plan
+        .as_ref()
+        .map(|p| p.used_topics.clone())
+        .unwrap_or_default();
+    let today_str = chrono::Local::now()
+        .date_naive()
+        .format("%Y-%m-%d")
+        .to_string();
+    let needs_daily_region_check = existing_plan
+        .as_ref()
+        .is_none_or(|p| p.region_status.checked_date != today_str);
+    if needs_daily_region_check && !cancelled() {
+        let _ = check_google_account_region(
+            device,
+            env,
+            params.device_id,
+            params.account_entry_id,
+            &account.login,
+            profile.code,
+            params.browser_pkg,
+            plan_store,
+            cancelled,
+        );
+    }
+
+    let mut topics: Vec<&str> = profile
+        .search_topics
+        .iter()
+        .copied()
+        .filter(|t| !used_topics.iter().any(|u| u == t))
+        .collect();
+    if topics.is_empty() {
+        topics = profile.search_topics.to_vec();
+    }
     shuffle(&mut topics);
     let mut topic_idx = 0usize;
-    let mut yt_topics: Vec<&str> = if profile.youtube_topics.is_empty() {
-        topics.clone()
-    } else {
-        profile.youtube_topics.to_vec()
+    let mut yt_topics: Vec<&str> = {
+        let source = if profile.youtube_topics.is_empty() {
+            profile.search_topics
+        } else {
+            profile.youtube_topics
+        };
+        let fresh: Vec<&str> = source
+            .iter()
+            .copied()
+            .filter(|t| !used_topics.iter().any(|u| u == t))
+            .collect();
+        if fresh.is_empty() {
+            source.to_vec()
+        } else {
+            fresh
+        }
     };
     shuffle(&mut yt_topics);
     let mut yt_idx = 0usize;
@@ -2035,6 +2595,7 @@ fn perform_heavy_day_warmup(
     };
     shuffle(&mut maps_list);
     let mut maps_idx = 0usize;
+    let mut used_this_session: Vec<String> = Vec::new();
 
     loop {
         if cancelled() {
@@ -2048,6 +2609,7 @@ fn perform_heavy_day_warmup(
         // Фаза А: Взрослый поиск в Google (финансы/налоги/экономика/недвижимость) + чтение сайта
         let query = topics[topic_idx % topics.len()];
         topic_idx += 1;
+        used_this_session.push(query.to_owned());
         let search_url = format!(
             "https://www.google.com/search?hl={}&gl={}&q={}",
             profile.hl,
@@ -2141,6 +2703,7 @@ fn perform_heavy_day_warmup(
         if params.rule.visit_youtube && env.now_secs() < session_deadline {
             let yt_query = yt_topics[yt_idx % yt_topics.len()];
             yt_idx += 1;
+            used_this_session.push(yt_query.to_owned());
             let yt_search_url = format!(
                 "https://www.youtube.com/results?search_query={}&hl={}&gl={}",
                 url_encode_query(yt_query),
@@ -2157,7 +2720,13 @@ fn perform_heavy_day_warmup(
                 return Ok(false);
             }
             if has_yt {
-                select_target_account_in_app_checked(device, env, &account.login, cancelled)?;
+                verify_and_switch_account_in_app_checked(
+                    device,
+                    env,
+                    &account.login,
+                    "youtube",
+                    cancelled,
+                )?;
             }
             let _ = dismiss_eu_consent_or_dma_checked(device, env, cancelled, 3)?;
             if !check_age_gate(device, env, params, account, "просмотре YouTube", cancelled)?
@@ -2243,7 +2812,13 @@ fn perform_heavy_day_warmup(
                 if !safe_sleep(env, rand_f64(4.0, 6.5), cancelled) {
                     return Ok(false);
                 }
-                select_target_account_in_app_checked(device, env, &account.login, cancelled)?;
+                verify_and_switch_account_in_app_checked(
+                    device,
+                    env,
+                    &account.login,
+                    "gmail",
+                    cancelled,
+                )?;
                 device.input_swipe(
                     screen_w / 2,
                     (f64::from(screen_h) * 0.70) as u32,
@@ -2264,7 +2839,13 @@ fn perform_heavy_day_warmup(
                 if !safe_sleep(env, rand_f64(4.0, 6.5), cancelled) {
                     return Ok(false);
                 }
-                select_target_account_in_app_checked(device, env, &account.login, cancelled)?;
+                verify_and_switch_account_in_app_checked(
+                    device,
+                    env,
+                    &account.login,
+                    "play",
+                    cancelled,
+                )?;
                 device.input_swipe(
                     screen_w / 2,
                     (f64::from(screen_h) * 0.72) as u32,
@@ -2283,6 +2864,7 @@ fn perform_heavy_day_warmup(
         }
     }
 
+    let _ = plan_store.record_used_topics(params.account_entry_id, &used_this_session);
     let saved_plan = plan_store
         .record_session(
             params.account_entry_id,
@@ -2299,8 +2881,47 @@ fn perform_heavy_day_warmup(
         )
         .map_err(|_| PROBE_FAILED)?;
     if saved_plan.status == "completed" {
+        let final_region = check_google_account_region(
+            device,
+            env,
+            params.device_id,
+            params.account_entry_id,
+            &account.login,
+            profile.code,
+            params.browser_pkg,
+            plan_store,
+            cancelled,
+        )
+        .ok()
+        .flatten();
+        let matches = final_region
+            .as_ref()
+            .is_some_and(|(cc, _)| cc.eq_ignore_ascii_case(profile.code));
+        if !matches && !cancelled() {
+            let _ = submit_country_association_appeal(
+                device,
+                env,
+                params.device_id,
+                params.account_entry_id,
+                &account.login,
+                profile.code,
+                params.auth_route,
+                params.browser_pkg,
+                params.base_dir,
+                params.checkpoint_timeout,
+                plan_store,
+                cancelled,
+            );
+        }
+        let region_summary = match final_region {
+            Some((cc, _)) if cc.eq_ignore_ascii_case(profile.code) => {
+                format!("Регион Google подтверждён: {cc} ✅")
+            }
+            Some((cc, _)) => format!("Регион Google: {cc} (ожидался {})", profile.code),
+            None => "Регион Google не удалось прочитать".to_owned(),
+        };
         env.notify(&format!(
-            "🏁 [{}] Прогрев Google ({}) полностью завершён: {}/{} дней!",
+            "🏁 [{}] Прогрев Google ({}) полностью завершён: {}/{} дней! {region_summary}",
             params.device_id, profile.code, params.days_goal, params.days_goal
         ));
     } else {
@@ -2679,6 +3300,122 @@ pub fn run(
         recorder.result["status"] = json!("succeeded");
     } else {
         recorder.result["status"] = json!("failed");
+    }
+    recorder.finish()
+}
+
+/// Отдельная проверка (и при необходимости заявка на смену) региона Google-аккаунта.
+pub fn run_region_check(
+    device_id: &str,
+    options: &WarmupOptions,
+    submit_appeal_if_mismatch: bool,
+    device: &dyn WarmupDevice,
+    env: &dyn WarmupEnv,
+    plan_store: &PlanStore,
+    cancelled: &dyn Fn() -> bool,
+    on_step: &mut dyn FnMut(&Value),
+) -> Value {
+    if cancelled() {
+        return json!({
+            "device_id": device_id,
+            "route": "usb",
+            "status": "cancelled",
+            "safe_retry": true,
+        });
+    }
+    let clean_region = if options.region.is_empty() {
+        "US".to_owned()
+    } else {
+        options.region.trim().to_uppercase()
+    };
+    let Some(profile) = region_profile(&clean_region) else {
+        return json!({
+            "device_id": device_id,
+            "route": "usb",
+            "status": "failed",
+            "code": PROBE_FAILED,
+            "safe_retry": true,
+        });
+    };
+    let gated_env = GatedEnv {
+        inner: env,
+        notify_enabled: options.tg_notify,
+    };
+    let env: &dyn WarmupEnv = &gated_env;
+    let base_dir = checkpoint_base_dir(plan_store);
+    let _checkpoint_guard = CheckpointGuard {
+        base_dir: base_dir.clone(),
+        device_id: device_id.to_owned(),
+    };
+    let mut recorder = StepRecorder::new(device_id, on_step, cancelled);
+
+    if recorder
+        .evaluate(STEP_TRANSPORT, || device.check_transport())
+        .is_none()
+    {
+        return recorder.finish();
+    }
+    let account = match recorder.evaluate(STEP_ACCOUNT_LOOKUP, || {
+        let acc = env.load_account(&options.account_entry_id)?;
+        if acc.login.trim().is_empty() {
+            return Err(ACCOUNT_NOT_ASSIGNED);
+        }
+        Ok(acc)
+    }) {
+        Some(acc) => acc,
+        None => return recorder.finish(),
+    };
+    let mut browser_pkg: Option<&'static str> = None;
+    if !recorder.evaluate_flag(STEP_APP_LAUNCH, || {
+        ensure_screen_awake(device, env, cancelled)?;
+        if device.package_installed("com.android.chrome")? {
+            browser_pkg = Some("com.android.chrome");
+        }
+        Ok(true)
+    }) {
+        return recorder.finish();
+    }
+    let checked = recorder.evaluate(STEP_REGION_CHECK, || {
+        check_google_account_region(
+            device,
+            env,
+            device_id,
+            &options.account_entry_id,
+            &account.login,
+            profile.code,
+            browser_pkg,
+            plan_store,
+            cancelled,
+        )
+    });
+    let Some(region_opt) = checked else {
+        return recorder.finish();
+    };
+    let matches = region_opt
+        .as_ref()
+        .is_some_and(|(cc, _)| cc.eq_ignore_ascii_case(profile.code));
+    if submit_appeal_if_mismatch && !matches && !cancelled() {
+        let _ = recorder.evaluate_flag(STEP_REGION_APPEAL, || {
+            submit_country_association_appeal(
+                device,
+                env,
+                device_id,
+                &options.account_entry_id,
+                &account.login,
+                profile.code,
+                &options.auth_route,
+                browser_pkg,
+                &base_dir,
+                options.human_checkpoint_timeout_secs.map(|s| s as f64),
+                plan_store,
+                cancelled,
+            )
+        });
+    }
+    if cancelled() {
+        recorder.result["status"] = json!("cancelled");
+    } else {
+        recorder.result["status"] = json!("succeeded");
     }
     recorder.finish()
 }
@@ -3703,5 +4440,62 @@ mod tests {
             dismiss_eu_consent_or_dma_checked(&StuckTapDevice, &env, &|| false, 3),
             Err(INPUT_OUTCOME_UNKNOWN)
         );
+    }
+
+    #[test]
+    fn country_association_url_uses_account_chooser_not_u1() {
+        let url = country_association_chooser_url("target.de@gmail.com");
+        assert!(url.contains("AccountChooser?Email=target.de%40gmail.com"));
+        assert!(!url.contains("/u/1/"));
+        assert!(url.contains("country-association-form"));
+    }
+
+    #[test]
+    fn run_region_check_parses_mismatch_and_submits_appeal() {
+        let dir = TempDir::new().unwrap();
+        let store = PlanStore::new(dir.path().join("plans.json"));
+        let _ = store
+            .prepare_session(
+                ENTRY,
+                "DEV_REG",
+                "DE",
+                7,
+                "android_settings",
+                true,
+                true,
+                true,
+                false,
+                Some("2026-12-20"),
+            )
+            .unwrap();
+        let dev = FakeDevice::new();
+        *dev.ui_queue.borrow_mut() = VecDeque::from(vec![
+            r#"<hierarchy><node text="Current country version: Russia" /><node content-desc="Google Account: Target (target.de@gmail.com)" /></hierarchy>"#.into(),
+            r#"<hierarchy><node text="Select country" /><node text="Germany" bounds="[100,400][500,480]" /><node text="I permanently live in" bounds="[100,520][500,600]" /></hierarchy>"#.into(),
+            r#"<hierarchy><node text="Germany" /><node text="I permanently live in" bounds="[100,520][500,600]" /><node text="Submit" bounds="[100,900][500,980]" /></hierarchy>"#.into(),
+            r#"<hierarchy><node text="Submit" bounds="[100,900][500,980]" /></hierarchy>"#.into(),
+            r#"<hierarchy><node text="Thank you for contacting Google. We received your request." /></hierarchy>"#.into(),
+        ]);
+        let env = FakeEnv::new("target.de@gmail.com", "pw", None);
+        let opts = WarmupOptions {
+            account_entry_id: ENTRY.to_owned(),
+            region: "DE".to_owned(),
+            ..Default::default()
+        };
+        let res = run_region_check(
+            "DEV_REG",
+            &opts,
+            true,
+            &dev,
+            &env,
+            &store,
+            &|| false,
+            &mut |_| {},
+        );
+        assert_eq!(res["status"], "succeeded", "res={res}");
+        let saved = store.get(ENTRY).unwrap().unwrap();
+        assert_eq!(saved.region_status.detected_code, "RU");
+        assert_eq!(saved.region_status.state, "appeal_submitted");
+        assert!(!saved.region_status.appeal_submitted_at.is_empty());
     }
 }

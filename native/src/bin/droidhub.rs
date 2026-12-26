@@ -899,6 +899,31 @@ impl Park {
                                             );
                                             self.scripts_tab = 3;
                                         }
+                                        Some(ref action @ warmup_plans_ui::PlanAction::CheckRegion { ref device_id, .. }) => {
+                                            let tid = self
+                                                .rows
+                                                .iter()
+                                                .find(|r| {
+                                                    r["serial"].as_str() == Some(device_id.as_str())
+                                                        && r["status"].as_str() == Some("ready")
+                                                })
+                                                .and_then(|r| r["transport"].as_str());
+                                            match tid {
+                                                Some(transport) => {
+                                                    self.actions.trigger_google_region_check(
+                                                        ui.ctx(),
+                                                        action,
+                                                        transport,
+                                                    );
+                                                    self.warmup_plans.set_error("");
+                                                }
+                                                None => {
+                                                    self.warmup_plans.set_error(
+                                                        "Телефон не подключён или не готов к проверке по USB.",
+                                                    );
+                                                }
+                                            }
+                                        }
                                         Some(ref action @ warmup_plans_ui::PlanAction::RunDay { ref device_id, .. }) => {
                                             let tid = self
                                                 .rows

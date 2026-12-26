@@ -198,6 +198,27 @@ impl<'a> Device<'a> {
             command.to_owned(),
             timeout_secs,
             false,
+            None,
+            lease,
+            session,
+        )
+    }
+    #[cfg(feature = "eframe")]
+    pub(crate) fn leased_shell_app(
+        &self,
+        action: &str,
+        command: &str,
+        timeout_secs: u64,
+        expected_package: Option<&str>,
+        lease: &crate::input::Lease,
+        session: &Session,
+    ) -> Probe<()> {
+        self.leased_shell_checked(
+            action,
+            command.to_owned(),
+            timeout_secs,
+            false,
+            expected_package,
             lease,
             session,
         )
@@ -209,15 +230,17 @@ impl<'a> Device<'a> {
         lease: &crate::input::Lease,
         session: &Session,
     ) -> Probe<()> {
-        self.leased_shell_checked(kind, command, 5, kind == "send_vless", lease, session)
+        self.leased_shell_checked(kind, command, 5, kind == "send_vless", None, lease, session)
     }
     #[cfg(feature = "eframe")]
+    #[allow(clippy::too_many_arguments)]
     fn leased_shell_checked(
         &self,
         action: &str,
         command: String,
         timeout_secs: u64,
         require_status_ok: bool,
+        expected_package: Option<&str>,
         lease: &crate::input::Lease,
         session: &Session,
     ) -> Probe<()> {
@@ -225,20 +248,34 @@ impl<'a> Device<'a> {
         self.check()?;
         session.check()?;
         let id = lease.begin(action).map_err(|_| "INPUT_JOURNAL_FAILED")?;
-        let result = self
+        let ok = self
             .execute_timeout(
                 &format!("exec:{} && echo DROIDHUB_OK", command.as_str()),
                 false,
                 Some(session),
                 timeout_secs,
             )
-            .map_err(|_| "INPUT_OUTCOME_UNKNOWN")?;
-        if !result.trim_ascii().ends_with(b"DROIDHUB_OK")
-            || (require_status_ok
-                && !result
-                    .split(|b| *b == b'\n')
-                    .any(|line| line.trim_ascii() == b"Status: ok"))
-            || session.check().is_err()
+            .is_ok_and(|result| {
+                result.trim_ascii().ends_with(b"DROIDHUB_OK")
+                    && (!require_status_ok
+                        || result
+                            .split(|b| *b == b'\n')
+                            .any(|line| line.trim_ascii() == b"Status: ok"))
+            });
+        if (!ok || session.check().is_err())
+            && !expected_package.is_some_and(|pkg| {
+                session.check().is_ok()
+                    && self
+                        .shell_timeout("dumpsys window displays", 5, Some(session))
+                        .is_ok_and(|raw| {
+                            let text = String::from_utf8_lossy(&raw);
+                            let needle = format!("{pkg}/");
+                            text.lines().any(|line| {
+                                (line.contains("mCurrentFocus=") || line.contains("mFocusedApp="))
+                                    && line.contains(&needle)
+                            })
+                        })
+            })
         {
             return Err("INPUT_OUTCOME_UNKNOWN");
         }

@@ -213,6 +213,91 @@ fn required_u32<E: serde::de::Error>(
         .ok_or_else(|| de_err(&format!("field {key} must be an unsigned integer")))
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GoogleRegionStatus {
+    pub detected_code: String,
+    pub detected_label: String,
+    pub matches_target: bool,
+    pub checked_at: String,
+    pub checked_date: String,
+    pub state: String,
+    pub appeal_submitted_at: String,
+    pub appeal_note: String,
+}
+
+impl Serialize for GoogleRegionStatus {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("GoogleRegionStatus", 8)?;
+        state.serialize_field("detected_code", &self.detected_code)?;
+        state.serialize_field("detected_label", &self.detected_label)?;
+        state.serialize_field("matches_target", &self.matches_target)?;
+        state.serialize_field("checked_at", &self.checked_at)?;
+        state.serialize_field("checked_date", &self.checked_date)?;
+        state.serialize_field("state", &self.state)?;
+        state.serialize_field("appeal_submitted_at", &self.appeal_submitted_at)?;
+        state.serialize_field("appeal_note", &self.appeal_note)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for GoogleRegionStatus {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let Some(object) = value.as_object() else {
+            return Ok(Self::default());
+        };
+        Ok(Self {
+            detected_code: optional_string::<D::Error>(object, "detected_code", "")?,
+            detected_label: optional_string::<D::Error>(object, "detected_label", "")?,
+            matches_target: optional_bool::<D::Error>(object, "matches_target", false)?,
+            checked_at: optional_string::<D::Error>(object, "checked_at", "")?,
+            checked_date: optional_string::<D::Error>(object, "checked_date", "")?,
+            state: optional_string::<D::Error>(object, "state", "")?,
+            appeal_submitted_at: optional_string::<D::Error>(object, "appeal_submitted_at", "")?,
+            appeal_note: optional_string::<D::Error>(object, "appeal_note", "")?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RegionHistoryEntry {
+    pub date: String,
+    pub code: String,
+    pub label: String,
+    pub state: String,
+    pub at: String,
+}
+
+impl Serialize for RegionHistoryEntry {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("RegionHistoryEntry", 5)?;
+        state.serialize_field("date", &self.date)?;
+        state.serialize_field("code", &self.code)?;
+        state.serialize_field("label", &self.label)?;
+        state.serialize_field("state", &self.state)?;
+        state.serialize_field("at", &self.at)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RegionHistoryEntry {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let object = value
+            .as_object()
+            .ok_or_else(|| de_err::<D::Error>("region history entry must be an object"))?;
+        Ok(Self {
+            date: optional_string::<D::Error>(object, "date", "")?,
+            code: optional_string::<D::Error>(object, "code", "")?,
+            label: optional_string::<D::Error>(object, "label", "")?,
+            state: optional_string::<D::Error>(object, "state", "")?,
+            at: optional_string::<D::Error>(object, "at", "")?,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanRecord {
     pub account_entry_id: String,
@@ -232,12 +317,18 @@ pub struct PlanRecord {
     pub last_session_at: String,
     pub status: String,
     pub history: Vec<PlanHistoryEntry>,
+    pub region_status: GoogleRegionStatus,
+    pub region_history: Vec<RegionHistoryEntry>,
+    pub used_topics: Vec<String>,
+    pub auto_retry_count: u32,
+    pub auto_retry_date: String,
+    pub auto_retry_after: String,
 }
 
 impl Serialize for PlanRecord {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut state = serializer.serialize_struct("PlanRecord", 17)?;
+        let mut state = serializer.serialize_struct("PlanRecord", 23)?;
         state.serialize_field("account_entry_id", &self.account_entry_id)?;
         state.serialize_field("region", &self.region)?;
         state.serialize_field("device_id", &self.device_id)?;
@@ -255,6 +346,12 @@ impl Serialize for PlanRecord {
         state.serialize_field("last_session_at", &self.last_session_at)?;
         state.serialize_field("status", &self.status)?;
         state.serialize_field("history", &self.history)?;
+        state.serialize_field("region_status", &self.region_status)?;
+        state.serialize_field("region_history", &self.region_history)?;
+        state.serialize_field("used_topics", &self.used_topics)?;
+        state.serialize_field("auto_retry_count", &self.auto_retry_count)?;
+        state.serialize_field("auto_retry_date", &self.auto_retry_date)?;
+        state.serialize_field("auto_retry_after", &self.auto_retry_after)?;
         state.end()
     }
 }
@@ -276,6 +373,31 @@ impl<'de> Deserialize<'de> for PlanRecord {
                 .collect::<Result<Vec<_>, _>>()?,
             Some(_) => return Err(de_err::<D::Error>("history must be an array")),
         };
+        let region_status = match object.get("region_status") {
+            None | Some(serde_json::Value::Null) => GoogleRegionStatus::default(),
+            Some(v) => GoogleRegionStatus::deserialize(v.clone()).unwrap_or_default(),
+        };
+        let region_history = match object.get("region_history") {
+            None | Some(serde_json::Value::Null) => Vec::new(),
+            Some(serde_json::Value::Array(items)) => items
+                .iter()
+                .filter_map(|item| RegionHistoryEntry::deserialize(item.clone()).ok())
+                .collect(),
+            Some(_) => Vec::new(),
+        };
+        let used_topics = match object.get("used_topics") {
+            None | Some(serde_json::Value::Null) => Vec::new(),
+            Some(serde_json::Value::Array(items)) => items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_owned))
+                .collect(),
+            Some(_) => Vec::new(),
+        };
+        let auto_retry_count = object
+            .get("auto_retry_count")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(0);
         Ok(Self {
             account_entry_id: optional_string::<D::Error>(object, "account_entry_id", "")?,
             region: optional_string::<D::Error>(object, "region", "")?,
@@ -294,6 +416,12 @@ impl<'de> Deserialize<'de> for PlanRecord {
             last_session_at: optional_string::<D::Error>(object, "last_session_at", "")?,
             status: optional_string::<D::Error>(object, "status", "active")?,
             history,
+            region_status,
+            region_history,
+            used_topics,
+            auto_retry_count,
+            auto_retry_date: optional_string::<D::Error>(object, "auto_retry_date", "")?,
+            auto_retry_after: optional_string::<D::Error>(object, "auto_retry_after", "")?,
         })
     }
 }
@@ -539,6 +667,160 @@ impl PlanStore {
         Ok(rows)
     }
 
+    pub fn completed(&self) -> Result<Vec<PlanRecord>, String> {
+        let plans = self.read_all().map_err(|error| error.to_string())?;
+        let mut rows = Vec::new();
+        for (account, plan) in plans {
+            if plan.status != "completed" && plan.completed_days < plan.target_days {
+                continue;
+            }
+            if plan.status == "cancelled" {
+                continue;
+            }
+            if account.is_empty() || plan.device_id.is_empty() || plan.target_days == 0 {
+                continue;
+            }
+            let mut row = plan;
+            row.account_entry_id = account;
+            rows.push(row);
+        }
+        rows.sort_by(|a, b| b.last_session_at.cmp(&a.last_session_at));
+        Ok(rows)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_region_check(
+        &self,
+        account_entry_id: &str,
+        detected_code: &str,
+        detected_label: &str,
+        state: &str,
+        appeal_note: &str,
+        mark_appeal_submitted: bool,
+        today: Option<&str>,
+    ) -> Result<Option<(PlanRecord, String)>, String> {
+        let today_str = today.map(str::to_owned).unwrap_or_else(today_string);
+        let now_iso = now_rfc3339(Utc::now());
+        self.with_edit(|plans| {
+            let Some(plan) = plans.get_mut(account_entry_id) else {
+                return Ok((None, false));
+            };
+            let prev_code = plan.region_status.detected_code.clone();
+            let clean_code = detected_code.trim().to_uppercase();
+            let matches_target = !clean_code.is_empty()
+                && !plan.region.trim().is_empty()
+                && clean_code.eq_ignore_ascii_case(plan.region.trim());
+            plan.region_status.detected_code = clean_code.clone();
+            plan.region_status.detected_label = detected_label.trim().to_owned();
+            plan.region_status.matches_target = matches_target;
+            plan.region_status.checked_at = now_iso.clone();
+            plan.region_status.checked_date = today_str.clone();
+            plan.region_status.state = state.to_owned();
+            if !appeal_note.is_empty() {
+                plan.region_status.appeal_note = appeal_note.to_owned();
+            }
+            if mark_appeal_submitted {
+                plan.region_status.appeal_submitted_at = now_iso.clone();
+            }
+            plan.region_history.push(RegionHistoryEntry {
+                date: today_str,
+                code: clean_code,
+                label: detected_label.trim().to_owned(),
+                state: state.to_owned(),
+                at: now_iso,
+            });
+            let len = plan.region_history.len();
+            if len > 30 {
+                plan.region_history.drain(0..len - 30);
+            }
+            let mut copy = plan.clone();
+            copy.account_entry_id = account_entry_id.to_owned();
+            Ok((Some((copy, prev_code)), true))
+        })
+        .map_err(|error| error.to_string())
+    }
+
+    pub fn record_used_topics(
+        &self,
+        account_entry_id: &str,
+        topics: &[String],
+    ) -> Result<(), String> {
+        if topics.is_empty() {
+            return Ok(());
+        }
+        self.with_edit(|plans| {
+            let Some(plan) = plans.get_mut(account_entry_id) else {
+                return Ok(((), false));
+            };
+            for topic in topics {
+                if !plan.used_topics.iter().any(|existing| existing == topic) {
+                    plan.used_topics.push(topic.clone());
+                }
+            }
+            let len = plan.used_topics.len();
+            if len > 40 {
+                plan.used_topics.drain(0..len - 40);
+            }
+            Ok(((), true))
+        })
+        .map_err(|error| error.to_string())
+    }
+
+    pub fn record_auto_retry(
+        &self,
+        account_entry_id: &str,
+        now_utc: Option<DateTime<Utc>>,
+    ) -> Result<Option<PlanRecord>, String> {
+        let current = now_utc.unwrap_or_else(Utc::now);
+        let today_str = current
+            .with_timezone(&Local)
+            .date_naive()
+            .format("%Y-%m-%d")
+            .to_string();
+        self.with_edit(|plans| {
+            let Some(plan) = plans.get_mut(account_entry_id) else {
+                return Ok((None, false));
+            };
+            if plan.auto_retry_date != today_str {
+                plan.auto_retry_date = today_str;
+                plan.auto_retry_count = 0;
+            }
+            if plan.auto_retry_count >= 3 {
+                return Ok((None, false));
+            }
+            let delay_mins = match plan.auto_retry_count {
+                0 => 30,
+                1 => 60,
+                _ => 120,
+            };
+            plan.auto_retry_count += 1;
+            plan.auto_retry_after = now_rfc3339(current + Duration::minutes(delay_mins));
+            let mut copy = plan.clone();
+            copy.account_entry_id = account_entry_id.to_owned();
+            Ok((Some(copy), true))
+        })
+        .map_err(|error| error.to_string())
+    }
+
+    pub fn clear_auto_retry(&self, account_entry_id: &str) -> Result<(), String> {
+        self.with_edit(|plans| {
+            let Some(plan) = plans.get_mut(account_entry_id) else {
+                return Ok(((), false));
+            };
+            if plan.auto_retry_count == 0
+                && plan.auto_retry_date.is_empty()
+                && plan.auto_retry_after.is_empty()
+            {
+                return Ok(((), false));
+            }
+            plan.auto_retry_count = 0;
+            plan.auto_retry_date.clear();
+            plan.auto_retry_after.clear();
+            Ok(((), true))
+        })
+        .map_err(|error| error.to_string())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn prepare_session(
         &self,
@@ -580,6 +862,12 @@ impl PlanStore {
                         last_session_at: String::new(),
                         status: "active".to_owned(),
                         history: Vec::new(),
+                        region_status: GoogleRegionStatus::default(),
+                        region_history: Vec::new(),
+                        used_topics: Vec::new(),
+                        auto_retry_count: 0,
+                        auto_retry_date: String::new(),
+                        auto_retry_after: String::new(),
                     },
                 );
                 return Ok(((1, get_day_rule(1, target_days), false), true));
@@ -653,6 +941,12 @@ impl PlanStore {
                     last_session_at: String::new(),
                     status: "active".to_owned(),
                     history: Vec::new(),
+                    region_status: GoogleRegionStatus::default(),
+                    region_history: Vec::new(),
+                    used_topics: Vec::new(),
+                    auto_retry_count: 0,
+                    auto_retry_date: String::new(),
+                    auto_retry_after: String::new(),
                 });
                 if plan.status == "cancelled" {
                     return Ok((plan, false));
@@ -671,6 +965,9 @@ impl PlanStore {
                 }
                 plan.last_session_date = today_str.clone();
                 plan.last_session_at = now_iso.clone();
+                plan.auto_retry_count = 0;
+                plan.auto_retry_date.clear();
+                plan.auto_retry_after.clear();
                 let done = plan.completed_days >= plan.target_days;
                 plan.paused &= !done;
                 plan.status = if done { "completed" } else { "active" }.to_owned();
@@ -813,6 +1110,13 @@ impl PlanStore {
             }
             if plan.last_session_date == today_str {
                 continue;
+            }
+            if !plan.auto_retry_after.trim().is_empty() && plan.auto_retry_date == today_str {
+                if let Some(retry_at) = parse_rfc3339_utc(&plan.auto_retry_after) {
+                    if current < retry_at {
+                        continue;
+                    }
+                }
             }
             if !plan.next_session_at.trim().is_empty() {
                 let next_at = parse_rfc3339_utc(&plan.next_session_at)
@@ -1534,5 +1838,78 @@ mod tests {
         assert_eq!(legacy.status, "active");
         assert_eq!(legacy.history[0].phase, "");
         assert_eq!(store.unfinished().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn tracks_region_checks_topics_retries_and_completed_plans() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PlanStore::new(dir.path().join("plans.json"));
+        let id = "11111111111111111111111111111111";
+        let _ = store
+            .prepare_session(
+                id,
+                "DEV1",
+                "DE",
+                2,
+                "android_settings",
+                true,
+                true,
+                true,
+                false,
+                Some("2026-12-20"),
+            )
+            .unwrap();
+        let (updated, prev) = store
+            .record_region_check(
+                id,
+                "RU",
+                "Russia",
+                "mismatch",
+                "",
+                false,
+                Some("2026-12-20"),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(prev, "");
+        assert_eq!(updated.region_status.detected_code, "RU");
+        assert!(!updated.region_status.matches_target);
+        assert_eq!(updated.region_history.len(), 1);
+
+        let (updated2, prev2) = store
+            .record_region_check(id, "DE", "Germany", "ok", "", false, Some("2026-12-21"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(prev2, "RU");
+        assert!(updated2.region_status.matches_target);
+        assert_eq!(updated2.region_history.len(), 2);
+
+        store
+            .record_used_topics(id, &["ETF Sparplan".into(), "Kfz Versicherung".into()])
+            .unwrap();
+        assert_eq!(store.get(id).unwrap().unwrap().used_topics.len(), 2);
+
+        let r1 = store.record_auto_retry(id, None).unwrap().unwrap();
+        assert_eq!(r1.auto_retry_count, 1);
+        store.clear_auto_retry(id).unwrap();
+        assert_eq!(store.get(id).unwrap().unwrap().auto_retry_count, 0);
+
+        let _ = store
+            .record_session(
+                id,
+                "DEV1",
+                "DE",
+                2,
+                2,
+                "search_and_news",
+                false,
+                "android_settings",
+                true,
+                true,
+                Some("2026-12-21"),
+            )
+            .unwrap();
+        assert_eq!(store.unfinished().unwrap().len(), 0);
+        assert_eq!(store.completed().unwrap().len(), 1);
     }
 }

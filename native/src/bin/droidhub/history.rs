@@ -2238,6 +2238,7 @@ pub(super) fn scenario_title(id: &str) -> &str {
         "settings_check" => "Проверка экрана настроек",
         "account_warmup" => "Прогрев аккаунтов",
         "google_warmup" => "Прогрев Google-аккаунта",
+        "google_region_check" => "Проверка региона Google",
         "phone_geo_setup" => "Настройка гео телефона",
         "smoke" => "Дымовой тест",
         "diagnostics" => "Сбор диагностики",
@@ -2252,6 +2253,8 @@ pub(super) fn step_title(id: &str) -> &str {
         "env_check" => "Проверка окружения телефона",
         "app_launch" => "Запуск приложения",
         "auth" => "Авторизация",
+        "region_check" => "Проверка региона Google",
+        "region_appeal" => "Заявка на смену региона",
         "warmup" => "Прогрев аккаунта",
         "network_preflight" => "Страна внешнего IP",
         "env_setup" => "Настройка региона Android",
@@ -2562,6 +2565,7 @@ fn elapsed_label(created_at_ms: i64) -> Option<String> {
 fn expected_step_count(scenario: &str) -> usize {
     match scenario {
         "google_warmup" => 6,
+        "google_region_check" => 4,
         "account_warmup" => 5,
         "full_diagnostics" => 8,
         "phone_diagnostics" => 6,

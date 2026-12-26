@@ -788,6 +788,500 @@ pub fn url_encode_query(s: &str) -> String {
     out
 }
 
+const COUNTRY_NAME_TABLE: &[(&str, &[&str])] = &[
+    (
+        "DE",
+        &[
+            "germany",
+            "deutschland",
+            "allemagne",
+            "duitsland",
+            "niemcy",
+            "германия",
+            "almanya",
+        ],
+    ),
+    (
+        "NL",
+        &[
+            "netherlands",
+            "the netherlands",
+            "niederlande",
+            "pays-bas",
+            "nederland",
+            "holandia",
+            "нидерланды",
+            "нидерландия",
+            "hollanda",
+        ],
+    ),
+    (
+        "GB",
+        &[
+            "united kingdom",
+            "great britain",
+            "vereinigtes königreich",
+            "großbritannien",
+            "royaume-uni",
+            "verenigd koninkrijk",
+            "wielka brytania",
+            "великобритания",
+            "обединено кралство",
+            "birleşik krallık",
+        ],
+    ),
+    (
+        "FR",
+        &[
+            "france",
+            "frankreich",
+            "frankrijk",
+            "francja",
+            "франция",
+            "fransa",
+        ],
+    ),
+    (
+        "PL",
+        &[
+            "poland",
+            "polen",
+            "pologne",
+            "polska",
+            "польша",
+            "полша",
+            "polonya",
+        ],
+    ),
+    (
+        "BG",
+        &[
+            "bulgaria",
+            "bulgarien",
+            "bulgarie",
+            "bulgarije",
+            "bułgaria",
+            "болгария",
+            "българия",
+            "bulgaristan",
+        ],
+    ),
+    (
+        "US",
+        &[
+            "united states",
+            "vereinigte staaten",
+            "états-unis",
+            "etats-unis",
+            "verenigde staten",
+            "stany zjednoczone",
+            "сша",
+            "соединенные штаты",
+            "съединени щати",
+            "amerika birleşik devletleri",
+        ],
+    ),
+    ("CA", &["canada", "kanada", "канада"]),
+    (
+        "TR",
+        &[
+            "turkey",
+            "türkiye",
+            "turkiye",
+            "türkei",
+            "turquie",
+            "turkije",
+            "turcja",
+            "турция",
+        ],
+    ),
+    (
+        "RU",
+        &[
+            "russia",
+            "russian federation",
+            "russland",
+            "russie",
+            "rusland",
+            "rosja",
+            "россия",
+            "русия",
+            "rusya",
+        ],
+    ),
+    (
+        "IT",
+        &[
+            "italy",
+            "italien",
+            "italie",
+            "italië",
+            "włochy",
+            "италия",
+            "italya",
+        ],
+    ),
+    (
+        "ES",
+        &[
+            "spain",
+            "spanien",
+            "espagne",
+            "spanje",
+            "hiszpania",
+            "испания",
+            "ispanya",
+        ],
+    ),
+    (
+        "KZ",
+        &["kazakhstan", "kasachstan", "казахстан", "kazakistan"],
+    ),
+    (
+        "FI",
+        &[
+            "finland",
+            "finnland",
+            "finlande",
+            "finlandia",
+            "финляндия",
+            "finlandiya",
+        ],
+    ),
+    (
+        "SE",
+        &[
+            "sweden",
+            "schweden",
+            "suède",
+            "zweden",
+            "szwecja",
+            "швеция",
+            "isveç",
+        ],
+    ),
+    ("JP", &["japan", "japon", "japonia", "япония", "japonya"]),
+    ("SG", &["singapore", "singapur", "singapour", "сингапур"]),
+    (
+        "AU",
+        &[
+            "australia",
+            "australien",
+            "australie",
+            "australië",
+            "австралия",
+            "avustralya",
+        ],
+    ),
+];
+
+/// Возвращает локализованные названия страны для выбора в форме смены региона Google.
+pub fn localized_country_names(code: &str) -> &'static [&'static str] {
+    let upper = code.trim().to_ascii_uppercase();
+    COUNTRY_NAME_TABLE
+        .iter()
+        .find(|(cc, _)| *cc == upper)
+        .map(|(_, names)| *names)
+        .unwrap_or(&[])
+}
+
+const COUNTRY_CONTEXT_MARKERS: &[&str] = &[
+    "country version",
+    "current country",
+    "associated with",
+    "linked to",
+    "terms of service",
+    "текущая страна",
+    "страна, с которой связан",
+    "связан со страной",
+    "условия использования",
+    "aktuelles land",
+    "verknüpftes land",
+    "länderversion",
+    "pays actuel",
+    "associé au pays",
+    "huidig land",
+    "gekoppeld aan",
+    "obecny kraj",
+    "powiązany z krajem",
+    "текуща държава",
+    "geçerli ülke",
+    "ülke sürümü",
+];
+
+fn match_country_name(text_lower: &str) -> Option<(&'static str, String)> {
+    let mut best: Option<(&'static str, usize, &str)> = None;
+    for &(code, names) in COUNTRY_NAME_TABLE {
+        for &name in names {
+            if name.len() < 3 {
+                continue;
+            }
+            if contains_phrase_bounded(text_lower, name) {
+                let score = name.len();
+                if best.is_none_or(|(_, prev, _)| score > prev) {
+                    best = Some((code, score, name));
+                }
+            }
+        }
+    }
+    best.map(|(code, _, label)| (code, label.to_owned()))
+}
+
+fn contains_phrase_bounded(haystack: &str, needle: &str) -> bool {
+    let mut start = 0;
+    while let Some(rel) = haystack[start..].find(needle) {
+        let abs = start + rel;
+        let end = abs + needle.len();
+        let before_ok = haystack[..abs]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric());
+        let after_ok = haystack[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric());
+        if before_ok && after_ok {
+            return true;
+        }
+        start = abs + needle.chars().next().map_or(1, char::len_utf8);
+    }
+    false
+}
+
+/// Извлекает текущий регион аккаунта со страницы `policies.google.com/country-association-form`.
+pub fn parse_country_association(xml_text: &str) -> Option<(&'static str, String)> {
+    if xml_text.trim().is_empty() {
+        return None;
+    }
+    let nodes = iter_ui_nodes(xml_text);
+    // 1. Сначала ищем узел, в котором рядом есть контекстный маркер ("Current country: Germany" и т.п.)
+    for node in &nodes {
+        for key in ["text", "content-desc"] {
+            let Some(raw) = node.get(key) else {
+                continue;
+            };
+            let lower = raw.trim().to_lowercase();
+            if lower.is_empty() {
+                continue;
+            }
+            if COUNTRY_CONTEXT_MARKERS.iter().any(|m| lower.contains(m)) {
+                if let Some((code, _)) = match_country_name(&lower) {
+                    return Some((code, raw.trim().to_owned()));
+                }
+            }
+        }
+    }
+    // 2. Затем ищем отдельный короткий узел ровно с названием страны (значение под заголовком).
+    let mut saw_context = false;
+    for node in &nodes {
+        for key in ["text", "content-desc"] {
+            let Some(raw) = node.get(key) else {
+                continue;
+            };
+            let lower = raw.trim().to_lowercase();
+            if lower.is_empty() {
+                continue;
+            }
+            if COUNTRY_CONTEXT_MARKERS.iter().any(|m| lower.contains(m)) {
+                saw_context = true;
+                continue;
+            }
+            if saw_context {
+                let clean = raw.trim();
+                if clean.chars().count() <= 40 {
+                    if let Some((code, _)) = match_country_name(&lower) {
+                        if COUNTRY_NAME_TABLE
+                            .iter()
+                            .find(|(cc, _)| *cc == code)
+                            .is_some_and(|(_, names)| {
+                                names
+                                    .iter()
+                                    .any(|n| n.eq_ignore_ascii_case(clean) || *n == lower)
+                            })
+                        {
+                            return Some((code, clean.to_owned()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+const ACCOUNT_BADGE_MARKERS: &[&str] = &[
+    "google account:",
+    "signed in as",
+    "account and settings",
+    "аккаунт google:",
+    "вы вошли как",
+    "google-konto:",
+    "angemeldet als",
+    "compte google:",
+    "connecté en tant que",
+    "google-account:",
+    "ingelogd als",
+    "konto google:",
+    "zalogowano jako",
+    "акаунт в google:",
+    "google hesabı:",
+];
+
+/// Извлекает email именно активного аккаунта из бейджа/иконки профиля (не из текста статьи).
+pub fn extract_active_account_email(xml_text: &str) -> Option<String> {
+    if xml_text.trim().is_empty() {
+        return None;
+    }
+    for node in iter_ui_nodes(xml_text) {
+        for key in ["content-desc", "text"] {
+            let Some(raw) = node.get(key) else {
+                continue;
+            };
+            let lower = raw.to_lowercase();
+            if lower.is_empty() || !ACCOUNT_BADGE_MARKERS.iter().any(|m| lower.contains(m)) {
+                continue;
+            }
+            let emails = detect_other_google_emails(raw, "");
+            if let Some(first) = emails.into_iter().next() {
+                return Some(first);
+            }
+        }
+    }
+    None
+}
+
+const AVATAR_KEYWORDS: &[&str] = &[
+    "google account",
+    "account and settings",
+    "signed in as",
+    "аккаунт google",
+    "аккаунт и настройки",
+    "вы вошли как",
+    "google-konto",
+    "konto und einstellungen",
+    "compte google",
+    "google-account",
+    "konto google",
+    "profil",
+    "profile",
+    "профиль",
+];
+
+/// Ищет кнопку аватара/профиля в правом верхнем углу YouTube, Gmail или Play Store.
+pub fn find_account_avatar_button(
+    xml_text: &str,
+    screen_w: u32,
+    screen_h: u32,
+) -> Option<(u32, u32)> {
+    let min_x = (f64::from(screen_w) * 0.65) as u32;
+    let max_y = (f64::from(screen_h) * 0.22) as u32;
+    for node in iter_ui_nodes(xml_text) {
+        if node.get("enabled").is_some_and(|v| v == "false") {
+            continue;
+        }
+        let Some(bounds) = node.get("bounds") else {
+            continue;
+        };
+        let Some((x1, y1, x2, y2)) = parse_bounds(bounds) else {
+            continue;
+        };
+        let cx = (x1 + x2) / 2;
+        let cy = (y1 + y2) / 2;
+        if cx < min_x || cy > max_y {
+            continue;
+        }
+        let desc = node
+            .get("content-desc")
+            .map(|s| s.to_lowercase())
+            .unwrap_or_default();
+        let text = node
+            .get("text")
+            .map(|s| s.to_lowercase())
+            .unwrap_or_default();
+        let matched = AVATAR_KEYWORDS
+            .iter()
+            .any(|kw| desc.contains(kw) || text.contains(kw));
+        if matched {
+            return Some((cx, cy));
+        }
+    }
+    None
+}
+
+const ANR_KEYWORDS: &[&str] = &[
+    "isn't responding",
+    "keeps stopping",
+    "has stopped",
+    "не отвечает",
+    "постоянно останавливается",
+    "произошёл сбой",
+    "произошел сбой",
+    "reagiert nicht",
+    "wird wiederholt beendet",
+    "ne répond pas",
+    "s'arrête systématiquement",
+    "reageert niet",
+    "stopt steeds",
+    "nie odpowiada",
+    "nie działa",
+    "не отговаря",
+    "yanıt vermiyor",
+];
+
+const ANR_DISMISS_BUTTONS: &[&str] = &[
+    "Close app",
+    "Закрыть приложение",
+    "App schließen",
+    "Fermer l'application",
+    "App sluiten",
+    "Zamknij aplikację",
+    "Затваряне на приложението",
+    "Uygulamayı kapat",
+    "OK",
+    "ОК",
+];
+
+/// Определяет системное окно зависания или сбоя приложения Android (ANR / crash).
+pub fn is_anr_or_crash_dialog(xml_text: &str) -> bool {
+    let lower = xml_text.to_lowercase();
+    ANR_KEYWORDS.iter().any(|kw| lower.contains(kw))
+}
+
+/// Находит кнопку закрытия системного окна ANR/сбоя.
+pub fn find_anr_dismiss_button(xml_text: &str) -> Option<(u32, u32)> {
+    find_action_button(xml_text, ANR_DISMISS_BUTTONS)
+}
+
+const APPEAL_CONFIRMATION_KEYWORDS: &[&str] = &[
+    "thank you for contacting",
+    "thank you. we received",
+    "your request has been submitted",
+    "request submitted",
+    "we've received your request",
+    "we'll review",
+    "спасибо за обращение",
+    "заявка отправлена",
+    "мы получили ваш запрос",
+    "vielen dank",
+    "wir haben ihre anfrage erhalten",
+    "merci",
+    "nous avons bien reçu votre demande",
+    "bedankt",
+    "we hebben je verzoek ontvangen",
+    "dziękujemy",
+    "otrzymaliśmy twoje zgłoszenie",
+    "благодарим",
+    "получихме заявката ви",
+];
+
+/// Проверяет, что форма смены региона Google приняла заявку.
+pub fn is_appeal_confirmation_screen(xml_text: &str) -> bool {
+    let lower = xml_text.to_lowercase();
+    APPEAL_CONFIRMATION_KEYWORDS
+        .iter()
+        .any(|kw| lower.contains(kw))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1056,5 +1550,49 @@ mod tests {
         assert_eq!(url_encode_query("_.-~AZaz09"), "_.-~AZaz09");
         assert_eq!(url_encode_query("é"), "%C3%A9");
         assert_eq!(url_encode_query(""), "");
+    }
+
+    #[test]
+    fn parses_country_association_across_languages() {
+        let en = r#"<hierarchy><node text="Current country version: Germany" /></hierarchy>"#;
+        assert_eq!(parse_country_association(en).map(|(c, _)| c), Some("DE"));
+
+        let ru = r#"<hierarchy><node text="Текущая страна" /><node text="Россия" /></hierarchy>"#;
+        assert_eq!(parse_country_association(ru).map(|(c, _)| c), Some("RU"));
+
+        let fr = r#"<hierarchy><node text="Pays actuel" /><node text="France" /></hierarchy>"#;
+        assert_eq!(parse_country_association(fr).map(|(c, _)| c), Some("FR"));
+
+        let nl = r#"<hierarchy><node text="Huidig land: Nederland" /></hierarchy>"#;
+        assert_eq!(parse_country_association(nl).map(|(c, _)| c), Some("NL"));
+
+        assert!(
+            parse_country_association(r#"<hierarchy><node text="Hello world" /></hierarchy>"#)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn extracts_active_account_badge_and_detects_anr_and_appeal() {
+        let badge = r#"<hierarchy>
+            <node text="Article mentions press@gmail.com" />
+            <node content-desc="Google Account: Anna (anna.de@gmail.com)" bounds="[600,40][700,120]" />
+        </hierarchy>"#;
+        assert_eq!(
+            extract_active_account_email(badge).as_deref(),
+            Some("anna.de@gmail.com")
+        );
+        assert_eq!(
+            find_account_avatar_button(badge, 720, 1600),
+            Some((650, 80))
+        );
+
+        let anr = r#"<hierarchy><node text="YouTube isn't responding" /><node text="Close app" bounds="[100,900][500,980]" /></hierarchy>"#;
+        assert!(is_anr_or_crash_dialog(anr));
+        assert_eq!(find_anr_dismiss_button(anr), Some((300, 940)));
+
+        assert!(is_appeal_confirmation_screen(
+            r#"<hierarchy><node text="Thank you for contacting Google. We received your request." /></hierarchy>"#
+        ));
     }
 }

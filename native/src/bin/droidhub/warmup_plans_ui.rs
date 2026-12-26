@@ -29,6 +29,13 @@ pub(super) enum PlanAction {
         strict_env: bool,
         tg_notify: bool,
     },
+    CheckRegion {
+        account_entry_id: String,
+        device_id: String,
+        region: String,
+        submit_appeal: bool,
+        tg_notify: bool,
+    },
     OpenRun(String),
     StopRun(String),
 }
@@ -469,10 +476,64 @@ impl Default for DetailTab {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ListScope {
+    Active,
+    Completed,
+}
+
+impl Default for ListScope {
+    fn default() -> Self {
+        Self::Active
+    }
+}
+
+fn region_badge(plan: &PlanRecord) -> (String, egui::Color32) {
+    let rs = &plan.region_status;
+    let target = if plan.region.is_empty() {
+        "?"
+    } else {
+        plan.region.as_str()
+    };
+    if rs.state == "appeal_submitted" {
+        let from = if rs.detected_code.is_empty() {
+            "?".to_owned()
+        } else {
+            rs.detected_code.clone()
+        };
+        return (
+            format!("Заявка: {from} → {target}"),
+            chrome::colors().accent,
+        );
+    }
+    if rs.state == "appeal_failed" {
+        return (
+            format!("Заявка не прошла ({target})"),
+            chrome::colors().warning,
+        );
+    }
+    if rs.matches_target && !rs.detected_code.is_empty() {
+        return (
+            format!("Регион: {} ✓", rs.detected_code),
+            chrome::colors().good,
+        );
+    }
+    if !rs.detected_code.is_empty() {
+        return (
+            format!("Регион: {} ≠ {target}", rs.detected_code),
+            chrome::colors().warning,
+        );
+    }
+    ("Регион: не проверен".to_owned(), chrome::colors().muted)
+}
+
 pub(super) struct WarmupPlansPanel {
     plans_path: PathBuf,
     journal_path: PathBuf,
     rows: Vec<PlanRow>,
+    completed_count: usize,
+    active_count: usize,
+    scope: ListScope,
     selected: Option<String>,
     narrow_show_list: bool,
     detail_tab: DetailTab,
@@ -498,6 +559,9 @@ impl WarmupPlansPanel {
             plans_path,
             journal_path,
             rows: Vec::new(),
+            completed_count: 0,
+            active_count: 0,
+            scope: ListScope::Active,
             selected: None,
             narrow_show_list: false,
             detail_tab: DetailTab::Control,
@@ -513,19 +577,29 @@ impl WarmupPlansPanel {
     }
 
     pub fn refresh(&mut self) {
-        let plans = match PlanStore::new(&self.plans_path).unfinished() {
+        let store = PlanStore::new(&self.plans_path);
+        let active = match store.unfinished() {
             Ok(plans) => {
                 self.load_error = None;
                 plans
             }
             Err(message) => {
                 self.rows.clear();
+                self.active_count = 0;
+                self.completed_count = 0;
                 self.selected = None;
                 self.confirm = None;
                 self.editing_time = None;
                 self.load_error = Some(message);
                 return;
             }
+        };
+        let completed = store.completed().unwrap_or_default();
+        self.active_count = active.len();
+        self.completed_count = completed.len();
+        let plans = match self.scope {
+            ListScope::Active => active,
+            ListScope::Completed => completed,
         };
 
         let statuses = match read_statuses(&self.journal_path, &plans) {
@@ -616,7 +690,9 @@ impl WarmupPlansPanel {
     }
 
     pub fn has_content(&self) -> bool {
-        !self.rows.is_empty()
+        self.active_count > 0
+            || self.completed_count > 0
+            || !self.rows.is_empty()
             || self.load_error.is_some()
             || self.auto_error.is_some()
             || self.status_error.is_some()
@@ -657,7 +733,27 @@ impl WarmupPlansPanel {
             ui.set_width(ui.available_width());
             chrome::toolbar(ui, |ui| {
                 ui.label(RichText::new("Планы прогрева").font(chrome::bold(ui, 16.5)));
-                if !self.rows.is_empty() {
+                if self.completed_count > 0 || self.scope == ListScope::Completed {
+                    let prev_scope = self.scope;
+                    let active_badge = self.active_count.to_string();
+                    let completed_badge = self.completed_count.to_string();
+                    chrome::segmented(
+                        ui,
+                        &mut self.scope,
+                        &[
+                            (ListScope::Active, "Активные", Some(active_badge.as_str())),
+                            (
+                                ListScope::Completed,
+                                "Завершённые",
+                                Some(completed_badge.as_str()),
+                            ),
+                        ],
+                    );
+                    if self.scope != prev_scope {
+                        self.selected = None;
+                        self.refresh();
+                    }
+                } else if !self.rows.is_empty() {
                     ui.weak(format!("{}", self.rows.len()));
                 }
                 chrome::trailing(ui, |ui| {
@@ -805,6 +901,8 @@ impl WarmupPlansPanel {
                                 .color(chrome::colors().muted),
                         );
                     });
+                    let (reg_text, reg_color) = region_badge(plan);
+                    ui.label(RichText::new(reg_text).size(11.5).color(reg_color));
                 })
                 .response
                 .interact(egui::Sense::click())
@@ -899,6 +997,16 @@ impl WarmupPlansPanel {
         if !live && !ready {
             ui.weak("Телефон сейчас не подключён по USB.");
         }
+        let (reg_text, reg_color) = region_badge(&plan);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(reg_text).strong().color(reg_color));
+            if let Some(checked) = format_timestamp(&plan.region_status.checked_at) {
+                ui.weak(format!("проверен {checked}"));
+            }
+            if !plan.region_status.appeal_note.is_empty() {
+                ui.weak(format!("· {}", plan.region_status.appeal_note));
+            }
+        });
 
         ui.add_space(4.);
         chrome::segmented(
@@ -913,7 +1021,7 @@ impl WarmupPlansPanel {
 
         match self.detail_tab {
             DetailTab::Days => {
-                if plan.history.is_empty() {
+                if plan.history.is_empty() && plan.region_history.is_empty() {
                     ui.weak("Завершённых дней пока нет.");
                 } else {
                     egui::ScrollArea::vertical()
@@ -924,6 +1032,20 @@ impl WarmupPlansPanel {
                                 let date =
                                     format_date(&entry.date).unwrap_or_else(|| entry.date.clone());
                                 ui.label(format!("День {} · {date}", entry.day));
+                            }
+                            if !plan.region_history.is_empty() {
+                                ui.add_space(6.);
+                                ui.weak("История региона Google:");
+                                for rh in plan.region_history.iter().rev().take(20) {
+                                    let date =
+                                        format_date(&rh.date).unwrap_or_else(|| rh.date.clone());
+                                    let label = if rh.code.is_empty() {
+                                        "не распознан".to_owned()
+                                    } else {
+                                        rh.code.clone()
+                                    };
+                                    ui.weak(format!("{date} · {label} ({})", rh.state));
+                                }
                             }
                         });
                 }
@@ -1085,6 +1207,41 @@ impl WarmupPlansPanel {
                                 device: heading.clone(),
                             });
                         }
+                    }
+
+                    if ui
+                        .add_enabled(
+                            !busy && !live && ready,
+                            egui::Button::new("Проверить регион"),
+                        )
+                        .clicked()
+                    {
+                        action = Some(PlanAction::CheckRegion {
+                            account_entry_id: plan.account_entry_id.clone(),
+                            device_id: plan.device_id.clone(),
+                            region: plan.region.clone(),
+                            submit_appeal: false,
+                            tg_notify: plan.tg_notify,
+                        });
+                    }
+                    let is_completed =
+                        plan.status == "completed" || plan.completed_days >= plan.target_days;
+                    if is_completed
+                        && !plan.region_status.matches_target
+                        && ui
+                            .add_enabled(
+                                !busy && !live && ready,
+                                egui::Button::new("Подать заявку на смену"),
+                            )
+                            .clicked()
+                    {
+                        action = Some(PlanAction::CheckRegion {
+                            account_entry_id: plan.account_entry_id.clone(),
+                            device_id: plan.device_id.clone(),
+                            region: plan.region.clone(),
+                            submit_appeal: true,
+                            tg_notify: plan.tg_notify,
+                        });
                     }
 
                     if ui

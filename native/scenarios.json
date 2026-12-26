@@ -252,6 +252,51 @@
           "label": "Страна прокси"
         }
       }
+    },
+    {
+      "id": "google_region_check",
+      "version": "1.0.0",
+      "title": "Проверка региона Google",
+      "required_capabilities": [
+        "authorized_usb",
+        "usb_input"
+      ],
+      "max_targets": 1,
+      "parameters": {
+        "account_entry_id": {
+          "type": "str",
+          "default": "",
+          "pattern": "[0-9a-f]{32}",
+          "label": "ID записи в Хранилище"
+        },
+        "region": {
+          "type": "str",
+          "default": "DE",
+          "pattern": "US|BG|DE|NL|GB|FR|PL|TR|CA",
+          "choices": [
+            "US",
+            "BG",
+            "DE",
+            "NL",
+            "GB",
+            "FR",
+            "PL",
+            "TR",
+            "CA"
+          ],
+          "label": "Целевой регион"
+        },
+        "submit_appeal": {
+          "type": "bool",
+          "default": false,
+          "label": "Подать заявку на смену региона при несовпадении"
+        },
+        "tg_notify": {
+          "type": "bool",
+          "default": true,
+          "label": "Отправлять уведомления в Telegram"
+        }
+      }
     }
   ]
 }

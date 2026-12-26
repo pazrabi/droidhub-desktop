@@ -27,6 +27,7 @@ pub(super) const MAIN: [(&str, &str); 5] = [
 pub(super) fn title(scenario: &Value) -> &str {
     match scenario["id"].as_str() {
         Some("google_warmup") => "Прогрев Google",
+        Some("google_region_check") => "Проверка региона Google",
         Some("account_warmup") => "Разовый прогрев аккаунта",
         Some("phone_geo_setup") => "Язык и время телефона",
         Some("phone_diagnostics") => "Диагностика без настройки заряда",
@@ -41,6 +42,9 @@ pub(super) fn description(scenario: &Value) -> &str {
         Some("usb_diagnostics") => "Проверить связь с телефоном по кабелю.",
         Some("phone_diagnostics") => "Разовая проверка состояния телефона без управления им.",
         Some("settings_check") => "Проверить, открываются ли настройки телефона.",
+        Some("google_region_check") => {
+            "Проверить регион аккаунта Google и при необходимости подать заявку на смену."
+        }
         _ => MAIN
             .iter()
             .find(|(key, _)| scenario["id"] == *key)
@@ -66,6 +70,7 @@ pub(super) fn archived(id: &str) -> bool {
             | "settings_check"
             | "phone_geo_setup"
             | "google_warmup"
+            | "google_region_check"
             | "account_warmup"
     )
 }

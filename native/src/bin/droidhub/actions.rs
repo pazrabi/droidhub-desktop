@@ -455,6 +455,70 @@ impl Actions {
         });
     }
 
+    pub(super) fn trigger_google_region_check(
+        &mut self,
+        ctx: &egui::Context,
+        action: &super::warmup_plans_ui::PlanAction,
+        transport: &str,
+    ) {
+        let super::warmup_plans_ui::PlanAction::CheckRegion {
+            account_entry_id,
+            device_id,
+            region,
+            submit_appeal,
+            tg_notify,
+        } = action
+        else {
+            return;
+        };
+        if self.pending.is_some() {
+            return;
+        }
+        let params = json!({
+            "account_entry_id": account_entry_id,
+            "region": region,
+            "submit_appeal": submit_appeal,
+            "tg_notify": tg_notify,
+        });
+        let bindings = json!({ device_id: transport });
+        let plan_req = json!({
+            "op": "plan",
+            "scenario": "google_region_check",
+            "version": "1.0.0",
+            "params": params,
+            "bindings": bindings,
+        });
+        let (tx, rx) = mpsc::channel();
+        self.pending = Some(rx);
+        self.preparing = Some(plan_req.clone());
+        self.checked_at = Some(std::time::Instant::now());
+        self.message.clear();
+        let ui_ctx = ctx.clone();
+        thread::spawn(move || {
+            let reply = match super::runner::handle(&plan_req) {
+                Ok(planned) if planned["instance"].is_string() => {
+                    let mut start_req = plan_req;
+                    start_req["instance"] = planned["instance"].clone();
+                    start_req["op"] = json!("start");
+                    start_req["request_id"] = json!(format!(
+                        "desktop-region-{}-{}",
+                        std::process::id(),
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_nanos()
+                    ));
+                    super::runner::handle(&start_req)
+                        .unwrap_or_else(|e| json!({"error": e.to_string()}))
+                }
+                Ok(other) => other,
+                Err(e) => json!({"error": e.to_string()}),
+            };
+            let _ = tx.send(reply);
+            ui_ctx.request_repaint();
+        });
+    }
+
     fn choose(&mut self, index: usize) {
         self.invalidate_plan();
         self.account_picker = None;
