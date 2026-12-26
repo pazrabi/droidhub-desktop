@@ -739,7 +739,11 @@ impl WarmupPlansPanel {
             let subtitle = if let Some(step) = live_step_text(&row.status) {
                 format!("День {} · {step}", current_day(plan))
             } else if let Some(reason) = blocker.filter(|_| !is_paused(plan) && !plan.pause_after) {
-                reason.clone()
+                if let Some(err_reason) = finished_reason(&row.status) {
+                    format!("{err_reason} · {reason}")
+                } else {
+                    reason.clone()
+                }
             } else if let Some(reason) = finished_reason(&row.status) {
                 reason.to_owned()
             } else if is_paused(plan) {

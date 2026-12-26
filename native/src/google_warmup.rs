@@ -1095,10 +1095,19 @@ pub fn dismiss_eu_consent_or_dma(
     cancelled: &dyn Fn() -> bool,
     max_steps: usize,
 ) -> bool {
+    dismiss_eu_consent_or_dma_checked(device, env, cancelled, max_steps).unwrap_or(false)
+}
+
+fn dismiss_eu_consent_or_dma_checked(
+    device: &dyn WarmupDevice,
+    env: &dyn WarmupEnv,
+    cancelled: &dyn Fn() -> bool,
+    max_steps: usize,
+) -> Result<bool, &'static str> {
     let mut tapped_any = false;
     for _ in 0..max_steps {
         if cancelled() {
-            return tapped_any;
+            return Ok(tapped_any);
         }
         let xml_cur = dump_ui(device);
         if xml_cur.trim().is_empty() {
@@ -1115,15 +1124,18 @@ pub fn dismiss_eu_consent_or_dma(
         let Some((x, y)) = btn else {
             break;
         };
-        if device.input_tap(x, y).is_err() {
-            return tapped_any;
+        if let Err(code) = device.input_tap(x, y) {
+            if is_critical_error(code) || code == "CANCELLED" {
+                return Err(code);
+            }
+            return Ok(tapped_any);
         }
         tapped_any = true;
         if !safe_sleep(env, 1.5, cancelled) {
-            return tapped_any;
+            return Ok(tapped_any);
         }
     }
-    tapped_any
+    Ok(tapped_any)
 }
 
 /// Если приложение (YouTube/Gmail/Play Store) показало выбор аккаунта — выбирает целевой.
@@ -1133,12 +1145,21 @@ pub fn select_target_account_in_app(
     account_login: &str,
     cancelled: &dyn Fn() -> bool,
 ) {
+    let _ = select_target_account_in_app_checked(device, env, account_login, cancelled);
+}
+
+fn select_target_account_in_app_checked(
+    device: &dyn WarmupDevice,
+    env: &dyn WarmupEnv,
+    account_login: &str,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), &'static str> {
     if account_login.is_empty() || cancelled() {
-        return;
+        return Ok(());
     }
     let xml_app = dump_ui(device);
     if xml_app.trim().is_empty() {
-        return;
+        return Ok(());
     }
     let keywords = [
         account_login,
@@ -1154,10 +1175,16 @@ pub fn select_target_account_in_app(
         "Got it",
     ];
     if let Some((x, y)) = find_action_button(&xml_app, &keywords) {
-        let _ = device.input_tap(x, y);
+        if let Err(code) = device.input_tap(x, y) {
+            if is_critical_error(code) || code == "CANCELLED" {
+                return Err(code);
+            }
+            return Ok(());
+        }
         let _ = safe_sleep(env, 1.5, cancelled);
     }
-    let _ = dismiss_eu_consent_or_dma(device, env, cancelled, 2);
+    let _ = dismiss_eu_consent_or_dma_checked(device, env, cancelled, 2)?;
+    Ok(())
 }
 
 enum CheckpointOutcome {
@@ -1463,7 +1490,7 @@ fn ensure_browser_google_account(
     if !safe_sleep(env, 2.5, cancelled) {
         return Ok(false);
     }
-    dismiss_eu_consent_or_dma(device, env, cancelled, 3);
+    let _ = dismiss_eu_consent_or_dma_checked(device, env, cancelled, 3)?;
     let xml_verify = wait_and_dump_ui(device, env, cancelled, 12.0, ctx.screen_h);
     if xml_verify.trim().is_empty() {
         return Ok(true);
@@ -1863,11 +1890,12 @@ fn guard_ip_and_account(
 ) -> Result<(), &'static str> {
     // 8.1 Контроль IP (с ситуативной паузой на восстановление при сбое)
     let mut ip_ok = false;
+    let mut last_network_err = NETWORK_COUNTRY_MISMATCH;
     for attempt in 0..4 {
         if cancelled() {
             return Ok(());
         }
-        match device.check_network(params.profile.code, 45) {
+        match device.check_network(params.profile.code, 120) {
             Ok(()) => {
                 ip_ok = true;
                 if attempt > 0 {
@@ -1882,9 +1910,15 @@ fn guard_ip_and_account(
                 if is_critical_error(code) {
                     return Err(code);
                 }
+                last_network_err = code;
                 if attempt == 0 {
+                    let reason = if code == NETWORK_COUNTRY_MISMATCH {
+                        "страна IP не совпадает"
+                    } else {
+                        "не удалось проверить внешний IP"
+                    };
                     env.notify(&format!(
-                        "⚠️ [{}] Сбой/смена IP во время прогрева ({}). \
+                        "⚠️ [{}] Сбой/смена IP во время прогрева ({}): {reason}. \
                          Ставлю на паузу 15 сек и жду восстановления...",
                         params.device_id, params.profile.code
                     ));
@@ -1896,11 +1930,16 @@ fn guard_ip_and_account(
         }
     }
     if !ip_ok {
+        let detail = if last_network_err == NETWORK_COUNTRY_MISMATCH {
+            "страна IP не восстановилась"
+        } else {
+            "не удалось подтвердить внешний IP"
+        };
         env.notify(&format!(
-            "🛑 [{}] IP ({}) не восстановился. Останавливаю прогрев.",
+            "🛑 [{}] Прогрев ({}) остановлен: {detail} ({last_network_err}).",
             params.device_id, params.profile.code
         ));
-        return Err(NETWORK_COUNTRY_MISMATCH);
+        return Err(last_network_err);
     }
 
     // 8.2 Контроль активного аккаунта (не пускаем в левый аккаунт)
@@ -2019,7 +2058,7 @@ fn perform_heavy_day_warmup(
         if !safe_sleep(env, rand_f64(3.0, 5.0), cancelled) {
             return Ok(false);
         }
-        let _ = dismiss_eu_consent_or_dma(device, env, cancelled, 3);
+        let _ = dismiss_eu_consent_or_dma_checked(device, env, cancelled, 3)?;
         if !check_age_gate(device, env, params, account, "поиске Google", cancelled)? {
             return Ok(false);
         }
@@ -2085,7 +2124,7 @@ fn perform_heavy_day_warmup(
             if !safe_sleep(env, rand_f64(4.0, 6.5), cancelled) {
                 return Ok(false);
             }
-            let _ = dismiss_eu_consent_or_dma(device, env, cancelled, 3);
+            let _ = dismiss_eu_consent_or_dma_checked(device, env, cancelled, 3)?;
             device.input_swipe(
                 screen_w / 2,
                 (f64::from(screen_h) * 0.75) as u32,
@@ -2110,11 +2149,6 @@ fn perform_heavy_day_warmup(
             );
             let has_yt = device.package_installed("com.google.android.youtube")?;
             if has_yt {
-                device.launch_app("com.google.android.youtube")?;
-                if !safe_sleep(env, rand_f64(3.0, 5.0), cancelled) {
-                    return Ok(false);
-                }
-                select_target_account_in_app(device, env, &account.login, cancelled);
                 device.open_url(&yt_search_url, Some("com.google.android.youtube"))?;
             } else {
                 device.open_url(&yt_search_url, params.browser_pkg)?;
@@ -2122,7 +2156,10 @@ fn perform_heavy_day_warmup(
             if !safe_sleep(env, rand_f64(4.0, 6.5), cancelled) {
                 return Ok(false);
             }
-            let _ = dismiss_eu_consent_or_dma(device, env, cancelled, 3);
+            if has_yt {
+                select_target_account_in_app_checked(device, env, &account.login, cancelled)?;
+            }
+            let _ = dismiss_eu_consent_or_dma_checked(device, env, cancelled, 3)?;
             if !check_age_gate(device, env, params, account, "просмотре YouTube", cancelled)?
             {
                 return Ok(false);
@@ -2186,7 +2223,17 @@ fn perform_heavy_day_warmup(
             if !safe_sleep(env, rand_f64(4.0, 6.5), cancelled) {
                 return Ok(false);
             }
-            let _ = dismiss_eu_consent_or_dma(device, env, cancelled, 3);
+            let _ = dismiss_eu_consent_or_dma_checked(device, env, cancelled, 3)?;
+            device.input_swipe(
+                screen_w / 2,
+                (f64::from(screen_h) * 0.68) as u32,
+                screen_w / 2,
+                (f64::from(screen_h) * 0.36) as u32,
+                400,
+            )?;
+            if !safe_sleep(env, rand_f64(2.5, 4.0), cancelled) {
+                return Ok(false);
+            }
         }
 
         // Фаза Д: Gmail (начиная с 7-го дня)
@@ -2196,7 +2243,7 @@ fn perform_heavy_day_warmup(
                 if !safe_sleep(env, rand_f64(4.0, 6.5), cancelled) {
                     return Ok(false);
                 }
-                select_target_account_in_app(device, env, &account.login, cancelled);
+                select_target_account_in_app_checked(device, env, &account.login, cancelled)?;
                 device.input_swipe(
                     screen_w / 2,
                     (f64::from(screen_h) * 0.70) as u32,
@@ -2217,7 +2264,7 @@ fn perform_heavy_day_warmup(
                 if !safe_sleep(env, rand_f64(4.0, 6.5), cancelled) {
                     return Ok(false);
                 }
-                select_target_account_in_app(device, env, &account.login, cancelled);
+                select_target_account_in_app_checked(device, env, &account.login, cancelled)?;
                 device.input_swipe(
                     screen_w / 2,
                     (f64::from(screen_h) * 0.72) as u32,
@@ -2534,10 +2581,18 @@ pub fn run(
         })
         .is_none()
     {
-        env.notify(&format!(
-            "🚨 [{}] Прогрев {} не запущен: страна IP не соответствует {}.",
-            device_id, profile.code, profile.code
-        ));
+        let code = recorder.result["code"].as_str().unwrap_or_default();
+        if code == NETWORK_COUNTRY_MISMATCH {
+            env.notify(&format!(
+                "🚨 [{}] Прогрев {} не запущен: страна внешнего IP не соответствует {}.",
+                device_id, profile.code, profile.code
+            ));
+        } else if !code.is_empty() {
+            env.notify(&format!(
+                "🚨 [{}] Прогрев {} не запущен: не удалось проверить внешний IP ({code}). Проверьте интернет и вкладку «Сеть».",
+                device_id, profile.code
+            ));
+        }
         return recorder.finish();
     }
 
@@ -3546,5 +3601,107 @@ mod tests {
         );
         assert_eq!(res["status"], "cancelled");
         assert_eq!(res["safe_retry"], true);
+    }
+
+    #[test]
+    fn network_unverified_is_preserved_in_preflight_and_guard() {
+        let dir = TempDir::new().unwrap();
+        let store = PlanStore::new(dir.path().join("plans.json"));
+        let mut dev = FakeDevice::new();
+        dev.network_default = Err("NETWORK_UNVERIFIED");
+        let env = FakeEnv::new("user@gmail.com", "pw", None);
+        let opts = WarmupOptions {
+            account_entry_id: ENTRY.to_owned(),
+            region: "DE".to_owned(),
+            session_minutes: Some(1),
+            ..Default::default()
+        };
+        let res = run("DEV_NET", &opts, &dev, &env, &store, &|| false, &mut |_| {});
+        assert_eq!(res["status"], "failed");
+        assert_eq!(res["code"], "NETWORK_UNVERIFIED");
+        let notes = env.notifications.borrow().join("\n");
+        assert!(notes.contains("NETWORK_UNVERIFIED"), "notes={notes}");
+        assert!(!notes.contains("страна внешнего IP не соответствует"));
+
+        let params = WarmupParams {
+            device_id: "DEV_NET",
+            account_entry_id: ENTRY,
+            profile: region_profile("DE").unwrap(),
+            days_goal: 7,
+            current_day: 4,
+            rule: crate::google_warmup_store::get_day_rule(4, 7),
+            auth_route: "android_settings",
+            strict_env: true,
+            tg_notify: true,
+            minutes_goal: 1.0,
+            browser_pkg: Some("com.android.chrome"),
+            base_dir: dir.path(),
+            checkpoint_timeout: Some(0.0),
+        };
+        let acc = AccountCredentials {
+            login: zeroize::Zeroizing::new("user@gmail.com".into()),
+            password: zeroize::Zeroizing::new("pw".into()),
+            totp_secret: None,
+        };
+        assert_eq!(
+            guard_ip_and_account(&dev, &env, &params, &acc, &|| false),
+            Err("NETWORK_UNVERIFIED")
+        );
+    }
+
+    #[test]
+    fn consent_helper_propagates_input_outcome_unknown() {
+        struct StuckTapDevice;
+        impl WarmupDevice for StuckTapDevice {
+            fn check_transport(&self) -> Result<(), &'static str> {
+                Ok(())
+            }
+            fn shell(&self, cmd: &str, _timeout_secs: u64) -> Result<String, &'static str> {
+                if cmd.starts_with("cat ") {
+                    Ok(r#"<hierarchy><node text="Bevor Sie zu Google weitergehen" /><node text="Alle akzeptieren" bounds="[100,800][500,900]" /></hierarchy>"#.into())
+                } else {
+                    Ok(String::new())
+                }
+            }
+            fn write_env(&self, _cmd: &str, _action: &str) -> Result<(), &'static str> {
+                Ok(())
+            }
+            fn input_tap(&self, _x: u32, _y: u32) -> Result<(), &'static str> {
+                Err(INPUT_OUTCOME_UNKNOWN)
+            }
+            fn input_swipe(
+                &self,
+                _x1: u32,
+                _y1: u32,
+                _x2: u32,
+                _y2: u32,
+                _duration_ms: u32,
+            ) -> Result<(), &'static str> {
+                Ok(())
+            }
+            fn input_key(&self, _key: u32) -> Result<(), &'static str> {
+                Ok(())
+            }
+            fn input_text(&self, _text: &str) -> Result<(), &'static str> {
+                Ok(())
+            }
+            fn launch_app(&self, _package: &str) -> Result<(), &'static str> {
+                Ok(())
+            }
+            fn open_url(&self, _url: &str, _package: Option<&str>) -> Result<(), &'static str> {
+                Ok(())
+            }
+            fn package_installed(&self, _package: &str) -> Result<bool, &'static str> {
+                Ok(true)
+            }
+            fn check_network(&self, _region: &str, _max_age_secs: i64) -> Result<(), &'static str> {
+                Ok(())
+            }
+        }
+        let env = FakeEnv::new("user@gmail.com", "pw", None);
+        assert_eq!(
+            dismiss_eu_consent_or_dma_checked(&StuckTapDevice, &env, &|| false, 3),
+            Err(INPUT_OUTCOME_UNKNOWN)
+        );
     }
 }

@@ -844,7 +844,7 @@ impl crate::google_warmup::WarmupDevice for AdbWarmupDevice<'_> {
         self.device.leased_shell(
             "input_tap",
             &format!("input tap {x} {y}"),
-            8,
+            12,
             &self.lease,
             self.session,
         )
@@ -865,7 +865,7 @@ impl crate::google_warmup::WarmupDevice for AdbWarmupDevice<'_> {
         self.device.leased_shell(
             "input_swipe",
             &format!("input swipe {x1} {y1} {x2} {y2} {dur}"),
-            8,
+            12,
             &self.lease,
             self.session,
         )
@@ -878,7 +878,7 @@ impl crate::google_warmup::WarmupDevice for AdbWarmupDevice<'_> {
         self.device.leased_shell(
             "input_key",
             &format!("input keyevent {key}"),
-            8,
+            12,
             &self.lease,
             self.session,
         )
@@ -905,13 +905,9 @@ impl crate::google_warmup::WarmupDevice for AdbWarmupDevice<'_> {
         if !valid_package(package) {
             return Err("PROBE_FAILED");
         }
-        self.device.leased_shell(
-            "launch_app",
-            &format!("monkey -p {package} -c android.intent.category.LAUNCHER 1"),
-            8,
-            &self.lease,
-            self.session,
-        )
+        let cmd = launch_app_command(package);
+        self.device
+            .leased_shell("launch_app", &cmd, 20, &self.lease, self.session)
     }
 
     fn open_url(&self, url: &str, package: Option<&str>) -> std::result::Result<(), &'static str> {
@@ -936,7 +932,7 @@ impl crate::google_warmup::WarmupDevice for AdbWarmupDevice<'_> {
             pkg_flag
         );
         self.device
-            .leased_shell("open_url", &cmd, 12, &self.lease, self.session)
+            .leased_shell("open_url", &cmd, 15, &self.lease, self.session)
     }
 
     fn package_installed(&self, package: &str) -> std::result::Result<bool, &'static str> {
@@ -1065,6 +1061,16 @@ impl crate::google_warmup::WarmupEnv for RuntimeWarmupEnv {
             .unwrap_or_default()
             .as_secs_f64()
     }
+}
+
+fn launch_app_command(package: &str) -> String {
+    format!(
+        "c=$(cmd package resolve-activity --brief -a android.intent.action.MAIN \
+         -c android.intent.category.LAUNCHER {package} 2>/dev/null | tail -n 1); \
+         case \"$c\" in */*) out=$(am start -n \"$c\" 2>&1); rc=$?; \
+         case \"$out\" in *Error*) false ;; *) [ \"$rc\" -eq 0 ] ;; esac ;; \
+         *) monkey -p {package} -c android.intent.category.LAUNCHER 1 ;; esac"
+    )
 }
 
 fn verify_warmup_country(
@@ -1699,4 +1705,12 @@ fn account_warmup_validation_enforces_single_target_and_params() {
     let mut bad_country = valid_req;
     bad_country["params"]["required_country"] = json!("germany");
     assert!(validate(&bad_country).is_err());
+}
+
+#[test]
+fn launch_app_command_prefers_resolve_activity_with_monkey_fallback() {
+    let cmd = launch_app_command("com.google.android.youtube");
+    assert!(cmd.contains("cmd package resolve-activity"));
+    assert!(cmd.contains("am start -n"));
+    assert!(cmd.contains("monkey -p com.google.android.youtube"));
 }

@@ -2462,12 +2462,12 @@ pub(super) fn explanation(code: &str) -> &'static str {
             "Не удалось записать команду в журнал. Проверьте доступ к папке данных."
         }
         "INPUT_OUTCOME_UNKNOWN" => {
-            "Результат команды неизвестен. Сверьте экран телефона с журналом ввода."
+            "Телефон не успел подтвердить команду ввода (возможно, зависло приложение или пропала связь). Сверьте экран и разблокируйте USB-ввод ниже."
         }
         "SCREEN_ASLEEP" => "Разблокируйте телефон и оставьте экран включённым.",
         "SETTINGS_VISIBLE" => "Окно настроек Android открыто.",
-        "NETWORK_COUNTRY_MISMATCH" => "Страна внешнего IP не совпадает с выбранным регионом. Регион Android уже настроен.",
-        "NETWORK_UNVERIFIED" => "Регион Android настроен. Проверить внешний IP не удалось. Проверьте подключение и профиль на вкладке «Сеть».",
+        "NETWORK_COUNTRY_MISMATCH" => "Страна внешнего IP не совпадает с выбранным регионом.",
+        "NETWORK_UNVERIFIED" => "Не удалось проверить внешний IP. Проверьте интернет, VPN/прокси и вкладку «Сеть».",
         "ENV_MISMATCH" => "Проверьте часовой пояс, язык и формат времени на телефоне.",
         "INVALID_REGION" => "Выбранный регион не поддерживается.",
         "CANCELLED" => "Проверка отменена.",
@@ -2851,8 +2851,16 @@ fn show_target_warmup_actions(
                 .iter()
                 .find(|r| r["serial"] == target.device_id && r["status"] == "ready")
                 .and_then(|r| r["transport"].as_str());
+            let action_label = input_action_title(&expected.1);
             ui.horizontal_wrapped(|ui| {
-                ui.weak(format!("Ожидается сверка USB-ввода ({}).", expected.1));
+                if action_label.is_empty() {
+                    ui.weak(format!("Ожидается сверка USB-ввода ({}).", expected.1));
+                } else {
+                    ui.weak(format!(
+                        "Ожидается сверка USB-ввода: {action_label} ({}).",
+                        expected.1
+                    ));
+                }
                 if ui
                     .add_enabled(
                         tid.is_some(),
@@ -2872,9 +2880,30 @@ fn show_target_warmup_actions(
                 Ok::<(), String>(())
             })
             .inner?;
+            if tid.is_none() {
+                ui.weak("Подключите телефон по USB, чтобы выполнить сверку и разблокировать ввод.");
+            }
         }
     }
     Ok(())
+}
+
+fn input_action_title(action: &str) -> &'static str {
+    match action {
+        "launch_app" => "запуск приложения",
+        "open_url" => "открытие ссылки",
+        "input_tap" => "нажатие",
+        "input_swipe" => "свайп",
+        "input_key" => "кнопка Android",
+        "input_text" => "ввод текста",
+        "clock_set" => "настройка времени",
+        "timezone_set" => "часовой пояс",
+        "locale_set" => "язык системы",
+        "open_settings" => "открытие настроек",
+        "http_proxy" => "настройка прокси",
+        "private_dns_off" => "отключение частного DNS",
+        _ => "",
+    }
 }
 
 fn prepare_retry(
