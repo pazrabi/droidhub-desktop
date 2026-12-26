@@ -114,7 +114,7 @@ impl ModeFilter {
     }
 }
 
-pub(super) const MAIN: [(&str, &str); 6] = [
+pub(super) const MAIN: [(&str, &str); 3] = [
     (
         "google_warmup",
         "Автономный постоянный прогрев 24/7 на 7–30 дней: волны, сон по гео, контроль региона и управление из Telegram.",
@@ -126,18 +126,6 @@ pub(super) const MAIN: [(&str, &str); 6] = [
     (
         "full_diagnostics",
         "Единая диагностика: USB, ОС, батарея, память, диск, экран, блокировка, сеть, окружение, приложения и очередь ввода.",
-    ),
-    (
-        "google_region_check",
-        "Разовая проверка региона Google-аккаунта и подача заявки на смену при несовпадении.",
-    ),
-    (
-        "phone_geo_setup",
-        "Изменить язык, часовой пояс и формат времени Android под выбранную страну.",
-    ),
-    (
-        "package_check",
-        "Быстро проверить, установлено ли нужное приложение на телефоне.",
     ),
 ];
 
@@ -162,6 +150,10 @@ pub(super) fn description(scenario: &Value) -> &str {
         Some("google_region_check") => {
             "Проверить регион аккаунта Google и при необходимости подать заявку на смену."
         }
+        Some("phone_geo_setup") => {
+            "Изменить язык, часовой пояс и формат времени Android под выбранную страну."
+        }
+        Some("package_check") => "Быстро проверить, установлено ли нужное приложение на телефоне.",
         _ => MAIN
             .iter()
             .find(|(key, _)| scenario["id"] == *key)
@@ -531,9 +523,9 @@ pub(super) fn show(
     if !filtering && !extra.is_empty() {
         ui.add_space(6.);
         let label = if expanded {
-            "Скрыть дополнительные проверки".into()
+            "Скрыть дополнительные сценарии".into()
         } else {
-            format!("+  Дополнительные проверки ({})", extra.len())
+            format!("+  Дополнительные сценарии ({})", extra.len())
         };
         if ui.add(egui::Button::new(label).frame(false)).clicked() {
             expanded = !expanded;
@@ -576,7 +568,7 @@ fn catalog_return_restores_card_and_arrow_keys_wrap() {
         });
         opened
     };
-    let last = index("package_check");
+    let last = index("full_diagnostics");
     draw(Some(last), None);
     draw(None, None);
     assert_eq!(draw(None, Some(egui::Key::Enter)), Some(last));
@@ -623,6 +615,12 @@ fn catalog_search_includes_hidden_checks_and_enter_only_opens_matches() {
         ("usb_diagnostics", None),
         ("phone_diagnostics", None),
         ("settings_check", None),
+        ("package_check", Some(card(scenarios, "package_check"))),
+        ("phone_geo_setup", Some(card(scenarios, "phone_geo_setup"))),
+        (
+            "google_region_check",
+            Some(card(scenarios, "google_region_check")),
+        ),
         (
             "full_diagnostics",
             Some(card(scenarios, "full_diagnostics")),
@@ -709,8 +707,10 @@ fn first_launch_lists_all_core_scenarios_in_bounds() {
         }
         assert_eq!(cards.len(), MAIN.len(), "{width}: {cards:?}");
         if width >= 710. {
-            assert!(cards.chunks(2).all(|pair| pair[0].right() < pair[1].left()
-                && (pair[0].top() - pair[1].top()).abs() < 1.));
+            assert!(cards
+                .chunks_exact(2)
+                .all(|pair| pair[0].right() < pair[1].left()
+                    && (pair[0].top() - pair[1].top()).abs() < 1.));
         }
     }
 }
