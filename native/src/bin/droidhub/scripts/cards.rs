@@ -1,4 +1,4 @@
-//! Native controls, preview surface and responsive phone cards.
+//! Native controls, preview surface and responsive script cards.
 use super::{chrome, demo, viewer, Action, Key, Progress, Status, Task, View};
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32 as C, FontId, Pos2, Rect, Response, Sense, Stroke,
@@ -595,25 +595,15 @@ fn menu(ui: &Ui, rect: Rect, t: &Task, can_start: bool) -> Option<Action> {
     choice
 }
 
-fn card<'a>(
-    ui: &mut Ui,
-    area: Rect,
-    group: &[&'a Task],
-    frames: &mut Frames<'_>,
-    body_h: f32,
-    extra_h: f32,
-    view: View,
-) -> Option<(&'a Task, Action)> {
+fn card(ui: &mut Ui, area: Rect, t: &Task, frames: &mut Frames<'_>, view: View) -> Option<Action> {
     let c = chrome::colors();
-    let t = group[0];
-    let compact = area.width() < 406. || body_h < 185.;
+    let compact = area.width() < 406. || area.height() < 185.;
     let pad = if compact { 13. } else { 18. };
     let with_phone = view != View::NoPreview && !t.target.serial.is_empty();
     let preview_w = if compact { 68. } else { 96. };
-    let body = Rect::from_min_size(area.min, vec2(area.width(), body_h));
     let frame = Rect::from_center_size(
-        pos2(body.left() + pad + preview_w / 2., body.center().y),
-        vec2(preview_w, body.height() - if compact { 22. } else { 32. }),
+        pos2(area.left() + pad + preview_w / 2., area.center().y),
+        vec2(preview_w, area.height() - if compact { 22. } else { 32. }),
     );
     let left = if with_phone {
         frame.right()
@@ -647,13 +637,19 @@ fn card<'a>(
         ),
         StrokeKind::Inside,
     );
-    let description = slot(left, body.top() + body_h * 0.35, w, body_h * 0.64);
+    let description = slot(
+        left,
+        area.top() + area.height() * 0.35,
+        w,
+        area.height() * 0.64,
+    );
     let full = format!(
-        "{} · {} · {} · {}",
-        t.name,
+        "{} · {}\n{} · {}\n{}",
         t.title,
+        t.name,
         t.status.label(),
-        t.stage
+        t.stage,
+        t.note
     );
     let details = hit(ui, description, "details", &full).on_hover_text(&full);
     let preview = with_phone.then(|| {
@@ -667,14 +663,13 @@ fn card<'a>(
         } else {
             Action::Open
         };
-        choice = Some((t, action));
+        choice = Some(action);
     }
 
-    let y = body.top() + if compact { 23. } else { 31. };
+    let y = area.top() + if compact { 23. } else { 31. };
     let state_font = FontId::proportional(if compact { 11.5 } else { 12. });
     let sw = size(ui, t.status.label(), state_font.clone()) + 21.;
-    let name_font = chrome::bold(ui, if compact { 16. } else { 19. });
-    let name_color = if details.hovered() || preview.as_ref().is_some_and(Response::hovered) {
+    let title_color = if details.hovered() || preview.as_ref().is_some_and(Response::hovered) {
         accent
     } else {
         c.text
@@ -683,8 +678,8 @@ fn card<'a>(
         ui,
         slot(left, y, w - sw - 6., 24.),
         &t.name,
-        name_font,
-        name_color,
+        FontId::proportional(if compact { 12.5 } else { 14. }),
+        c.muted,
     );
     icon(ui, pos2(right - sw + 7., y), t.status.icon(), accent);
     line(
@@ -694,97 +689,41 @@ fn card<'a>(
         state_font,
         accent,
     );
-    let desc_y = body.top() + body_h * 0.37;
+    let desc_y = area.top() + area.height() * 0.34;
     line(
         ui,
-        slot(left, desc_y, w, 18.),
+        slot(left, desc_y, w, 23.),
         &t.title,
-        chrome::bold(ui, if compact { 13. } else { 14.5 }),
-        c.text,
+        chrome::bold(ui, if compact { 15. } else { 18. }),
+        title_color,
     );
     line(
         ui,
-        slot(left, desc_y + if compact { 18. } else { 21. }, w, 17.),
+        slot(left, desc_y + if compact { 20. } else { 24. }, w, 17.),
         &t.stage,
         FontId::proportional(if compact { 12. } else { 13. }),
         c.muted,
     );
-    progress(ui, slot(left, body.top() + body_h * 0.642, w, 18.), t);
-    let bottom = body.bottom() - if compact { 26. } else { 35. };
+    progress(
+        ui,
+        slot(left, area.top() + area.height() * 0.642, w, 18.),
+        t,
+    );
+    let bottom = area.bottom() - if compact { 26. } else { 35. };
     let bh = if compact { 29. } else { 33. };
     if primary(ui, slot(left, bottom, w - 38., bh), t).clicked() {
-        choice = Some((t, t.primary));
+        choice = Some(t.primary);
     }
     let available = !frames.demo && super::transport(frames.rows, &t.target.serial).is_some();
     if let Some(action) = menu(ui, slot(right - 30., bottom, 30., bh), t, available) {
-        choice = Some((t, action));
-    }
-
-    // Align neighbouring cards with a queue. Use the spare strip for the session time.
-    let note = group.len() == 1 && area.height() > body_h + 1.;
-    let secondary = if note { group } else { &group[1..] };
-    for (index, other) in secondary.iter().enumerate() {
-        let y = body.bottom() + extra_h * (index as f32 + 0.5);
-        let row = slot(area.left() + 1., y, area.width() - 2., extra_h);
-        let color = if note {
-            c.muted
-        } else {
-            other.status.color(ui)
-        };
-        let hint = format!(
-            "{} · {} · {}",
-            other.status.label(),
-            other.title,
-            other.stage
-        );
-        let hint = if note { other.note.clone() } else { hint };
-        let r = hit(ui, row, ("also", &other.target), &hint).on_hover_text(hint);
-        if r.hovered() {
-            canvas.rect_filled(row.shrink(2.), 7, c.hover);
-        }
-        canvas.hline(row.x_range(), row.top(), Stroke::new(1_f32, c.line));
-        let x = row.left() + pad;
-        icon(
-            ui,
-            pos2(x + 7., y),
-            if note {
-                Icon::Clock
-            } else {
-                other.status.icon()
-            },
-            color,
-        );
-        let font = FontId::proportional(12.);
-        let mut left = x + 21.;
-        if !note {
-            let width = size(ui, other.status.label(), font.clone()) + 3.;
-            line(
-                ui,
-                slot(left, y, width, 17.),
-                other.status.label(),
-                font.clone(),
-                color,
-            );
-            left += width + 7.;
-        }
-        line(
-            ui,
-            slot(left, y, right - left - 22., 17.),
-            if note { &other.note } else { &other.title },
-            font,
-            if note { c.muted } else { c.text },
-        );
-        icon(ui, pos2(right - 6., y), Icon::Arrow, c.muted);
-        if r.clicked() {
-            choice = Some((*other, Action::Open));
-        }
+        choice = Some(action);
     }
     choice
 }
 
 pub(crate) fn grid<'a>(
     ui: &mut Ui,
-    groups: &[Vec<&'a Task>],
+    tasks: &[&'a Task],
     frames: &mut Frames<'_>,
     view: View,
 ) -> Option<(&'a Task, Action)> {
@@ -793,21 +732,17 @@ pub(crate) fn grid<'a>(
     let columns = if compact {
         let minimum = if view == View::NoPreview { 243. } else { 321. };
         ((w + 10.) / (minimum + 10.)).floor().clamp(1., 5.) as usize
-    } else if w >= 1164. && groups.len() > 4 {
+    } else if w >= 1164. {
         3
     } else if w >= 678. {
         2
     } else {
         1
     };
-    let columns = columns.min(groups.len()).max(1);
     let small = compact || ui.ctx().screen_rect().height() < 630.;
     let gap = if small { 10. } else { 14. };
-    let width = ((w - gap * (columns - 1) as f32) / columns as f32).min(if columns == 1 {
-        650.
-    } else {
-        590.
-    });
+    // Filtering down to one task must not stretch its card across the grid.
+    let width = ((w - gap * (columns - 1) as f32) / columns as f32).min(590.);
     let height = ui.ctx().screen_rect().height();
     let body = if compact {
         150.
@@ -816,15 +751,13 @@ pub(crate) fn grid<'a>(
             .round()
             .clamp(150., if width < 406. { 190. } else { 236. })
     };
-    let extra = if small { 29. } else { 36. };
     let mut choice = None;
-    for (i, chunk) in groups.chunks(columns).enumerate() {
+    for (i, chunk) in tasks.chunks(columns).enumerate() {
         if i > 0 {
             ui.add_space(gap - ui.spacing().item_spacing.y);
         }
-        let extras = chunk.iter().map(|g| g.len() - 1).max().unwrap_or(0);
-        let (_, row) = ui.allocate_space(vec2(w, body + extra * extras as f32));
-        for (index, group) in chunk.iter().enumerate() {
+        let (_, row) = ui.allocate_space(vec2(w, body));
+        for (index, &task) in chunk.iter().enumerate() {
             let area = Rect::from_min_size(
                 row.min + vec2(index as f32 * (width + gap), 0.),
                 vec2(width, row.height()),
@@ -832,16 +765,14 @@ pub(crate) fn grid<'a>(
             if !ui.is_rect_visible(area) {
                 continue;
             }
-            // The row already advanced the layout. Painting a phone must not move its cursor.
+            // Controls follow the task across filtering, scrolling and reordering.
             let mut cell = ui.new_child(
                 egui::UiBuilder::new()
-                    .id_salt(("phone", &group[0].target))
+                    .id_salt(("task", &task.target))
                     .max_rect(area),
             );
-            let rows = (group.len() - 1).max(usize::from(extras > 0));
-            let r = Rect::from_min_size(area.min, vec2(width, body + extra * rows as f32));
-            if let Some(clicked) = card(&mut cell, r, group, frames, body, extra, view) {
-                choice = Some(clicked);
+            if let Some(action) = card(&mut cell, area, task, frames, view) {
+                choice = Some((task, action));
             }
         }
     }

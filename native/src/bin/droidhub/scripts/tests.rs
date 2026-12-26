@@ -7,28 +7,50 @@ fn ready(s: &str, transport: &str) -> Value {
 }
 
 #[test]
-fn groups_keep_the_worker_and_promote_a_matching_queued_task() {
+fn each_script_has_its_own_card_and_matches_filters_independently() {
     let mut desk = Desk::default();
     let mut tasks = desk.demo.tasks();
     tasks.swap(0, 4);
-    let groups = desk.groups(&tasks);
-    assert_eq!(groups.len(), 4);
-    assert_eq!(groups[0][0].status, Status::Running);
-    assert_eq!(groups[0][1].status, Status::Queued);
-    assert_eq!(groups.iter().map(Vec::len).sum::<usize>(), 5);
+    let visible = desk.visible_tasks(&tasks);
+    assert_eq!(visible.len(), 5);
+    assert_eq!(visible[0].target.serial, visible[1].target.serial);
+    assert_ne!(visible[0].target.key, visible[1].target.key);
+    assert_eq!(visible[0].status, Status::Running);
+    assert_eq!(visible[1].status, Status::Queued);
     desk.filter = Filter::Attention;
-    let group = desk.groups(&tasks);
-    assert_eq!(group.len(), 1);
-    assert_eq!(group[0][0].primary, Action::Usb);
+    let attention = desk.visible_tasks(&tasks);
+    assert_eq!(attention.len(), 1);
+    assert_eq!(attention[0].primary, Action::Usb);
     desk.filter = Filter::Pending;
-    assert_eq!(desk.groups(&tasks).len(), 2);
+    assert_eq!(desk.visible_tasks(&tasks).len(), 2);
     desk.mode = ModeFilter::OneShot;
     desk.search = Some("  ЧЕРНый ".into());
-    let pending = desk.groups(&tasks);
+    let pending = desk.visible_tasks(&tasks);
     assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0][0].target.key, Key::Demo(4));
+    assert_eq!(pending[0].target.key, Key::Demo(4));
     desk.reset_filters();
-    assert_eq!(desk.groups(&tasks).len(), 4);
+    assert_eq!(desk.visible_tasks(&tasks).len(), 5);
+}
+
+#[test]
+fn repeated_titles_keep_their_numbers_across_status_filters_and_other_phones() {
+    let mut tasks = demo::Example::default().tasks();
+    tasks.retain(|t| matches!(t.target.key, Key::Demo(0 | 1 | 4)));
+    for t in &mut tasks {
+        t.title = "Диагностика телефона".into();
+    }
+    let queued = tasks[2].target.clone();
+    Task::label_repeats(&mut tasks);
+    assert_eq!(tasks[0].title, "Диагностика телефона  #1");
+    assert_eq!(tasks[1].title, "Диагностика телефона");
+    let desk = Desk {
+        filter: Filter::Pending,
+        search: Some("#2".into()),
+        ..Default::default()
+    };
+    let visible = desk.visible_tasks(&tasks);
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0].target, queued);
 }
 
 #[test]
@@ -51,10 +73,14 @@ fn names_and_anonymous_schedules_never_identify_a_phone() {
         };
         tasks.push(Task::schedule(&job));
     }
-    let groups = desk.groups(&tasks);
-    assert_eq!(groups.len(), 4);
-    assert_ne!(groups[2][0].target.key, groups[3][0].target.key);
-    assert!(groups[2][0].target.serial.is_empty());
+    let visible = desk.visible_tasks(&tasks);
+    assert_eq!(visible.len(), 4);
+    let anonymous: Vec<_> = visible
+        .iter()
+        .filter(|t| t.target.serial.is_empty())
+        .collect();
+    assert_eq!(anonymous.len(), 2);
+    assert_ne!(anonymous[0].target.key, anonymous[1].target.key);
     assert_eq!(transport(&[ready("Pixel", "7")], ""), None);
 }
 
@@ -210,6 +236,85 @@ fn labels(out: egui::FullOutput) -> Vec<(String, Pos2)> {
 }
 
 #[test]
+fn eight_jobs_on_one_phone_have_independent_buttons_and_stable_card_widths() {
+    let mut tasks: Vec<_> = (1..=8)
+        .map(|n| {
+            Task::schedule(&schedule_ui::Activity {
+                local: Some((format!("job-{n}"), "readiness".into(), "USB1".into())),
+                cells: [
+                    "Проверка".into(),
+                    "RMX3690".into(),
+                    "По расписанию".into(),
+                    format!("До 0{n}.01"),
+                ],
+                note: format!("Задание {n}"),
+            })
+        })
+        .collect();
+    Task::label_repeats(&mut tasks);
+    let desk = Desk::default();
+    let visible = desk.visible_tasks(&tasks);
+    let thumbnails = viewer::Thumbnails::default();
+    for view in [View::Normal, View::Compact, View::NoPreview] {
+        let ctx = egui::Context::default();
+        chrome::theme(&ctx);
+        let draw = |count, events| {
+            let mut action = None;
+            let output = ctx.run(input(1020., 1080., events), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let mut frames = cards::Frames {
+                        sources: &thumbnails,
+                        candidates: Default::default(),
+                        rows: &[],
+                        enabled: false,
+                        demo: false,
+                    };
+                    action = cards::grid(ui, &visible[..count], &mut frames, view)
+                        .map(|(task, a)| (task.target.key.clone(), a));
+                });
+            });
+            (labels(output), action)
+        };
+        let first = draw(1, vec![]).0;
+        let all = draw(8, vec![]).0;
+        // The right-aligned status must not move when only one card is left.
+        let status_x =
+            |labels: &[(String, Pos2)]| labels.iter().find(|(t, _)| t == "По плану").unwrap().1.x;
+        assert_eq!(status_x(&first), status_x(&all), "{view:?}");
+        for i in 1..=8 {
+            assert!(all.iter().any(|(t, _)| t == &format!("Проверка  #{i}")));
+        }
+        for label in ["RMX3690", "По плану", "Подробнее"] {
+            assert_eq!(
+                all.iter().filter(|(t, _)| t == label).count(),
+                8,
+                "{view:?} {label}"
+            );
+        }
+        for (i, (_, at)) in all.iter().filter(|(t, _)| t == "Подробнее").enumerate() {
+            let pos = *at + vec2(3., 6.);
+            let click = |pressed| {
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ]
+            };
+            assert!(draw(8, click(true)).1.is_none());
+            assert_eq!(
+                draw(8, click(false)).1,
+                Some((tasks[i].target.key.clone(), Action::Open)),
+                "{view:?} card {i}"
+            );
+        }
+    }
+}
+
+#[test]
 fn native_desk_keeps_rows_separate_and_controls_on_screen() {
     for (width, height) in [(724., 540.), (817., 630.), (1004., 720.)] {
         let ctx = egui::Context::default();
@@ -236,11 +341,15 @@ fn native_desk_keeps_rows_separate_and_controls_on_screen() {
                 .unwrap_or_else(|| panic!("{width}: {label}"))
                 .1
         };
-        assert!(at("Синий").y > at("Диагностика телефона").y + 20.);
-        assert!(at("Мята").x > at("Синий").x + 250.);
-        assert_eq!(at("Чёрный").y, at("Белый").y);
-        assert_eq!(at("Мята").y, at("Синий").y);
-        assert!(at("Изменить время").y + 24. < height - 40.);
+        let live = at("Прогрев Google  ·  DE");
+        let queued = at("Диагностика телефона");
+        assert_eq!(live.y, queued.y);
+        assert!(queued.x > live.x + 250.);
+        assert_eq!(texts.iter().filter(|(t, _)| t == "Чёрный").count(), 2);
+        assert!(at("Белый").y > at("Подробнее").y + 20.);
+        assert_eq!(at("Белый").y, at("Синий").y);
+        assert!(at("Синий").x > at("Белый").x + 250.);
+        assert!(at("Проверить USB").y + 24. < height - 40.);
         assert!(!park.actions.busy() && park.desk.focus.is_none());
     }
 }
@@ -262,10 +371,14 @@ fn keyboard_opens_a_schedule_as_a_schedule_even_while_another_run_is_active() {
     tasks.truncate(1);
     tasks[0].target.key = Key::Run("rust-1-2".into());
     let scheduled = Task::schedule(&schedule_ui::Activity {
-        local: Some(("daily".into(), "readiness".into(), "B".into())),
+        local: Some((
+            "daily".into(),
+            "readiness".into(),
+            tasks[0].target.serial.clone(),
+        )),
         cells: [
             "Проверка".into(),
-            "Второй".into(),
+            tasks[0].name.clone(),
             "По расписанию".into(),
             "Завтра".into(),
         ],
@@ -288,12 +401,12 @@ fn keyboard_opens_a_schedule_as_a_schedule_even_while_another_run_is_active() {
                 if let Some(i) = focus {
                     let id = ui
                         .id()
-                        .with(egui::Id::new(("phone", &tasks[i].target)))
+                        .with(egui::Id::new(("task", &tasks[i].target)))
                         .with("details");
                     ui.memory_mut(|m| m.request_focus(id));
                 }
                 if let Some((task, action)) =
-                    cards::grid(ui, &desk.groups(&tasks), &mut frames, View::Normal)
+                    cards::grid(ui, &desk.visible_tasks(&tasks), &mut frames, View::Normal)
                 {
                     clicked = Some((task.target.key.clone(), action));
                 }
@@ -315,7 +428,7 @@ fn keyboard_opens_a_schedule_as_a_schedule_even_while_another_run_is_active() {
 }
 
 #[test]
-fn queue_strip_opens_the_second_task_and_escape_returns_to_the_same_filter() {
+fn queued_card_opens_its_own_session_and_escape_returns_to_the_same_filter() {
     let ctx = egui::Context::default();
     chrome::theme(&ctx);
     let mut park = Park {
@@ -365,7 +478,7 @@ fn queue_strip_opens_the_second_task_and_escape_returns_to_the_same_filter() {
 }
 
 #[test]
-fn compact_layout_shows_more_phones_without_hiding_actions() {
+fn compact_layout_shows_more_scripts_without_hiding_actions() {
     let ctx = egui::Context::default();
     chrome::theme(&ctx);
     let desk = Desk::default();
@@ -381,7 +494,7 @@ fn compact_layout_shows_more_phones_without_hiding_actions() {
                     enabled: false,
                     demo: true,
                 };
-                cards::grid(ui, &desk.groups(&tasks), &mut frames, view);
+                cards::grid(ui, &desk.visible_tasks(&tasks), &mut frames, view);
             });
         });
         let cells = labels(out);

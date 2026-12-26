@@ -1,4 +1,4 @@
-//! The Scripts desk groups work by physical phone. A run can have several targets,
+//! Each script on a phone has its own card. A run can have several targets,
 //! but its report and cancellation always belong to the whole run.
 use super::{
     catalog::{self, ModeFilter, ScenarioKind},
@@ -151,6 +151,26 @@ pub(super) struct Task {
 }
 
 impl Task {
+    // Number only identical titles on the same phone, before filters and status
+    // sorting. A label is for display only. All controls use the full Target.
+    fn label_repeats(tasks: &mut [Self]) {
+        let mut by_title: BTreeMap<_, Vec<usize>> = BTreeMap::new();
+        for (i, task) in tasks.iter().enumerate() {
+            if !task.target.serial.is_empty() {
+                by_title
+                    .entry((&task.target.serial, &task.title))
+                    .or_default()
+                    .push(i);
+            }
+        }
+        let repeats: Vec<_> = by_title.into_values().filter(|v| v.len() > 1).collect();
+        for indices in repeats {
+            for (n, index) in indices.into_iter().enumerate() {
+                tasks[index].title.push_str(&format!("  #{}", n + 1));
+            }
+        }
+    }
+
     fn schedule(job: &schedule_ui::Activity) -> Self {
         Self {
             target: Target {
@@ -290,30 +310,17 @@ impl Desk {
         self.search = None;
     }
 
-    fn groups<'a>(&self, tasks: &'a [Task]) -> Vec<Vec<&'a Task>> {
+    fn visible_tasks<'a>(&self, tasks: &'a [Task]) -> Vec<&'a Task> {
         let q = self.query();
-        let mut groups = Vec::<Vec<&Task>>::new();
-        let mut indices = BTreeMap::new();
-        for t in tasks {
-            if !self.mode.matches(t.kind) || !self.filter.accepts(t.status) || !t.searchable(&q) {
-                continue;
-            }
-            let serial = &t.target.serial;
-            let index = if serial.is_empty() {
-                groups.len()
-            } else {
-                *indices.entry(serial).or_insert(groups.len())
-            };
-            if index == groups.len() {
-                groups.push(Vec::new());
-            }
-            groups[index].push(t);
-        }
-        // Keep the worker first even if a blocked plan needs attention on this phone.
-        for group in &mut groups {
-            group.sort_by_key(|t| t.status.rank());
-        }
-        groups
+        let mut visible: Vec<_> = tasks
+            .iter()
+            .filter(|t| {
+                self.mode.matches(t.kind) && self.filter.accepts(t.status) && t.searchable(&q)
+            })
+            .collect();
+        // Keep the current script next to the ones waiting for that device.
+        visible.sort_by_key(|t| (&t.target.serial, t.status.rank()));
+        visible
     }
 }
 
@@ -711,7 +718,7 @@ impl Park {
             return;
         }
         let mut loading = false;
-        let tasks = if self.demo {
+        let mut tasks = if self.demo {
             if self.samples.links(ui, true) {
                 self.scripts_tab = 4;
                 return;
@@ -762,9 +769,9 @@ impl Park {
                     }
                 }
             }
-            plans.sort_by(|a, b| a.target.serial.cmp(&b.target.serial));
             plans
         };
+        Task::label_repeats(&mut tasks);
         self.desk.empty = tasks.is_empty() && !loading;
         if self.desk.empty {
             self.desk.screens = false;
@@ -890,15 +897,15 @@ impl Park {
                 return;
             }
         } else {
-            let groups = self.desk.groups(tasks);
-            if groups.is_empty() {
+            let visible = self.desk.visible_tasks(tasks);
+            if visible.is_empty() {
                 ui.add_space(14.);
                 ui.label("Подходящих заданий нет.");
                 if ui.button("Показать все задания").clicked() {
                     self.desk.reset_filters();
                 }
             } else {
-                choice = cards::grid(ui, &groups, &mut frames, self.desk.view);
+                choice = cards::grid(ui, &visible, &mut frames, self.desk.view);
             }
         }
         let candidates = frames.candidates;

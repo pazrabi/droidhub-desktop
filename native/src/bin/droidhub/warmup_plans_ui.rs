@@ -1767,10 +1767,10 @@ mod tests {
                                 enabled: false,
                                 demo: false,
                             };
-                            let groups: Vec<_> = tasks.iter().map(|t| vec![t]).collect();
+                            let visible: Vec<_> = tasks.iter().collect();
                             super::super::scripts::cards::grid(
                                 ui,
-                                &groups,
+                                &visible,
                                 &mut frames,
                                 Default::default(),
                             );

@@ -23,7 +23,8 @@ impl Candidates {
         } else {
             return;
         };
-        if list.len() < LIMIT {
+        // Several script cards can share one live preview and one capture slot.
+        if list.len() < LIMIT && !list.iter().any(|(s, t)| s == serial && t == transport) {
             list.push((serial.into(), transport.into()));
         }
     }
@@ -280,6 +281,22 @@ impl Thumbnails {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn repeated_script_cards_share_one_preview_slot_before_the_limit() {
+        let mut c = Candidates::default();
+        for _ in 0..8 {
+            c.add("A", "1", false, true);
+        }
+        for i in 1..LIMIT {
+            c.add(&format!("u{i}"), "2", false, true);
+        }
+        let targets = c.targets();
+        assert_eq!(targets.len(), LIMIT);
+        assert_eq!(targets[0], ("A".into(), "1".into()));
+        assert_eq!(targets[1].0, "u1");
+        assert_eq!(targets.last().unwrap().0, format!("u{}", LIMIT - 1));
+    }
+
     #[test]
     fn inspector_keeps_a_slot_when_more_than_twenty_devices_are_marked() {
         let mut c = Candidates::default();
