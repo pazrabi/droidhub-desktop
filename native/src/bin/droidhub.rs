@@ -1320,12 +1320,6 @@ impl Park {
                                     }
                                     return;
                                 }
-                                if allowed && self.history.google_archive() {
-                                    let org = self.organizer.as_ref();
-                                    self.saved_plans.show(ui, |serial| {
-                                        org.map(|o| o.alias(serial)).unwrap_or_default()
-                                    });
-                                }
                                 let org = self.organizer.as_ref();
                                 if self.history.show(
                                     ui,

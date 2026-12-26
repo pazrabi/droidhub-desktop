@@ -488,45 +488,6 @@ impl Network {
         if Path::new(&self.path) != default_path() {
             ui.weak("Открыта другая база для просмотра. Редактирование и проверка телефонов используют основную базу.");
         }
-        ui.add_space(10.);
-        ui.collapsing(
-            "Служебные сведения · база сети",
-            |ui| {
-                if self.loaded
-                    && (!self.snapshot.bindings.is_empty() || !self.snapshot.exits.is_empty())
-                {
-                    ui.collapsing(
-                        "Архив сохранённых привязок и выходов",
-                        |ui| self.show_bindings(ui),
-                    );
-                }
-                if self.loaded && self.cascades_tab && !self.snapshot.cascades.is_empty() {
-                    ui.collapsing(
-                        "Расширенная проверка серверов",
-                        |ui| self.show_cascades(ui, allowed),
-                    );
-                }
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("Открыть основную базу").clicked() {
-                        self.path = default_path().to_string_lossy().into_owned();
-                        self.clear_source();
-                        self.refresh_main();
-                    }
-                    if ui.button("Перечитать").clicked() {
-                        self.reload();
-                    }
-                });
-                if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut self.path)
-                            .desired_width((ui.available_width() - 18.).max(200.)),
-                    )
-                    .changed()
-                {
-                    self.clear_source();
-                }
-            },
-        );
     }
     fn clear_source(&mut self) {
         self.ask_check = false;

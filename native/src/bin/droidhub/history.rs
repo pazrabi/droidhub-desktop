@@ -927,44 +927,6 @@ impl History {
                 }
             });
         }
-        ui.collapsing(
-            "Файл журнала и резервное копирование",
-            |ui| {
-                ui.horizontal(|ui| {
-                    for (title, p) in [
-                        ("Текущий журнал", super::runner::path()),
-                        ("Журнал Desktop 1.0.60", default_journal_path()),
-                    ] {
-                        if ui.button(title).clicked() {
-                            if std::path::Path::new(&self.path) != p {
-                                self.selected_run_id = None;
-                            }
-                            self.path = p.to_string_lossy().into_owned();
-                            load_clicked = true;
-                        }
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Файл журнала:");
-                    let width = (ui.available_width() - 130.).max(240.);
-                    let response = ui.add(
-                        egui::TextEdit::singleline(&mut self.path)
-                            .hint_text("Путь к script-runs.sqlite3")
-                            .desired_width(width),
-                    );
-                    if response.changed() {
-                        self.clear_journal();
-                    }
-                    if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        load_clicked = true;
-                    }
-                    if ui.button("Загрузить").clicked() {
-                        load_clicked = true;
-                    }
-                });
-                self.backup.show(ui, expand_home(self.path.trim()));
-            },
-        );
         if load_clicked {
             self.reload();
         }

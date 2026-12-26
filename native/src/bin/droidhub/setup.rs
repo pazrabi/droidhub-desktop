@@ -511,20 +511,14 @@ impl Park {
                 if allowed {
                     self.health.show(ui, &self.selected, &names);
                 }
-                ui.separator();
-                egui::CollapsingHeader::new("Дополнительно")
-                    .default_open(matches!(status, "adb_error" | "adb_missing") && allowed)
-                    .show(ui, |ui| {
-                        if allowed {
+                if allowed && matches!(status, "adb_error" | "adb_missing") {
+                    ui.separator();
+                    egui::CollapsingHeader::new("Дополнительно")
+                        .default_open(true)
+                        .show(ui, |ui| {
                             self.tools.show(ui);
-                            self.preflight.show(ui, &self.selected);
-                        }
-                        self.hotplug.show(ui, allowed);
-                        if self.pilot_end.is_none() {
-                            self.live.show(ui, &self.selected, allowed);
-                        }
-                        self.pilot.show(ui);
-                    });
+                        });
+                }
             });
     }
 }

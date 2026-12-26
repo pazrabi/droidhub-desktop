@@ -890,10 +890,6 @@ impl Park {
             } else {
                 self.thumbnails = Default::default();
                 self.scripts_catalog(ui, false, true);
-                if allowed {
-                    ui.add_space(10.);
-                    self.schedule.show(ui);
-                }
                 return;
             }
         } else {
@@ -926,16 +922,6 @@ impl Park {
         }
         if back {
             self.desk.overview();
-        }
-        if allowed
-            && self
-                .desk
-                .focus
-                .as_ref()
-                .is_none_or(|t| matches!(t.key, Key::Schedule(_)))
-        {
-            ui.add_space(10.);
-            self.schedule.show(ui);
         }
     }
 
