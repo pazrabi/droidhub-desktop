@@ -260,10 +260,10 @@ fn date_text(job: &schedule::Job) -> String {
 }
 fn progress_summary(latest: Option<&Value>) -> String {
     let Some(value) = latest else {
-        return "Расписание: подготовка…".into();
+        return "Готовим диагностику…".into();
     };
     if value.get("error").is_some() {
-        return "Расписание: ошибка".into();
+        return "Ошибка диагностики".into();
     }
     let jobs = value
         .get("jobs")
@@ -279,7 +279,7 @@ fn progress_summary(latest: Option<&Value>) -> String {
             })
             .count()
     };
-    let mut text = format!("Расписание: {} {}", jobs.len(), jobs_word(jobs.len()));
+    let mut text = format!("Диагностика · {} {}", jobs.len(), jobs_word(jobs.len()));
     for (label, names) in [
         ("выполняется", &["running"][..]),
         ("в очереди", &["queued"][..]),
@@ -682,24 +682,18 @@ impl Panel {
     pub(super) fn badge(&mut self, ui: &mut egui::Ui) -> bool {
         self.bg.poll(ui, self.verified.as_ref());
         let text = match &self.handle {
-            _ if self.bg.pending.is_some() => "Расписание: ожидание…".to_owned(),
-            _ if self.bg.state.is_none() && self.bg.reader.is_some() => {
-                "Расписание: проверка…".to_owned()
-            }
-            _ if self.bg.state.is_none() => "Расписание: нет связи".to_owned(),
-            _ if self.bg.active() => "Расписание: в фоне".to_owned(),
-            _ if self.bg.message.is_some_and(|m| m.is_err()) => "Расписание: ошибка".to_owned(),
-            None => "Расписание: не запущено".to_owned(),
+            _ if self.bg.pending.is_some() => "Диагностика · ожидание…".to_owned(),
+            _ if self.bg.message.is_some_and(|m| m.is_err()) => "Ошибка диагностики".to_owned(),
+            _ if self.bg.active() => "Диагностика в фоне".to_owned(),
+            None => return false,
             Some(handle) if handle.finished() => {
-                if self.stop_requested {
-                    "Расписание: остановлено".to_owned()
-                } else if handle.latest().is_some_and(|v| v.get("error").is_some()) {
-                    "Расписание: ошибка".to_owned()
+                if handle.latest().is_some_and(|v| v.get("error").is_some()) {
+                    "Ошибка диагностики".to_owned()
                 } else {
-                    "Расписание: завершено".to_owned()
+                    return false;
                 }
             }
-            Some(_) if self.stop_requested => "Расписание: остановка…".to_owned(),
+            Some(_) if self.stop_requested => "Останавливаем диагностику…".to_owned(),
             Some(handle) => {
                 ui.ctx().request_repaint_after(Duration::from_secs(1));
                 progress_summary(handle.latest().as_ref())

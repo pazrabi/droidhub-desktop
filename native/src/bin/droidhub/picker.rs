@@ -28,6 +28,7 @@ pub(super) struct Picker {
     draft: Selection,
     cursor: usize,
     initial: bool,
+    single: bool,
 }
 impl Picker {
     pub(super) fn new(
@@ -37,6 +38,7 @@ impl Picker {
     ) -> Self {
         let mut draft = Selection::new();
         let mut phones = Vec::new();
+        let labels = phone_labels(rows, &alias);
         for row in rows {
             let (Some(serial), Some(tid), Some(usb)) = (
                 row["serial"].as_str(),
@@ -48,17 +50,14 @@ impl Picker {
             if !super::park_selection::valid(rows, serial, tid) {
                 continue;
             }
-            let name = alias(serial);
-            let name = if name.is_empty() {
-                row["model"].as_str().unwrap_or("")
-            } else {
-                &name
-            };
-            let label = if name.is_empty() || name == serial {
-                serial.into()
-            } else {
-                format!("{name} · {serial}")
-            };
+            let mut label = labels[serial].clone();
+            if let Some(model) = row["model"]
+                .as_str()
+                .filter(|m| !m.is_empty() && !label.starts_with(*m) && *m != serial)
+            {
+                label.push_str(" · ");
+                label.push_str(model);
+            }
             phones.push(Phone {
                 serial: serial.into(),
                 transport: tid.into(),
@@ -75,7 +74,19 @@ impl Picker {
             draft,
             cursor: 0,
             initial: true,
+            single: false,
         }
+    }
+    pub(super) fn single_phone(mut self, single: bool) -> Self {
+        self.single = single;
+        if single {
+            self.cursor = self
+                .phones
+                .iter()
+                .position(|p| self.draft.contains_key(&p.serial))
+                .unwrap_or(0);
+        }
+        self
     }
     // A disconnected phone stays unavailable for the lifetime of this dialog,
     // even if ADB later reuses the same transport number.
@@ -87,6 +98,9 @@ impl Picker {
         }
     }
     fn valid(&self, rows: &[Value]) -> bool {
+        if self.single && self.draft.len() != 1 {
+            return false;
+        }
         self.draft.is_empty()
             || (current(rows, &self.draft)
                 && self
@@ -97,7 +111,10 @@ impl Picker {
     }
     fn toggle(&mut self, index: usize) {
         let p = &self.phones[index];
-        if self.draft.remove(&p.serial).is_none() && !p.stale {
+        if self.single && !p.stale {
+            self.draft.clear();
+            self.draft.insert(p.serial.clone(), p.transport.clone());
+        } else if self.draft.remove(&p.serial).is_none() && !p.stale {
             self.draft.insert(p.serial.clone(), p.transport.clone());
         }
     }
@@ -170,14 +187,18 @@ impl Picker {
                     let label = if phone.stale {
                         format!("{} · Подключение изменилось", phone.label)
                     } else {
-                        phone.label.clone()
+                        if checked {
+                            format!("✓  {}", phone.label)
+                        } else {
+                            phone.label.clone()
+                        }
                     };
                     let button = egui::Button::selectable(checked, &label)
                         .truncate()
                         .sense(egui::Sense::click() - egui::Sense::focusable_noninteractive());
                     let response = ui
                         .add_sized([ui.available_width(), 26.], button)
-                        .on_hover_text(label);
+                        .on_hover_text(format!("{label}\nСерийный номер · {}", phone.serial));
                     if focus.has_focus() && self.cursor == i {
                         ui.painter().rect_stroke(
                             response.rect,
@@ -207,31 +228,33 @@ impl Picker {
         let mut apply = false;
         let mut dismiss = false;
         let modal = crate::chrome::modal("scenario-phones").show(ctx, |ui| {
-            ui.set_width(420.);
+            ui.set_width((ctx.screen_rect().width() - 64.).clamp(280., 440.));
             ui.label(
-                egui::RichText::new("Телефоны для сценария").font(crate::chrome::bold(ui, 17.5)),
+                egui::RichText::new(if self.single { "Выберите один телефон" } else { "Выберите телефоны" }).font(crate::chrome::bold(ui, 17.5)),
             );
             ui.separator();
             if self.phones.is_empty() {
-                ui.label("Нет доступных телефонов для диагностики.");
-                ui.weak("Подключите устройства по USB и авторизуйте ADB-доступ.");
+                ui.label("Нет доступных телефонов.");
+                ui.weak("Подключите телефон кабелем, разблокируйте его и разрешите отладку по USB. Затем откройте список снова.");
             } else {
                 apply = self.list(ui);
-                ui.weak(format!(
-                    "Выбрано {} из {} · Пробел — изменить выбор",
-                    self.draft.len(),
-                    self.phones.len()
-                ));
+                if self.single {
+                    ui.weak("Выбор действует только для этого запуска.");
+                } else {
+                    ui.weak(format!("Выбрано {} из {} · Пробел меняет выбор", self.draft.len(), self.phones.len()));
+                }
             }
             let valid = self.valid(rows);
-            if self.draft.len() > 20 {
+            if self.single && self.draft.len() > 1 {
+                ui.label("Нажмите на телефон, на котором хотите запустить скрипт.");
+            } else if self.draft.len() > 20 {
                 ui.label("Выберите не более 20 телефонов.");
-            } else if !valid {
+            } else if !valid && !self.draft.is_empty() {
                 ui.label("Снимите отметки с недоступных телефонов или откройте список заново.");
             }
             ui.separator();
             ui.horizontal(|ui| {
-                if ui
+                if !self.single && ui
                     .add_enabled(
                         !self.draft.is_empty() || self.phones.iter().any(|p| !p.stale),
                         egui::Button::new(if self.all() {
@@ -247,9 +270,10 @@ impl Picker {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let confirm =
                         ui.add_enabled(valid, crate::chrome::primary_if(valid, "Применить"));
-                    dismiss = ui.button("Отмена").clicked();
+                    let cancel = ui.button("Отмена");
+                    dismiss = cancel.clicked();
                     if self.initial && self.phones.is_empty() {
-                        confirm.request_focus();
+                        if valid { confirm.request_focus(); } else { cancel.request_focus(); }
                     }
                     apply |= confirm.clicked();
                 });
@@ -283,7 +307,7 @@ fn rejects_stale_selection_and_ambiguous_usb() {
     let rows = vec![a.clone()];
     let current = Selection::from([("A".into(), "7".into())]);
     let picker = Picker::new(&rows, &current, |_| "Мой телефон".into());
-    assert_eq!(picker.phones[0].label, "Мой телефон · A");
+    assert_eq!(picker.phones[0].label, "Мой телефон");
     assert!(picker.valid(&rows));
     for changed in [
         vec![],
@@ -362,69 +386,65 @@ impl Workspace {
     }
 }
 
+fn short_serial(serial: &str) -> String {
+    serial
+        .chars()
+        .skip(serial.chars().count().saturating_sub(4))
+        .collect()
+}
+
 fn device_label(serial: &str, name: &str) -> String {
-    if name.is_empty() || name == serial {
-        serial.to_owned()
+    if name.trim().is_empty() || name == serial {
+        format!("Телефон · {}", short_serial(serial))
     } else {
-        format!("{name} ({serial})")
+        name.trim().to_owned()
     }
 }
 
-fn line<const N: usize>(
-    ui: &mut egui::Ui,
-    width: f32,
-    fields: [String; N],
-    fractions: [f32; N],
-    header: bool,
-) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 32.), egui::Sense::hover());
-    if header {
-        ui.painter()
-            .rect_filled(rect, 6., crate::chrome::colors().control);
-        ui.painter().hline(
-            rect.x_range(),
-            rect.bottom(),
-            egui::Stroke::new(1_f32, crate::chrome::colors().line),
-        );
-    } else {
-        ui.painter().hline(
-            rect.x_range(),
-            rect.bottom(),
-            egui::Stroke::new(1_f32, crate::chrome::colors().line.gamma_multiply(0.5)),
-        );
-    }
-    let mut x = rect.left();
-    for (i, (field, fraction)) in fields.into_iter().zip(fractions).enumerate() {
-        let w = width * fraction;
-        let cell =
-            egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(w, rect.height()));
-        let font = if header {
-            crate::chrome::bold(ui, 12.5)
-        } else if i == 0 || i == 2 {
-            egui::FontId::monospace(12.5)
-        } else {
-            egui::FontId::proportional(13.5)
+// Use the whole connected list even for a single selection so that two phones
+// with identical names stay distinguishable throughout the confirmation.
+fn phone_labels(rows: &[Value], alias: &impl Fn(&str) -> String) -> Selection {
+    let mut names = Selection::new();
+    let mut counts = BTreeMap::new();
+    for row in rows {
+        let Some(serial) = row["serial"].as_str() else {
+            continue;
         };
-        let color = if header || i == 2 {
-            crate::chrome::colors().muted
+        let name = alias(serial);
+        let name = if name.trim().is_empty() || name == serial {
+            row["model"].as_str().unwrap_or_default()
         } else {
-            ui.visuals().text_color()
+            &name
         };
-        let mut job = egui::text::LayoutJob::simple_singleline(field, font, color);
-        job.wrap = egui::text::TextWrapping::truncate_at_width((w - 14.).max(1.));
-        let galley = ui.painter().layout_job(job);
-        ui.painter()
-            .with_clip_rect(cell.intersect(ui.clip_rect()))
-            .galley(
-                egui::pos2(cell.left() + 8., cell.center().y - galley.size().y * 0.5),
-                galley,
-                color,
-            );
-        x += w;
+        let label = device_label(serial, name);
+        *counts.entry(label.clone()).or_insert(0) += 1;
+        names.insert(serial.to_owned(), label);
     }
+    let mut seen = std::collections::BTreeSet::new();
+    for (serial, label) in &mut names {
+        if counts[label] > 1 {
+            let suffix = short_serial(serial);
+            if !label.ends_with(&format!(" · {suffix}")) {
+                label.push_str(&format!(" · {suffix}"));
+            }
+        }
+        let base = label.clone();
+        let mut number = 1;
+        while !seen.insert(label.clone()) {
+            number += 1;
+            *label = format!("{base} ({number})");
+        }
+    }
+    names
 }
 
 impl Workspace {
+    pub(super) fn names(&self, rows: &[Value], alias: impl Fn(&str) -> String) -> Selection {
+        let mut names = phone_labels(rows, &alias);
+        names.retain(|serial, _| self.targets.contains_key(serial));
+        names
+    }
+
     pub fn table(
         &self,
         ui: &mut egui::Ui,
@@ -432,16 +452,8 @@ impl Workspace {
         alias: impl Fn(&str) -> String,
         charge: impl Fn(&str, &str) -> String,
     ) {
-        let width = ui.available_width().max(1.);
+        let names = phone_labels(rows, &alias);
         if !self.targets.is_empty() {
-            const COLUMNS: [f32; 4] = [0.34, 0.24, 0.14, 0.28];
-            line(
-                ui,
-                width,
-                ["Устройство / ID", "Модель", "Заряд", "Состояние"].map(String::from),
-                COLUMNS,
-                true,
-            );
             egui::ScrollArea::vertical()
                 .id_salt("targets")
                 .max_height(132.)
@@ -451,68 +463,80 @@ impl Workspace {
                         let Some(tid) = self.targets.get(serial) else {
                             continue;
                         };
-                        let label = device_label(serial, &alias(serial));
+                        let label = names
+                            .get(serial)
+                            .cloned()
+                            .unwrap_or_else(|| device_label(serial, &alias(serial)));
                         let row = rows.iter().find(|r| {
                             r["serial"] == *serial
                                 && r["transport"] == *tid
                                 && r["status"] == "ready"
                         });
-                        let model = row
-                            .and_then(|r| r["model"].as_str())
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or("—");
-                        let battery = row
-                            .and_then(|r| r["battery"].as_u64())
-                            .filter(|v| *v <= 100)
-                            .map(|v| format!("{v}%"))
-                            .unwrap_or_else(|| charge(serial, tid));
-                        let status = if row.is_none() {
-                            "USB недоступен"
-                        } else {
-                            "● Готов · USB"
-                        };
-                        line(
-                            ui,
-                            width,
-                            [label, model.into(), battery, status.into()],
-                            COLUMNS,
-                            false,
-                        );
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong(&label)
+                                .on_hover_text(format!("Серийный номер · {serial}"));
+                            let Some(row) = row else {
+                                ui.colored_label(
+                                    crate::chrome::colors().warning,
+                                    "Нет связи по USB",
+                                );
+                                return;
+                            };
+                            if let Some(model) = row["model"]
+                                .as_str()
+                                .filter(|m| !m.is_empty() && !label.starts_with(*m) && *m != serial)
+                            {
+                                ui.weak(model);
+                            }
+                            let battery = row["battery"]
+                                .as_u64()
+                                .filter(|v| *v <= 100)
+                                .map(|v| format!("{v}%"))
+                                .unwrap_or_else(|| charge(serial, tid));
+                            if !battery.is_empty() && battery != "—" {
+                                ui.weak(format!("Заряд {battery}"));
+                            }
+                            crate::chrome::status_pill(
+                                ui,
+                                "Подключён по USB",
+                                crate::chrome::StatusKind::Good,
+                            );
+                        });
                     }
                 });
         }
         if !self.excluded.is_empty() {
-            ui.strong(format!(
-                "Пойдут: {}   Исключены: {}",
-                self.targets.len(),
-                self.excluded.len()
-            ));
-            ui.label("Исключённые устройства (не войдут в запуск)");
-            const COLUMNS: [f32; 2] = [0.4, 0.6];
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                line(
-                    ui,
-                    width,
-                    ["Устройство / ID", "Причина исключения"].map(String::from),
-                    COLUMNS,
-                    true,
-                );
-                ui.separator();
-                egui::ScrollArea::vertical()
-                    .id_salt("excluded-targets")
-                    .max_height(56.)
-                    .show(ui, |ui| {
-                        for (serial, reason) in &self.excluded {
-                            line(
-                                ui,
-                                width,
-                                [device_label(serial, &alias(serial)), (*reason).into()],
-                                COLUMNS,
-                                false,
-                            );
-                        }
-                    });
-            });
+            ui.colored_label(
+                crate::chrome::colors().warning,
+                "Эти телефоны не участвуют в запуске",
+            );
+            egui::ScrollArea::vertical()
+                .id_salt("excluded-targets")
+                .max_height(90.)
+                .show(ui, |ui| {
+                    for (serial, reason) in &self.excluded {
+                        let label = names
+                            .get(serial)
+                            .cloned()
+                            .unwrap_or_else(|| device_label(serial, &alias(serial)));
+                        // Original strings are part of the journal's allowlist.
+                        let reason = match *reason {
+                            "Конфликт USB-транспорта" => {
+                                "Не удалось различить телефоны. Подключите их по очереди."
+                            }
+                            "Пауза в опросе USB" => {
+                                "Проверьте подключение после перерыва."
+                            }
+                            "USB отключён" => "Подключите телефон по USB.",
+                            "USB-подключение изменилось" => {
+                                "Выберите телефон заново после подключения."
+                            }
+                            other => other,
+                        };
+                        ui.label(format!("{label} · {reason}"))
+                            .on_hover_text(format!("Серийный номер · {serial}"));
+                    }
+                });
         }
     }
 }
@@ -662,8 +686,8 @@ mod tests {
         assert!(w.recheck(&rows));
         assert!(w.targets.is_empty());
         assert_eq!(w.excluded["Z"], "USB-подключение изменилось");
-        assert_eq!(device_label("Z", "Стол"), "Стол (Z)");
-        assert_eq!(device_label("Z", "Z"), "Z");
+        assert_eq!(device_label("Z", "Стол"), "Стол");
+        assert_eq!(device_label("Z", "Z"), "Телефон · Z");
     }
 
     #[test]

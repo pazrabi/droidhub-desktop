@@ -1,6 +1,205 @@
 use eframe::egui;
 use serde_json::{json, Value};
-use std::{sync::mpsc, thread};
+use std::{collections::BTreeMap, sync::mpsc, thread};
+
+fn choice_name(field: &str, value: &str) -> &'static str {
+    match value {
+        "" if field == "required_country" => "Не проверять",
+        "ANY_FOREIGN" => "Любая, кроме России",
+        "US" => "США",
+        "BG" => "Болгария",
+        "DE" => "Германия",
+        "NL" => "Нидерланды",
+        "GB" => "Великобритания",
+        "FR" => "Франция",
+        "IT" => "Италия",
+        "ES" => "Испания",
+        "PL" => "Польша",
+        "TR" => "Турция",
+        "KZ" => "Казахстан",
+        "FI" => "Финляндия",
+        "SE" => "Швеция",
+        "CA" => "Канада",
+        "JP" => "Япония",
+        "SG" => "Сингапур",
+        "AU" => "Австралия",
+        "android_settings" => "В настройках телефона",
+        "browser" if field == "auth_route" => "В браузере",
+        "browser" => "Браузер",
+        "youtube" => "YouTube",
+        "telegram" => "Telegram",
+        "vk" => "ВКонтакте",
+        "tiktok" => "TikTok",
+        "instagram" => "Instagram",
+        _ => "Выберите…",
+    }
+}
+
+fn days_label(days: i64) -> String {
+    let noun = match (days % 100, days % 10) {
+        (11..=14, _) => "дней",
+        (_, 1) => "день",
+        (_, 2..=4) => "дня",
+        _ => "дней",
+    };
+    format!("{days} {noun}")
+}
+
+fn field_label(name: &str) -> &'static str {
+    match name {
+        "target_days" => "Длительность в днях",
+        "region" => "Страна",
+        "auth_route" => "Способ входа в Google",
+        "platform" => "Где запустить",
+        "duration_cycles" => "Число повторов",
+        "required_country" => "Страна подключения",
+        "min_battery" => "Минимальный заряд, %",
+        "check_frame" => "Проверить, виден ли экран телефона",
+        "check_control" => "Проверить управление телефоном",
+        "check_network" => "Сверить страну с подключением к интернету",
+        "strict_env" => "Проверять часовой пояс и язык телефона",
+        "tg_notify" => "Отправлять уведомления в Telegram",
+        "package" => "Код приложения в Android",
+        _ => "Настройка",
+    }
+}
+
+fn parameter(ui: &mut egui::Ui, name: &str, field: &Value, value: &mut Value) {
+    let label = field_label(name);
+    if let Some(mut checked) = value.as_bool() {
+        if crate::chrome::labeled_checkbox(ui, ui.is_enabled(), &mut checked, label) {
+            *value = json!(checked);
+        }
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.weak(label);
+        if let Some(options) = field["choices"].as_array() {
+            egui::ComboBox::from_id_salt(name)
+                .width(210.)
+                .selected_text(choice_name(name, value.as_str().unwrap_or_default()))
+                .show_ui(ui, |ui| {
+                    for option in options {
+                        ui.selectable_value(
+                            value,
+                            option.clone(),
+                            choice_name(name, option.as_str().unwrap()),
+                        );
+                    }
+                });
+        } else if let Some(mut n) = value.as_i64() {
+            let low = field["minimum"].as_i64().unwrap();
+            let high = field["maximum"].as_i64().unwrap();
+            if name == "target_days" {
+                for preset in [7, 15, 30] {
+                    ui.selectable_value(&mut n, preset, days_label(preset));
+                }
+            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.;
+                if ui.add_enabled(n > low, egui::Button::new("−")).clicked() {
+                    n -= 1;
+                }
+                ui.add_sized([58., 26.], egui::DragValue::new(&mut n).range(low..=high))
+                    .on_hover_text(format!("Введите число от {low} до {high}"));
+                if ui.add_enabled(n < high, egui::Button::new("+")).clicked() {
+                    n += 1;
+                }
+            });
+            *value = json!(n);
+        } else if let Value::String(v) = value {
+            ui.add(
+                egui::TextEdit::singleline(v)
+                    .margin(egui::Margin::symmetric(8, 5))
+                    .desired_width(230.),
+            );
+        }
+    });
+}
+
+fn account_name(label: &str) -> String {
+    let safe = label.trim();
+    if safe.is_empty()
+        || safe.contains('@')
+        || safe
+            .split(|c: char| !c.is_ascii_hexdigit())
+            .any(|part| part.len() >= 32)
+    {
+        "Аккаунт из Хранилища".to_owned()
+    } else {
+        safe.to_owned()
+    }
+}
+
+fn confirmation(
+    title: &str,
+    phones: &BTreeMap<String, String>,
+    bindings: &Value,
+    account: Option<&str>,
+    params: &Value,
+) -> String {
+    let selected = bindings.as_object().unwrap();
+    let names = selected
+        .keys()
+        .filter_map(|s| phones.get(s))
+        .map(|name| format!("«{name}»"))
+        .collect::<Vec<_>>();
+    let target = match selected.len() {
+        0 => "на выбранном телефоне".to_owned(),
+        1 if names.len() == 1 => format!("на телефоне {}", names[0]),
+        2..=4 if names.len() == selected.len() => format!("на телефонах {}", names.join(", ")),
+        1 => "на одном телефоне".to_owned(),
+        count => format!("на выбранных телефонах ({count})"),
+    };
+    let mut text = format!("Подтверждаю запуск «{title}» {target}");
+    if let Some(label) = account {
+        text.push_str(&format!(" · {label}"));
+    }
+    if let Some(days) = params["target_days"].as_i64() {
+        text.push_str(&format!(" · {}", days_label(days)));
+    }
+    text
+}
+
+fn new_plan_available(req: &Value, path: &std::path::Path) -> Result<(), String> {
+    if req["scenario"] != "google_warmup" || req["parent_run_id"].is_string() {
+        return Ok(());
+    }
+    let id = req["params"]["account_entry_id"]
+        .as_str()
+        .unwrap_or_default();
+    let plans = droidhub_core::google_warmup_store::PlanStore::new(
+        path.with_file_name("google_warmup_plans.json"),
+    );
+    let unavailable = "Не удалось проверить планы. Откройте «Мои скрипты» и обновите список.";
+    let in_use = "У этого аккаунта уже есть план. Откройте его в «Моих скриптах» или выберите другой аккаунт.";
+    if plans
+        .unfinished()
+        .map_err(|_| unavailable)?
+        .iter()
+        .any(|plan| plan.account_entry_id == id)
+    {
+        return Err(in_use.into());
+    }
+    // A queued first session can precede its entry in the plan store.
+    if path.try_exists().map_err(|_| unavailable)? {
+        let db =
+            rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|_| unavailable)?;
+        let pending: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM runs WHERE scenario='google_warmup'
+             AND status IN ('queued','running') AND json_extract(params,'$.account_entry_id')=?1)",
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(|_| unavailable)?;
+        if pending {
+            return Err(in_use.into());
+        }
+    }
+    Ok(())
+}
 
 #[derive(Default)]
 pub struct Actions {
@@ -21,6 +220,7 @@ pub struct Actions {
     last_card: Option<super::catalog::Card>,
     account_picker: Option<super::warmup_plans_ui::VaultAccountPicker>,
     account_label: Option<(String, String)>,
+    phone_names: BTreeMap<String, String>,
 }
 
 impl Actions {
@@ -56,9 +256,9 @@ impl Actions {
         self.message.clear();
         let ctx = ui.ctx().clone();
         thread::spawn(move || {
-            let _ = tx.send(
-                super::runner::handle(&req).unwrap_or_else(|e| json!({"error":e.to_string()})),
-            );
+            let answer = new_plan_available(&req, &super::runner::path())
+                .and_then(|()| super::runner::handle(&req).map_err(|e| e.to_string()));
+            let _ = tx.send(answer.unwrap_or_else(|error| json!({"error":error})));
             ctx.request_repaint();
         });
     }
@@ -68,7 +268,7 @@ impl Actions {
             Ok(v) => v,
             Err(mpsc::TryRecvError::Empty) => return,
             _ => {
-                json!({"error":"Поток сценария завершился без ответа."})
+                json!({"error":"Не удалось получить ответ. Проверьте состояние скрипта перед повтором."})
             }
         };
         self.pending = None;
@@ -81,7 +281,7 @@ impl Actions {
             self.run = id.into();
             self.open_report(super::history::History::following(id));
             self.retry = None;
-            self.message = "Запуск зарегистрирован".into();
+            self.message = "Скрипт добавлен в очередь".into();
         } else if let Some(status) = answer["status"].as_str() {
             self.message = status.into();
         } else if answer.get("cancel").is_some() {
@@ -135,38 +335,55 @@ impl Actions {
             return Err("Дождитесь завершения запроса".into());
         }
         // Even a failed journal lookup supersedes the previous confirmation.
-        self.plan = None;
+        self.invalidate_plan();
         self.retry = None;
         let req = req?;
+        if req["params"]["force_session"] == true {
+            return Err("Создайте новый запуск с обычным расписанием.".into());
+        }
         if req["bindings"] != *bindings {
-            return Err("Отметьте исходный телефон в Парке. После смены USB-транспорта создайте новый запуск.".into());
+            return Err("Отметьте тот же телефон в разделе «Телефоны». Если вы его переподключили, создайте новый запуск.".into());
         }
         super::runner::validate(&req)
-            .map_err(|_| "Параметры или версия сохранённого сценария недоступны".to_string())?;
+            .map_err(|_| "Не удалось восстановить настройки скрипта".to_string())?;
         self.load_catalog();
         let index = self
             .catalog
             .iter()
             .position(|row| row["id"] == req["scenario"] && row["version"] == req["version"])
-            .ok_or("Версия сценария недоступна")?;
+            .ok_or("Эта версия скрипта недоступна")?;
         self.report = None;
         self.workspace = true;
         self.index = index;
         self.params = req["params"].clone();
+        self.account_picker = None;
+        self.account_label = self.params["account_entry_id"].as_str().and_then(|id| {
+            let picker = super::warmup_plans_ui::VaultAccountPicker::open_disk(
+                &droidhub_core::paths::storage_dir().join("vault.dhv"),
+            );
+            picker
+                .label_for(id)
+                .map(|name| (id.to_owned(), account_name(&name)))
+        });
         self.retry = Some(req);
         self.message = "Повтор подготовлен. Проверьте USB и подтвердите запуск.".into();
         Ok(())
     }
     pub(super) fn workspace_title(&self) -> Option<&str> {
         self.workspace
-            .then(|| self.catalog[self.index]["title"].as_str().unwrap())
+            .then(|| super::catalog::title(&self.catalog[self.index]))
     }
     pub(super) fn description(&self) -> &str {
-        super::catalog::MAIN
-            .iter()
-            .find(|(key, _)| self.catalog[self.index]["id"] == *key)
-            .map(|(_, description)| *description)
-            .unwrap_or_else(|| self.workspace_title().unwrap())
+        super::catalog::description(&self.catalog[self.index])
+    }
+    pub(super) fn single_phone(&self) -> bool {
+        self.workspace && self.catalog[self.index]["max_targets"] == 1
+    }
+    pub(super) fn set_phone_names(&mut self, names: BTreeMap<String, String>) {
+        if self.phone_names != names {
+            self.invalidate_plan();
+            self.phone_names = names;
+        }
     }
     pub(super) fn trigger_google_warmup_day(
         &mut self,
@@ -246,6 +463,7 @@ impl Actions {
         self.retry = None;
         self.index = index;
         self.params = Value::Null;
+        self.account_label = None;
         if !self.busy() {
             self.message.clear();
         }
@@ -292,109 +510,84 @@ impl Actions {
         current: bool,
     ) {
         let s = &self.catalog[self.index];
-        ui.add_space(6.);
-        if s["id"] == "phone_geo_setup" {
-            ui.weak("Изменяет региональные настройки Android. При включённой проверке телефон отправит HTTPS-запрос на api.country.is. Сервис увидит внешний IP.");
+        let fields = s["parameters"].as_object().unwrap();
+        let requires_account = fields.contains_key("account_entry_id");
+        let max_targets = s["max_targets"].as_u64().unwrap_or(20) as usize;
+        let google = s["id"] == "google_warmup";
+        let geo = s["id"] == "phone_geo_setup";
+        let fresh = self.params.is_null();
+        for (name, field) in fields {
+            if fresh && matches!(name.as_str(), "region" | "auth_route") {
+                // A new plan must not assume a country or how the owner signs in.
+                self.params[name] = json!("");
+            } else if self.params[name].is_null() {
+                self.params[name] = field["default"].clone();
+            }
         }
         if self.params.is_null() {
             self.params = json!({});
         }
-        let fields = s["parameters"].as_object().unwrap();
-        // JSON object keys are sorted by serde_json. Desktop places checkboxes
-        // below the numeric field or region selector.
+        if google {
+            self.params["force_session"] = json!(false);
+        }
+
         let editable = !self.busy();
         ui.add_enabled_ui(editable, |ui| {
-            for boolean in [false, true] {
-                for (name, field) in fields
-                    .iter()
-                    .filter(|(_, field)| field["default"].is_boolean() == boolean)
-                {
-                    let val = &mut self.params[name];
-                    if val.is_null() {
-                        *val = field["default"].clone();
+            if requires_account {
+                ui.horizontal_wrapped(|ui| {
+                    ui.weak("Аккаунт из Хранилища");
+                    let chosen = self
+                        .account_label
+                        .as_ref()
+                        .filter(|(id, _)| self.params["account_entry_id"] == *id);
+                    if let Some((_, name)) = chosen {
+                        ui.strong(name);
                     }
-                    let label = field["label"].as_str().unwrap_or(match name.as_str() {
-                        "check_frame" => "Проверить кадр",
-                        "min_battery" => "Порог заряда (%)",
-                        _ => name,
-                    });
-                    if let Some(mut checked) = val.as_bool() {
-                        if crate::chrome::labeled_checkbox(ui, editable, &mut checked, label) {
-                            *val = json!(checked);
-                        }
-                        continue;
+                    if ui
+                        .button(if chosen.is_some() {
+                            "Изменить…"
+                        } else {
+                            "Выбрать аккаунт…"
+                        })
+                        .clicked()
+                    {
+                        self.account_picker = Some(if demo.is_some() {
+                            super::warmup_plans_ui::VaultAccountPicker::open_demo(
+                                &droidhub_core::vault::DemoVault::default(),
+                            )
+                        } else {
+                            super::warmup_plans_ui::VaultAccountPicker::open_disk(
+                                &droidhub_core::paths::storage_dir().join("vault.dhv"),
+                            )
+                        });
                     }
-                    ui.horizontal(|ui| {
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(210., 28.),
-                            egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| {
-                                ui.weak(label);
-                            },
-                        );
-                        if let Some(options) = field["choices"].as_array() {
-                            egui::ComboBox::from_id_salt(name)
-                                .width(180.)
-                                .selected_text(val.as_str().unwrap_or(""))
-                                .show_ui(ui, |ui| {
-                                    for option in options {
-                                        ui.selectable_value(
-                                            val,
-                                            option.clone(),
-                                            option.as_str().unwrap(),
-                                        );
-                                    }
-                                });
-                        } else if let Some(mut n) = val.as_i64() {
-                            let low = field["minimum"].as_i64().unwrap();
-                            let high = field["maximum"].as_i64().unwrap();
-                            if ui.add_enabled(n > low, egui::Button::new("−")).clicked() {
-                                n -= 1;
-                            }
-                            ui.add_sized(
-                                [66., 26.],
-                                egui::DragValue::new(&mut n).range(low..=high),
-                            );
-                            if ui.add_enabled(n < high, egui::Button::new("+")).clicked() {
-                                n += 1;
-                            }
-                            *val = json!(n);
-                        } else if let Value::String(v) = val {
-                            ui.add(
-                                egui::TextEdit::singleline(v)
-                                    .margin(egui::Margin::symmetric(8, 5))
-                                    .font(egui::FontId::monospace(12.5))
-                                    .desired_width(230.),
-                            );
-                            if name == "account_entry_id" {
-                                if ui.button("Из Хранилища…").clicked() {
-                                    self.account_picker = Some(if demo.is_some() {
-                                        super::warmup_plans_ui::VaultAccountPicker::open_demo(
-                                            &droidhub_core::vault::DemoVault::default(),
-                                        )
-                                    } else {
-                                        super::warmup_plans_ui::VaultAccountPicker::open_disk(
-                                            &droidhub_core::paths::storage_dir().join("vault.dhv"),
-                                        )
-                                    });
-                                }
-                                if let Some((_, title)) = self
-                                    .account_label
-                                    .as_ref()
-                                    .filter(|(id, _)| id == v.as_str())
-                                {
-                                    crate::chrome::pill(
-                                        ui,
-                                        title,
-                                        crate::chrome::colors().text,
-                                        crate::chrome::colors().control,
-                                        crate::chrome::colors().line,
-                                    );
-                                }
-                            }
+                });
+            }
+            // Keep the remaining options in the request, even with the section closed.
+            let (main, advanced): (&[&str], &[&str]) = match s["id"].as_str() {
+                Some("google_warmup") => (
+                    &["target_days", "region", "auth_route"],
+                    &["strict_env", "tg_notify"],
+                ),
+                Some("account_warmup") => (&["platform", "duration_cycles"], &["required_country"]),
+                Some("full_diagnostics") => (&[], &["min_battery", "check_control"]),
+                Some("phone_geo_setup") => (&["region"], &["check_network"]),
+                Some("usb_diagnostics") => (&["check_frame"], &[]),
+                Some("readiness") => (&["min_battery"], &[]),
+                Some("package_check") => (&["package"], &[]),
+                _ => (&[], &[]),
+            };
+            for &name in main {
+                parameter(ui, name, &fields[name], &mut self.params[name]);
+            }
+            if !advanced.is_empty() {
+                egui::CollapsingHeader::new("Дополнительные настройки")
+                    .id_salt(("extra-settings", self.index))
+                    .show(ui, |ui| {
+                        for &name in advanced {
+                            parameter(ui, name, &fields[name], &mut self.params[name]);
                         }
                     });
-                }
             }
         });
         if let Some(mut picker) = self.account_picker.take() {
@@ -402,21 +595,25 @@ impl Actions {
             if let Some(entry_id) = chosen {
                 self.account_label = picker
                     .label_for(&entry_id)
-                    .map(|label| (entry_id.clone(), label));
+                    .map(|name| (entry_id.clone(), account_name(&name)));
                 self.params["account_entry_id"] = json!(entry_id);
+                self.message.clear();
             }
             if !closed {
                 self.account_picker = Some(picker);
             }
         }
-        let requires_account = matches!(s["id"].as_str(), Some("google_warmup" | "account_warmup"));
-        let is_action_scenario = matches!(
-            s["id"].as_str(),
-            Some("google_warmup" | "account_warmup" | "phone_geo_setup")
-        );
-        let max_targets = s["max_targets"].as_u64().unwrap_or(20) as usize;
+        if google {
+            ui.weak("Для следующих сеансов оставьте DroidHub открытым, компьютер включённым без перехода в сон, а телефон подключённым по USB. Пропущенные дни не засчитываются.");
+        }
+        if geo && self.params["check_network"] == true {
+            ui.label("Для проверки страны телефон отправит запрос на api.country.is. Сервис увидит внешний IP-адрес.");
+        }
         if s["id"] == "settings_check" || self.params["check_control"] == true {
-            ui.label("Проверка откроет настройки Android на выбранных телефонах. Если предыдущий запуск настроек не подтверждён, программа только проверит открытое окно.");
+            ui.label("Проверка откроет настройки Android. Если прошлое открытие не подтверждено, DroidHub только проверит текущее окно.");
+        }
+        if s["id"] == "package_check" {
+            ui.weak("Скопируйте код из ссылки на приложение в Google Play после id=. Например, com.android.settings — настройки телефона.");
         }
         let mut request = json!({"op":"plan","scenario":s["id"],"version":s["version"],"params":self.params,"bindings":bindings});
         if let Some(retry) = &self.retry {
@@ -433,131 +630,135 @@ impl Actions {
             let changed = ["scenario", "version", "params", "bindings"]
                 .iter()
                 .any(|key| retry[*key] != request[*key]);
-            if changed || ui.button("Отменить подготовку повтора").clicked()
-            {
+            if changed || ui.button("Отменить повтор").clicked() {
                 self.retry = None;
                 self.plan = None;
                 self.message = "Повтор отменён. Следующий запуск будет самостоятельным.".into();
             } else {
                 request["parent_run_id"] = retry["parent_run_id"].clone();
-                ui.label(format!(
-                    "Повтор запуска {}",
-                    retry["parent_run_id"].as_str().unwrap_or_default()
-                ));
+                ui.label("Повтор с прежними настройками на том же телефоне");
             }
         }
         if self.retry.is_none() && !excluded.is_empty() {
             request["excluded"] = json!(excluded);
         }
-        if demo.is_none() {
-            self.check_scope(&request, allowed);
-        }
-        ui.add_space(10.);
-        ui.separator();
-        ui.add_space(6.);
-        let simulated = demo.is_some() && super::history::can_simulate(&request);
-        let allowed = allowed && demo.is_none();
         let count = bindings.as_object().unwrap().len();
-        let account_ready = !requires_account
-            || self.params["account_entry_id"].as_str().is_some_and(|id| {
-                id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-            });
-        let noun = match count {
-            1 => "устройство",
-            2..=4 => "устройства",
-            _ => "устройств",
+        let account = self
+            .account_label
+            .as_ref()
+            .filter(|(id, _)| {
+                self.params["account_entry_id"] == *id
+                    && id.len() == 32
+                    && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            })
+            .map(|(_, label)| label.as_str());
+        let title = super::catalog::title(s);
+        let summary = confirmation(title, &self.phone_names, bindings, account, &self.params);
+        let warning = if count == 0 {
+            Some(if excluded.is_empty() {
+                "Выберите телефон для запуска."
+            } else {
+                "Проверьте кабель и выберите телефон заново."
+            })
+        } else if count > max_targets {
+            Some(if max_targets == 1 {
+                "Для этого скрипта выберите только один телефон."
+            } else {
+                "За один раз можно выбрать до 20 телефонов."
+            })
+        } else if !current {
+            Some("Проверьте подключение по USB и выберите телефоны заново.")
+        } else if requires_account && account.is_none() {
+            Some("Выберите аккаунт. Если его нет в списке, добавьте его в Хранилище.")
+        } else if (google || geo) && self.params["region"] == "" {
+            Some("Выберите страну.")
+        } else if google && self.params["auth_route"] == "" {
+            Some("Выберите способ входа в Google.")
+        } else if s["id"] == "package_check"
+            && !self.params["package"]
+                .as_str()
+                .is_some_and(droidhub_core::usb::valid_package)
+        {
+            Some(
+                "Проверьте код приложения. Он должен содержать точку и не может содержать пробелы.",
+            )
+        } else {
+            None
         };
-        if !simulated || !current || self.demo_confirmation.as_ref() != Some(&request) {
+        let simulated = demo.is_some() && super::history::can_simulate(&request);
+        let ready = warning.is_none()
+            && self.account_picker.is_none()
+            && (simulated || (allowed && demo.is_none()));
+        if demo.is_none() {
+            self.check_scope(&request, ready);
+        }
+        if !simulated || !ready || self.demo_confirmation.as_ref() != Some(&request) {
             self.demo_confirmation = None;
+        }
+        ui.separator();
+        if let Some(warning) = warning {
+            ui.colored_label(crate::chrome::colors().warning, warning);
         }
         let mut confirmed = if demo.is_some() {
             self.demo_confirmation.is_some()
         } else {
             self.plan.is_some()
         };
-        let mut start = false;
-        ui.horizontal_wrapped(|ui| {
-            let can_confirm = (allowed || (simulated && current))
-                && !self.busy()
-                && (1..=max_targets).contains(&count)
-                && account_ready;
-            if crate::chrome::labeled_checkbox(
-                ui,
-                can_confirm,
-                &mut confirmed,
-                format!("Подтверждаю область запуска ({count} {noun})"),
-            ) {
-                if demo.is_some() {
-                    self.demo_confirmation = confirmed.then(|| request.clone());
-                } else if confirmed {
-                    self.submit(ui, request.clone());
-                } else {
-                    self.invalidate_plan();
-                    self.message.clear();
-                }
+        if ui
+            .add_enabled(
+                ready && !self.busy(),
+                egui::Checkbox::new(&mut confirmed, summary),
+            )
+            .changed()
+        {
+            if demo.is_some() {
+                self.demo_confirmation = confirmed.then(|| request.clone());
+            } else if confirmed {
+                self.submit(ui, request.clone());
+            } else {
+                self.invalidate_plan();
+                self.message.clear();
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let can_start = confirmed && !self.busy() && (allowed || (simulated && current));
-                start = ui
+        }
+        let can_start = ready && confirmed && !self.busy();
+        let start = ui
+            .horizontal_wrapped(|ui| {
+                let label = if demo.is_some() {
+                    "Запустить демо"
+                } else {
+                    "Запустить"
+                };
+                let clicked = ui
                     .add_enabled(
                         can_start,
                         crate::chrome::primary_if(
                             can_start,
-                            egui::RichText::new(if demo.is_some() {
-                                "Демо-проверка"
-                            } else if is_action_scenario {
-                                "Запустить сценарий"
-                            } else {
-                                "Запустить проверку"
-                            })
-                            .font(super::chrome::bold(ui, 13.5)),
-                        ),
+                            egui::RichText::new(label).font(super::chrome::bold(ui, 13.5)),
+                        )
+                        .min_size(egui::vec2(110., 30.)),
                     )
                     .clicked();
-                if ui
-                    .add_enabled(
-                        confirmed || self.preparing.is_some(),
-                        egui::Button::new("Отмена"),
-                    )
-                    .on_hover_text("Сбросить подтверждение запуска")
-                    .clicked()
-                {
-                    self.invalidate_plan();
-                    self.message.clear();
+                if self.preparing.is_some() {
+                    ui.spinner();
+                    ui.weak("Проверяем подключение по USB…");
+                    if ui.button("Отменить проверку").clicked() {
+                        self.invalidate_plan();
+                        self.message.clear();
+                    }
+                } else if self.plan.is_some() {
+                    ui.weak("Подключение по USB проверено.");
+                } else if self.busy() {
+                    ui.spinner();
+                    ui.weak("Ждём ответа…");
                 }
-            });
-        });
-        if count == 0 {
-            ui.add_space(8.);
-            ui.colored_label(
-                crate::chrome::colors().warning,
-                if excluded.is_empty() {
-                    "В «Парке» не выбрано ни одного телефона. Выберите устройства для запуска."
-                } else {
-                    "Выберите телефоны заново."
-                },
-            );
-        }
-        if count > max_targets {
-            ui.add_space(8.);
-            ui.colored_label(
-                crate::chrome::colors().warning,
-                format!(
-                    "Этот сценарий работает максимум с {max_targets} телефоном за запуск (сейчас выбрано {count})."
-                ),
-            );
-        } else if requires_account && !account_ready {
-            ui.add_space(8.);
-            ui.colored_label(
-                crate::chrome::colors().warning,
-                "Выберите аккаунт кнопкой «Из Хранилища…» или укажите 32-символьный ID записи.",
-            );
-        }
+                clicked
+            })
+            .inner;
         if let Some(history) = demo {
             if !simulated {
-                ui.weak("Демо поддерживает только диагностику без управления. Для проверки приложения укажите корректный пакет Android.");
+                ui.weak("В демо можно запустить только проверки без управления телефоном.");
             } else {
-                ui.weak("Демо · Android 14, заряд 85%, установлены Настройки Android. Отчёты хранятся до закрытия приложения.");
+                ui.weak("В демо используются вымышленные данные. Отчёты хранятся до закрытия приложения.");
             }
             if start && self.demo_confirmation.take() == Some(request.clone()) && current {
                 if let Some(view) = history.simulate(&request) {
@@ -566,12 +767,6 @@ impl Actions {
                 ui.ctx().request_repaint();
             }
             return;
-        }
-        if self.preparing.is_some() {
-            ui.weak("Проверяем USB-подключения…");
-        }
-        if self.plan.is_some() {
-            ui.weak("USB проверен. Сценарий может выполнять действия на телефоне.");
         }
         if start {
             let mut req = request;
@@ -686,7 +881,14 @@ fn parameter_form_restores_each_scenario_without_dispatch() {
             .as_object()
             .unwrap()
             .iter()
-            .map(|(key, field)| (key.clone(), field["default"].clone()))
+            .map(|(key, field)| {
+                let default = if matches!(key.as_str(), "region" | "auth_route") {
+                    json!("")
+                } else {
+                    field["default"].clone()
+                };
+                (key.clone(), default)
+            })
             .collect::<serde_json::Map<String, Value>>();
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -759,7 +961,7 @@ fn account_warmup_form_enforces_single_target_and_requires_account_id() {
             _ => None,
         })
         .collect();
-    assert!(texts.iter().any(|t| t == "Из Хранилища…"));
-    assert!(texts.iter().any(|t| t.contains("32-символьный ID записи")));
+    assert!(texts.iter().any(|t| t == "Выбрать аккаунт…"));
+    assert!(texts.iter().any(|t| t.contains("Выберите аккаунт.")));
     assert!(actions.plan.is_none());
 }

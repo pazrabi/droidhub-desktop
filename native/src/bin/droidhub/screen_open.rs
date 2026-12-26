@@ -163,7 +163,132 @@ impl Opening {
         !self.slots.is_empty()
     }
 }
+pub(super) fn open_label(count: usize) -> String {
+    if count == 0 {
+        return "Открыть экраны".into();
+    }
+    let noun = match (count % 100, count % 10) {
+        (11..=14, _) => "экранов",
+        (_, 1) => "экран",
+        (_, 2..=4) => "экрана",
+        _ => "экранов",
+    };
+    format!("Открыть {count} {noun}")
+}
+
 impl Park {
+    pub(super) fn choose_screens(&mut self, ui: &mut egui::Ui, allowed: bool) {
+        if self.error.is_some() {
+            ui.heading("Экраны");
+            ui.label("Не удалось получить список телефонов через ADB.");
+            if ui.button("Открыть диагностику").clicked() {
+                self.page = 6;
+            }
+            return;
+        }
+        if self.rows.is_empty() {
+            if self.updated.is_none() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Ищем телефоны…");
+                });
+            } else if super::viewer::Inspector::empty(ui) {
+                self.page = 0;
+            }
+            return;
+        }
+        let fresh = allowed
+            && self
+                .updated
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(5));
+        let names = self.organizer.as_ref().unwrap().phone_names(&self.rows);
+        let mut targets = Vec::new();
+        let mut pick = None;
+        let rows: Vec<_> = self.rows.iter().collect();
+        let keys = super::park_table::row_keys(ui, &rows);
+        super::chrome::toolbar(ui, |ui| {
+            ui.label(egui::RichText::new("Экраны").font(super::chrome::bold(ui, 19.)));
+        });
+        ui.add_space(8.);
+        egui::ScrollArea::vertical()
+            .id_salt("screen-picker")
+            .show(ui, |ui| {
+                for (row, key) in rows.iter().zip(&keys) {
+                    let Some(serial) = row["serial"].as_str() else {
+                        continue;
+                    };
+                    let tid = row["transport"].as_str().unwrap_or_default();
+                    let ready = valid(&self.rows, serial, tid) && !self.screens.active(serial, tid);
+                    if ready {
+                        targets.push((serial.to_owned(), tid.to_owned()));
+                    }
+                    ui.push_id(("pick-screen", key), |ui| {
+                        super::chrome::surface().show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            super::chrome::trailing(ui, |ui| {
+                                if ready {
+                                    if ui
+                                        .add_enabled(
+                                            fresh,
+                                            crate::chrome::primary_if(fresh, "Открыть экран"),
+                                        )
+                                        .clicked()
+                                    {
+                                        pick = Some(vec![(serial.to_owned(), tid.to_owned())]);
+                                    }
+                                } else {
+                                    ui.weak(match row["status"].as_str() {
+                                        Some("unauthorized") => "Разрешите отладку USB на телефоне",
+                                        Some("offline") => "Нет связи",
+                                        Some("reconnecting") => "Восстанавливаем связь…",
+                                        _ => "Проверьте подключение USB",
+                                    });
+                                }
+                                let name = names.get(serial).map(String::as_str).unwrap_or(serial);
+                                ui.with_layout(
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.add(
+                                            egui::Label::new(egui::RichText::new(name).strong())
+                                                .truncate(),
+                                        )
+                                        .on_hover_text(name);
+                                    },
+                                );
+                            });
+                        });
+                    });
+                    ui.add_space(6.);
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if (2..=3).contains(&targets.len()) {
+                        ui.push_id(("pick-all", &keys), |ui| {
+                            let label = if targets.len() == 2 && rows.len() == 2 {
+                                "Открыть оба экрана".to_string()
+                            } else {
+                                open_label(targets.len())
+                            };
+                            if ui.add_enabled(fresh, egui::Button::new(label)).clicked() {
+                                pick = Some(targets);
+                            }
+                        });
+                    }
+                    if !self.selected.is_empty()
+                        && fresh
+                        && ui.button("Групповое управление…").clicked()
+                    {
+                        self.advanced_screens = true;
+                    }
+                    if ui.button("К телефонам").clicked() {
+                        self.page = 0;
+                    }
+                });
+            });
+        if let Some(targets) = pick {
+            self.opening.embed(targets);
+        }
+    }
+
     pub(super) fn show_embedded(&mut self, ui: &mut egui::Ui) -> bool {
         let state = &mut self.opening;
         if !state.external.is_empty() {
@@ -179,7 +304,10 @@ impl Park {
                 let mut close = false;
                 ui.horizontal(|ui| {
                     state.restoring = ui
-                        .add_enabled(state.external.len() <= 3, egui::Button::new("Встроить"))
+                        .add_enabled(
+                            state.external.len() <= 3,
+                            egui::Button::new("Открыть внутри DroidHub"),
+                        )
                         .on_disabled_hover_text("Встроенный режим рассчитан на три телефона")
                         .clicked();
                     close = ui
@@ -230,7 +358,7 @@ impl Park {
             });
             if !blocked.is_empty() {
                 state.notify(format!(
-                    "Уже открыты или ожидают scrcpy: {}",
+                    "Уже открыты в отдельном окне или ждут открытия — {}",
                     blocked.join(", ")
                 ));
             }
@@ -241,11 +369,13 @@ impl Park {
             {
                 if since.elapsed() >= Duration::from_secs(5) {
                     state.leave();
-                    state.notify("Предпросмотр ещё удерживает экран. Повторите открытие.".into());
+                    state.notify(
+                        "Не удалось переключиться с миниатюры на экран. Попробуйте ещё раз.".into(),
+                    );
                     self.page = 0;
                 } else {
                     ui.spinner();
-                    ui.weak("Останавливаем предпросмотр…");
+                    ui.weak("Открываем экран…");
                     ui.ctx().request_repaint_after(Duration::from_millis(50));
                 }
                 return true;
@@ -257,17 +387,16 @@ impl Park {
             return true;
         }
         let org = self.organizer.as_ref().unwrap();
+        let phone_names = org.phone_names(&self.rows);
         let names: Vec<_> = state
             .slots
             .iter()
             .flat_map(|(targets, _)| targets.keys())
             .map(|serial| {
-                let alias = org.alias(serial);
-                if alias.is_empty() {
-                    serial.clone()
-                } else {
-                    alias
-                }
+                phone_names
+                    .get(serial)
+                    .cloned()
+                    .unwrap_or_else(|| serial.clone())
             })
             .collect();
         let mut close = false;
@@ -275,12 +404,21 @@ impl Park {
         super::chrome::toolbar(ui, |ui| {
             super::chrome::trailing(ui, |ui| {
                 close = ui
-                    .add(crate::chrome::destructive("Закрыть экраны"))
+                    .add(crate::chrome::destructive(if names.len() == 1 {
+                        "Закрыть экран"
+                    } else {
+                        "Закрыть все экраны"
+                    }))
                     .clicked();
                 external = ui
                     .add_enabled(
                         self.tools.paths.scrcpy.is_some(),
-                        egui::Button::new("Отдельные окна").frame(false),
+                        egui::Button::new(if names.len() == 1 {
+                            "В отдельном окне"
+                        } else {
+                            "В отдельных окнах"
+                        })
+                        .frame(false),
                     )
                     .on_disabled_hover_text("Укажите путь к scrcpy в настройках")
                     .clicked();
@@ -341,26 +479,42 @@ impl Park {
         let n = targets.len();
         let mut accept = false;
         let mut cancel = false;
-        let modal=crate::chrome::modal("screen-open").show(ctx,|ui|{
+        let modal = crate::chrome::modal("screen-open").show(ctx, |ui| {
             ui.set_max_width(440.);
             ui.label(egui::RichText::new("Открытие экранов").font(crate::chrome::bold(ui, 17.5)));
             ui.add_space(6.);
-            ui.label(format!("Доступно по USB: {n} устройств."));
-            ui.label("Во встроенном режиме можно открыть до 3 устройств бок о бок. Открыть все выбранные устройства в отдельных окнах?");
+            ui.label(format!("Готовых телефонов — {n}."));
+            ui.label(
+                "Вместе можно показать до трёх экранов. Открыть каждый телефон в отдельном окне?",
+            );
             self.opening.notice(ui);
-            let error=if !current {Some("Подключения изменились. Выберите телефоны заново.")}
-                else if self.tools.paths.scrcpy.is_none(){Some("scrcpy не найден. Проверьте путь в настройках.")}
-                else if !self.screens.fits(&targets){Some("Лимит открытых окон — 20. Уменьшите выбор или закройте лишние окна.")}
-                else {None};
-            if let Some(text)=error {ui.colored_label(crate::chrome::colors().error,text);}
+            let error = if !current {
+                Some("Подключения изменились. Выберите телефоны заново.")
+            } else if self.tools.paths.scrcpy.is_none() {
+                Some("scrcpy не найден. Проверьте путь в настройках.")
+            } else if !self.screens.fits(&targets) {
+                Some("Лимит открытых окон — 20. Уменьшите выбор или закройте лишние окна.")
+            } else {
+                None
+            };
+            if let Some(text) = error {
+                ui.colored_label(crate::chrome::colors().error, text);
+            }
             ui.add_space(8.);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
-                accept=ui.add_enabled(error.is_none(),crate::chrome::primary_if(error.is_none(),"Да, открыть в отдельных окнах")).clicked();
-                cancel=ui.button("Нет, изменить выбор").clicked();
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                accept = ui
+                    .add_enabled(
+                        error.is_none(),
+                        crate::chrome::primary_if(error.is_none(), "Открыть отдельные окна"),
+                    )
+                    .clicked();
+                cancel = ui.button("Изменить выбор").clicked();
             });
         });
         if cancel || modal.should_close() {
-            self.opening.notify(format!("Выбрано {n} устройств. Выберите до 3 устройств для встроенного режима или откройте их в отдельных окнах."));
+            self.opening.notify(format!(
+                "Выбрано телефонов — {n}. Для просмотра рядом оставьте до трёх."
+            ));
         } else if accept {
             for (s, t) in &targets {
                 self.screens.enqueue(s, t, &self.tools.paths);
@@ -557,7 +711,7 @@ fn park_single_screen_uses_highlighted_row_and_rejects_retargeted_click() {
         let labels = frame(park, vec![]);
         let pos = labels
             .iter()
-            .find(|(t, _)| t == "Экран телефона")
+            .find(|(t, _)| t.starts_with("Экран · "))
             .unwrap()
             .1
             + egui::vec2(6., 6.);

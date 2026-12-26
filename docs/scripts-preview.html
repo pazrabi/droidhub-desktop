@@ -1,0 +1,1362 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DroidHub · Телефоны, инструменты и настройки</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;background:transparent}
+#dh{
+ color-scheme:light dark;
+ --paper:light-dark(#f6f6f6,#101010);--side:light-dark(#fbfbfb,#141414);
+ --pane:light-dark(#fff,#1a1a1a);--inset:light-dark(#eee,#0c0c0c);
+ --button:light-dark(#f5f5f5,#242424);--hover:light-dark(#ededed,#282828);
+ --on:light-dark(#e6e6e6,#333);--line:light-dark(#ddd,#303030);
+ --ink:light-dark(#181818,#eee);--pale:light-dark(#626262,#aaa);
+ --dim:light-dark(#717171,#999);--red:light-dark(#ae382e,#ff897e);
+ --warning-bg:light-dark(#ffefed,#372422);--action:light-dark(#1a1a1a,#efefef);
+ --soft:light-dark(#dedede,#393939);
+ --font:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Arial,sans-serif;
+ font:14px/1.4 var(--font);color:var(--ink);font-variant-numeric:tabular-nums;
+ max-width:1260px;margin:auto;container:dh / inline-size;
+}
+#dh[data-scheme=dark]{color-scheme:dark}#dh[data-scheme=light]{color-scheme:light}
+#dh *{min-width:0}#dh [hidden]{display:none!important}
+#dh h1,#dh h2,#dh h3,#dh p{margin:0;line-height:1.35}
+#dh h1{font-size:21px;font-weight:650;letter-spacing:-.5px}
+#dh h2{font-size:16px;font-weight:620;letter-spacing:-.25px}
+#dh h3{font-size:14px;font-weight:600}
+#dh p{line-height:1.5}#dh strong{font-weight:600}
+#dh svg{width:16px;height:16px;flex-shrink:0;display:block}
+#dh button,#dh input,#dh select{font:inherit;color:inherit;line-height:1.3}
+#dh button,#dh select{cursor:pointer}
+#dh button,#dh .control{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:32px;padding:6px 11px;background:var(--button);border:1px solid var(--line);border-radius:7px;font-size:13px;font-weight:500}
+#dh button:hover:enabled{background:var(--hover)}#dh button:disabled{opacity:.5;cursor:default}
+#dh .primary{background:var(--action);color:var(--paper);border-color:transparent;font-weight:600}
+#dh .primary:hover:enabled{background:color-mix(in srgb,var(--action) 88%,var(--paper))}
+#dh .quiet{background:transparent;color:var(--pale);border-color:transparent}
+#dh .plain{background:transparent;border-color:transparent}
+#dh .danger{color:var(--red);border-color:color-mix(in srgb,var(--red) 40%,transparent);background:var(--warning-bg)}
+#dh .mini{padding:5px 8px;min-height:28px;font-size:12px}
+#dh :focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+#dh .sub{color:var(--pale);font-size:12.5px;font-weight:400}
+#dh .err{color:var(--red)}#dh .num{font-variant-numeric:tabular-nums}
+#dh .flex,#dh .spread,#dh .actions,#dh .tools,#dh .line{display:flex;align-items:center;gap:8px}
+#dh .spread{justify-content:space-between}#dh .actions,#dh .tools{flex-wrap:wrap}
+#dh .actions{gap:7px}#dh .stack{display:grid;align-content:start;gap:13px}
+#dh .shell{background:var(--paper);border-radius:12px;overflow:hidden;border:1px solid var(--line);display:grid;grid-template-columns:172px minmax(0,1fr);grid-template-rows:1fr auto;min-height:506px}
+#dh aside{padding:15px 10px 12px;display:flex;flex-direction:column;gap:5px;border-right:1px solid var(--line);background:var(--side)}
+#dh .logo{gap:8px;display:flex;align-items:center;margin:0 6px 16px;font-size:17px;font-weight:650;letter-spacing:-.5px}
+#dh .logo img{width:24px;height:24px;border-radius:6px}
+#dh .links{display:flex;flex-direction:column;gap:4px}
+#dh .nav{border:0;justify-content:start;padding:9px 10px;font-size:14px;gap:10px;color:var(--pale);background:none;width:100%}
+#dh .nav.active{font-weight:600;background:var(--on);color:var(--ink)}
+#dh .nav small{margin-left:auto;background:var(--button);border-radius:8px;font-size:11px;padding:1px 6px;min-width:17px}
+#dh .nav .ping{width:6px;height:6px;background:var(--red);border-radius:50%;margin-left:auto}
+#dh .lower{margin-top:auto;padding-top:10px;border-top:1px solid var(--line)}
+#dh main{padding:20px 22px 14px;display:flex;flex-direction:column;gap:16px}
+#dh header{display:flex;align-items:center;gap:12px;justify-content:space-between;flex-wrap:wrap}
+#dh .tools{justify-content:space-between;gap:10px}
+#dh .tabs{display:flex;flex-wrap:wrap;gap:2px;padding:3px;border:1px solid var(--line);border-radius:8px;background:var(--inset)}
+#dh .tabs button{border:0;background:transparent;min-height:26px;font-size:13px;padding:5px 11px;color:var(--pale);border-radius:5px}
+#dh .tabs button[aria-pressed=true]{color:var(--ink);background:var(--on);font-weight:600}
+#dh .tabs span{font-size:12px;color:var(--pale)}
+#dh .legend{color:var(--pale);font-size:12px;display:grid;align-items:center;gap:14px;padding:0 17px 7px}
+#dh .legend,#dh .entry{grid-template-columns:minmax(150px,1.12fr) minmax(142px,.98fr) minmax(185px,1.22fr) 16px}
+#dh .list,#dh .panel{border:1px solid var(--line);border-radius:10px;background:var(--pane)}
+#dh .list{overflow:hidden}#dh .panel{padding:16px}
+#dh article+article,#dh .divider{border-top:1px solid var(--line)}
+#dh .entry{display:grid;align-items:center;gap:14px;text-align:left;background:transparent;width:100%;border:0;border-radius:0;padding:var(--row-space,17px) 16px;font-size:14px}
+#dh .entry:focus-visible{outline-offset:-3px}
+#dh .entry>svg{color:var(--pale)}
+#dh .who,#dh .state,#dh .progress{display:flex;flex-direction:column;align-items:flex-start;gap:5px;line-height:1.38}
+#dh .who b{font-size:14.5px;font-weight:600;letter-spacing:-.15px}
+#dh .who .sub{overflow-wrap:anywhere}
+#dh .status{font-size:13px;line-height:1.4;font-weight:550;display:flex;align-items:center;gap:6px}
+#dh .status svg{width:15px;height:15px}
+#dh .state .sub{font-size:12.5px}
+#dh .progress{font-size:13px;font-weight:500;gap:7px;width:100%;max-width:205px;padding-right:10px}
+#dh .ticks{display:flex;width:100%;height:8px;gap:2px}
+#dh .ticks i{display:block;background:var(--soft);border-radius:1.6px;flex:1}
+#dh .ticks i.filled{background:var(--ink)}
+#dh .ticks i.current{background:var(--dim)}
+#dh .ticks.continuous{height:5px;gap:0;border-radius:4px;overflow:hidden;background:var(--soft)}
+#dh .ticks.continuous i{flex:none}
+#dh .help{margin-top:auto;padding:12px 0 0;display:flex;align-items:flex-start;gap:7px;color:var(--pale);font-size:12.5px}
+#dh .help svg{margin-top:1px}
+#dh .bottom{display:flex;align-items:center;gap:12px;padding:8px 13px;background:var(--side);border-top:1px solid var(--line);font-size:12px;color:var(--pale);grid-column:1/-1}
+#dh .bottom span:last-child{margin-left:auto}
+#dh .lab{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:12px;color:var(--ink);font-size:13px}
+#dh .lab .actions{gap:5px}#dh .lab .sub{display:flex;align-items:center;gap:6px}
+#dh .lab .reset{padding:5px 7px}
+#dh .lab{color-scheme:light dark}
+#dh .lab .sub,#dh .lab .reset{color:light-dark(#5d5d5d,#b3b3b3)}
+#dh .lab button:not(.reset){background:light-dark(#f4f4f4,#242424);color:light-dark(#202020,#efefef);border-color:light-dark(#ddd,#363636)}
+#dh .lab button:hover{background:light-dark(#e9e9e9,#343434)}
+#dh .events{display:grid;gap:0}
+#dh .event{display:grid;grid-template-columns:122px minmax(0,1fr);gap:10px;align-items:start;padding:10px 0}
+#dh .event+.event{border-top:1px solid var(--line)}
+#dh .event time{font-size:12px;color:var(--pale)}
+#dh .notice{border-left:2px solid var(--dim);padding:3px 12px;line-height:1.5;font-size:13px}
+#dh .form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+#dh label{display:grid;gap:6px;font-size:13px;font-weight:550}
+#dh label select,#dh label input{width:100%;height:36px;border-radius:6px;background:var(--inset);color:var(--ink);border:1px solid var(--line);padding:5px 9px;font-weight:400}
+#dh .form .wide{grid-column:1/-1}
+#dh .check{display:flex;gap:9px;align-items:flex-start;font-weight:400}
+#dh .check input{width:16px;height:16px;flex-shrink:0;margin:1px 0;accent-color:var(--ink)}
+#dh .confirm{display:grid;gap:12px;background:var(--button);padding:14px;border:1px solid var(--line);border-radius:8px}
+#dh .blank{text-align:center;padding:42px 12px;display:grid;justify-items:center;gap:10px}
+#dh .blank>svg{width:30px;height:30px;color:var(--pale)}
+#dh .phones{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+#dh .device{display:grid;gap:12px;align-content:start}
+#dh .device .preview{margin:0 auto;width:138px;aspect-ratio:9/16;border-radius:19px;border:4px solid var(--on);background:var(--inset);color:var(--pale);display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:12px;position:relative;padding:14px;font-size:12px}
+#dh .device .preview:before{content:"";position:absolute;top:7px;background:var(--soft);border-radius:8px;width:26px;height:4px}
+#dh .device .preview>svg{width:23px;height:23px}
+#dh .device .actions{justify-content:center}
+#dh .dock svg{background:#ffffff20;width:23px;height:23px;padding:4px;border-radius:50%}
+#dh .historyTitle{display:flex;flex-wrap:wrap;gap:5px 10px;align-items:center}
+#dh .showcase{display:grid;gap:12px}
+#dh .sr{position:absolute;overflow:hidden;width:1px;height:1px;clip-path:inset(50%)}
+#dh .dates{display:grid;grid-template-columns:repeat(15,minmax(0,1fr));gap:4px;max-width:530px}
+#dh .dates button{min-height:29px;font-size:12px;padding:3px 1px;border-radius:4px}
+#dh .dates button[aria-pressed=true]{border:1px solid var(--ink);box-shadow:inset 0 0 0 1px var(--ink)}
+#dh .dates .recorded{background:var(--on);color:var(--ink)}
+#dh .dates .recorded:hover{background:var(--soft)}
+#dh .dates button:disabled{opacity:.64;color:var(--pale);border:0}
+#dh .hint{display:grid;gap:6px}
+#dh .history-view{padding:6px 16px}
+#dh .pair{display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:space-between}
+#dh .tight{font-size:13px}
+#dh .filter{padding:5px 8px;border:1px solid var(--line);border-radius:6px;font-size:13px;background:var(--pane)}
+@container dh (max-width:960px){
+ #dh .shell{grid-template-columns:minmax(0,1fr);min-height:0}
+ #dh aside{flex-direction:row;align-items:center;gap:12px;padding:10px 14px;border-right:0;border-bottom:1px solid var(--line)}
+ #dh .logo{margin:0 8px 0 0;font-size:16px}
+ #dh .links{flex-direction:row;flex-wrap:wrap}#dh .nav{padding:8px;width:auto;font-size:13px;gap:6px}
+ #dh .lower{border:0;margin:0 0 0 auto;padding:0}
+ #dh main{padding:16px;min-height:428px}
+ #dh .progress{padding-right:4px}
+ #dh .legend,#dh .entry{grid-template-columns:1.08fr 1fr 1.32fr 16px;gap:12px}
+}
+@container dh (max-width:620px){
+ #dh aside{flex-wrap:wrap;gap:7px;padding:9px 10px}
+ #dh .logo{font-size:15px}#dh .logo img{height:22px;width:22px}
+ #dh .lower .nav span,#dh .nav .ping{display:none}
+ #dh .lower{order:1}#dh .links{order:2;width:100%;justify-content:space-between;gap:3px}
+ #dh .nav{padding:7px 8px}#dh main{padding:14px 12px;gap:13px;min-height:0}
+ #dh .dates{grid-template-columns:repeat(10,minmax(0,1fr))}#dh .legend{display:none}#dh .entry{grid-template-columns:1fr 16px;gap:10px;padding:13px}
+ #dh .entry>svg{grid-column:2;grid-row:1/4;align-self:center}
+ #dh .state{grid-area:2/1;display:flex;flex-direction:row;align-items:center;flex-wrap:wrap;gap:3px 7px}
+ #dh .progress{grid-column:1;display:grid;grid-template-columns:auto minmax(50px,1fr);align-items:center;max-width:none;gap:10px}
+ #dh .who{flex-direction:row;gap:4px 8px;align-items:baseline;flex-wrap:wrap}
+ #dh .form,#dh .phones{grid-template-columns:1fr}
+ #dh .event{grid-template-columns:1fr;gap:4px}#dh .panel{padding:13px}
+ #dh .bottom{font-size:11px}#dh .lab{justify-content:center}#dh .lab .actions{justify-content:center}
+ #dh .lab .reset{padding:5px}#dh .tools{gap:7px}#dh .tabs button{padding:5px 9px}
+ #dh h1{font-size:19px}
+}
+@container dh (max-width:355px){#dh .dates{grid-template-columns:repeat(7,minmax(0,1fr))}#dh .nav{padding:7px 6px}#dh .links svg{display:none}#dh .primary{padding:7px 9px}#dh .tools .sub{font-size:12px}}
+@media (pointer:coarse){#dh button,#dh .tabs button,#dh .nav,#dh .mini,#dh select{min-height:42px}#dh label input:not([type=checkbox]){font-size:16px}}
+#dh{--go:light-dark(#117a55,#65d8a4);--glass1:radial-gradient(ellipse at 115% 10%,#a1b7bb,transparent 58%),radial-gradient(ellipse at 5% 90%,#446080,transparent 70%),#172033;--glass0:radial-gradient(ellipse at 100% 5%,#f0d7b8,transparent 60%),radial-gradient(ellipse at 0% 95%,#aba1cd,transparent 70%),#736189}
+#dh .workspace.opened .shell{display:none}
+#dh .manager{container:win / inline-size;border:1px solid var(--line);border-radius:13px;overflow:hidden;background:var(--paper);display:flex;flex-direction:column}
+#dh .winbar{display:flex;align-items:center;justify-content:space-between;gap:4px;padding:8px 13px;background:var(--side);border-bottom:1px solid var(--line);flex-wrap:wrap}
+#dh .winbar button{padding:5px 8px;color:var(--ink)}
+#dh .winbar .go-back{font-weight:550}
+#dh .winbar .needs-help{color:var(--red);font-size:12px}
+#dh .winbar .needs-help:hover{background:var(--warning-bg)}
+#dh .winbar .switch{margin-left:auto}
+#dh .switch{gap:4px}#dh .switch button{padding:5px 6px}
+#dh .win-body{display:flex;flex-direction:column;gap:20px;padding:22px 24px 20px;flex:1}
+#dh .identity{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+#dh .name h1{font-size:22px;letter-spacing:-.55px;line-height:1.28}
+#dh .name .sub{display:flex;flex-wrap:wrap;align-items:center;gap:3px 6px;font-size:13px;margin-top:5px}
+#dh .identity .name{flex:1}
+#dh .name .phone-name{font-weight:550;color:var(--ink)}
+#dh .name .account{display:inline-flex;align-items:center;gap:4px;padding-left:11px;border-left:1px solid var(--soft);margin-left:6px;line-height:1.1}
+#dh .account svg{width:14px;height:14px}
+#dh .observe{margin-left:auto;padding:8px 13px;gap:8px}
+#dh .observe[aria-pressed=true]{background:var(--on);border-color:var(--dim)}
+#dh .phone-icon{position:relative;width:28px;height:51px;flex:none;margin:0 2px;background:var(--glass1);border:2px solid #111;border-radius:6px;box-shadow:0 0 0 1px #636363,inset 0 0 0 1px #ffffff18}
+#dh .phone-icon.white,#dh .handset.white{background:var(--glass0);border-color:#e2e2e2}
+#dh .phone-icon:before,#dh .handset:before{content:"";position:absolute;top:2px;left:50%;transform:translateX(-50%);width:3px;height:3px;border-radius:9px;background:#1a1b20;z-index:2}
+#dh .phone-icon:after{position:absolute;content:"";bottom:2px;background:#ffffffa8;width:10px;height:1.5px;border-radius:3px;left:50%;transform:translateX(-50%)}
+#dh .split{display:grid;grid-template-columns:1fr;gap:23px}
+#dh .split.observing{grid-template-columns:1fr 180px}
+#dh .work{display:flex;flex-direction:column;gap:17px}
+#dh .run-panel{border:1px solid var(--line);background:var(--pane);border-radius:10px;padding:16px 18px 12px;display:grid;gap:12px}
+#dh .run-panel .pair .sub{font-size:13px}
+#dh .run-panel h2{gap:10px;font-size:16px}
+#dh .run-panel h2 svg{width:17px;height:17px}
+#dh .run-panel.wait h2 svg,#dh .run-panel.done h2 svg{color:var(--go)}
+#dh .run-panel.help h2,#dh .run-panel.help .next{color:var(--red)}
+#dh .run-panel .progress{display:block;width:100%;padding:0;max-width:none}
+#dh .run-panel .ticks{height:13px;gap:3px}
+#dh .run-panel .ticks i{border-radius:2px}
+#dh .run-panel .ticks .current{background:var(--go)}
+#dh .run-panel .ticks.continuous{height:6px}
+#dh .run-panel .signal{display:inline-flex;width:8px;height:8px;margin:0 3px;border-radius:50%;background:var(--go);box-shadow:0 0 0 4px color-mix(in srgb,var(--go) 14%,transparent)}
+#dh .run-panel .next{display:flex;align-items:center;min-height:27px;font-size:13px;color:var(--pale)}
+#dh .schedule button:hover{color:var(--ink)}
+#dh .schedule button{min-height:27px;padding:4px}
+#dh .schedule button svg{width:14px;height:14px}
+#dh .activity{display:grid;gap:12px}
+#dh .activity>.pair{border-bottom:1px solid var(--line);gap:4px 14px;padding:0 0 1px;min-height:37px}
+#dh .sections{display:flex;gap:21px}
+#dh .sections button{background:transparent;border:0;border-bottom:2px solid transparent;padding:8px 0 10px;border-radius:0;color:var(--pale);font-size:14px;position:relative;bottom:-2px}
+#dh .sections button[aria-pressed=true]{color:var(--ink);font-weight:600;border-color:var(--ink)}
+#dh .sections button:hover{color:var(--ink);background:transparent}
+#dh .step{display:grid;grid-template-columns:48px 18px 1fr;align-items:center;gap:10px;position:relative;font-size:13.5px;line-height:1.45;min-height:34px;padding:4px 0;color:var(--pale)}
+#dh .step time{font-size:12px;color:var(--pale)}
+#dh .step i{justify-self:center;display:grid;place-items:center;position:relative;background:var(--paper);border-radius:50%;width:18px;height:18px;z-index:1}
+#dh .step svg{width:14px;height:14px;stroke-width:2}
+#dh .step+.step:before{position:absolute;content:"";left:66.5px;top:-50%;height:100%;width:1px;background:var(--soft)}
+#dh .current i:before{content:"";border-radius:50%;height:7px;width:7px;background:var(--go);box-shadow:0 0 0 3px color-mix(in srgb,var(--go) 14%,transparent)}
+#dh .step.current,#dh .step:last-child{color:var(--ink);font-weight:550}
+#dh .step.fault i{color:var(--red)}
+#dh .win-actions{border-top:1px solid var(--line);background:var(--side);padding:14px 24px;min-height:63px}
+#dh .win-actions button{min-height:35px}
+#dh .win-actions .halt{margin-left:auto}
+#dh .win-actions .halt:hover{color:var(--red);background:var(--warning-bg)}
+#dh .settings{padding-top:2px;gap:10px}
+#dh .settings label{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+#dh .settings input{width:114px}
+#dh .dates{grid-template-columns:repeat(10,minmax(0,1fr));max-width:none}
+#dh .dates button.recorded{border:0}
+#dh .dates button:disabled{opacity:1;color:var(--dim)}
+#dh .dates button.recorded[aria-pressed=true]{background:var(--ink);color:var(--paper)}
+#dh .dates .in-session:disabled{color:var(--go);opacity:1;background:color-mix(in srgb,var(--go) 13%,transparent)}
+#dh .history-view button.event{width:100%;border:0;background:transparent;text-align:left;border-radius:0;padding:11px 1px;font-weight:400;display:grid;grid-template-columns:114px 1fr 16px}
+#dh .history-view button.event+.event{border-top:1px solid var(--line)}
+#dh .history-view button.event:hover{background:var(--hover)}
+#dh .event>svg{color:var(--pale);align-self:center}
+#dh .lab .filter{background:light-dark(#f4f4f4,#242424);color:light-dark(#202020,#efefef);border-color:light-dark(#ddd,#363636);font-size:12px;height:28px}
+#dh .lab .actions{gap:5px}
+#dh .lab .reset{padding:5px 3px}
+#dh .monitor{margin:0;display:grid;gap:10px;align-content:center;justify-items:center}
+#dh .monitor .sub{text-align:center;font-size:12px}
+#dh .handset{margin:auto;position:relative;overflow:hidden;width:155px;height:310px;display:flex;flex-direction:column;color:#fff;isolation:isolate;border:4px solid #090909;border-radius:20px;box-shadow:0 0 0 1px #737373,0px 4px 13px #0001;background:var(--glass1);font:10px/1.35 Arial,sans-serif}
+#dh .handset:before{width:6px;height:6px;top:5px}
+#dh .os-top{z-index:1;display:flex;justify-content:space-between;align-items:center;font-size:8px;padding:5px 10px 0;font-weight:600}
+#dh .os-top span{display:flex;align-items:center;gap:4px}
+#dh .os-top i{width:8px;height:4px;border-radius:1px;background:currentColor}
+#dh .os-top svg{width:9px;height:9px;stroke-width:3}
+#dh .handset .gesture{position:absolute;bottom:3px;left:33%;width:34%;height:2px;border-radius:5px;background:currentColor;opacity:.7}
+#dh .handset .cover{display:flex;align-items:center;flex-direction:column;padding:45px 0;font-size:12px;gap:4px}
+#dh .handset .cover b{font-size:31px;letter-spacing:-1px;font-weight:400}
+#dh .handset .dock{display:flex;gap:11px;position:absolute;bottom:21px}
+#dh .handset.light{color:#202124;background:#fff}
+#dh .map,#dh .map>svg{position:absolute;inset:0;width:100%;height:100%}
+#dh .map-search{position:absolute;inset:22px 7px auto;display:flex;align-items:center;gap:5px;background:#fff;border-radius:15px;box-shadow:0 2px 6px #0002;padding:6px 6px 6px 8px;font-size:10px}
+#dh .map-search svg{width:12px;height:12px}
+#dh .map-search i{font-style:normal;color:#fff;border-radius:50%;display:grid;place-items:center;width:15px;height:15px;background:#3f7a6c;margin-left:auto}
+#dh .location{width:24px;height:24px;display:grid;place-items:center;position:absolute;bottom:46px;right:9px;border-radius:8px;box-shadow:0 1px 5px #0002;background:#fff;color:#3d6fd0}
+#dh .map-tabs{position:absolute;display:flex;align-items:center;justify-content:space-around;inset:auto 0 0;padding:9px 0 14px;color:#434d58;background:#fff;border-radius:11px 11px 0 0}
+#dh .map-tabs svg{width:13px;height:13px}
+#dh .profile{display:grid;justify-items:center;gap:13px;padding:19px 6px;color:#243651}
+#dh .profile>svg{width:37px;height:37px;padding:8px;background:#e4edfa;border-radius:50%}
+#dh .profile span{border-top:1px solid #dfe3ea;padding:8px 0 0;width:100%}
+#dh .phones.single{grid-template-columns:1fr}
+#dh .device{justify-items:center;gap:15px}
+#dh .device>.pair{width:100%}
+#dh .device .preview{height:310px;width:155px}
+#dh .entry[aria-current=true]{background:var(--on)}
+@container dh (min-width:1100px){
+ #dh .workspace.opened{display:grid;grid-template-columns:minmax(0,.84fr) minmax(0,1.16fr);gap:14px;align-items:start}
+ #dh .workspace.opened .shell{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr auto;min-height:0}
+ #dh .opened aside{padding:12px;flex-direction:row;align-items:center;border:0;border-bottom:1px solid var(--line);gap:7px}
+ #dh .opened .links{flex-direction:row}
+ #dh .opened .logo{margin:0 auto 0 0;font-size:15px}
+ #dh .opened .lower{margin:0;padding:0;border:0}
+ #dh .opened .lower span,#dh .opened .links svg,#dh .opened .legend{display:none}
+ #dh .opened .nav{font-size:13px;padding:7px}
+ #dh .opened main{padding:15px;gap:14px}
+ #dh .opened .entry{grid-template-columns:1fr 1fr 16px;gap:6px 10px;padding:14px}
+ #dh .opened .entry .who{grid-column:1/3;flex-direction:row;flex-wrap:wrap;gap:4px 8px;align-items:baseline}
+ #dh .opened .entry>svg{grid-column:3;grid-row:1/3}
+ #dh .opened .entry .state{gap:2px}
+ #dh .opened .help{padding-top:2px}
+ #dh .opened .entry .progress{align-self:center}
+}
+@container win (max-width:605px){
+ #dh .win-body{padding:18px 16px}
+ #dh .win-actions{padding:12px 16px}
+ #dh .identity{gap:10px}
+ #dh .split.observing{grid-template-columns:1fr;gap:15px}
+ #dh .name h1{font-size:20px}
+ #dh .observe{padding:7px 10px}
+}
+@container win (max-width:459px){
+ #dh .winbar{padding:6px 7px}
+ #dh .winbar button{padding:6px}
+ #dh .winbar .needs-help{order:1;width:100%;justify-content:start;padding:4px 6px}
+ #dh .win-body{padding:16px 13px 12px;gap:15px}
+ #dh .name h1{font-size:18px}
+ #dh .name .sub{font-size:12px;gap:5px}
+ #dh .name .account{margin:0;padding-left:6px}
+ #dh .identity .observe{margin:2px 0 0;width:100%}
+ #dh .name .account{border:0;padding:0}
+ #dh .run-panel{padding:13px 12px 10px;gap:9px}
+ #dh .run-panel .ticks{gap:2px;height:10px}
+ #dh .run-panel .pair{gap:4px}
+ #dh .run-panel .next{font-size:12.5px}
+ #dh .work{gap:10px}
+ #dh .win-actions{gap:5px;padding:10px 12px}
+ #dh .win-actions button{flex-grow:1;padding:7px}
+ #dh .step{font-size:13px}
+ #dh .dates{grid-template-columns:repeat(6,minmax(0,1fr))}
+ #dh .sections{gap:15px}#dh .sections button{font-size:13px}
+ #dh .activity>.pair .sub{font-size:11.5px}
+}
+@container dh (max-width:575px){
+ #dh .history-view button.event{grid-template-columns:1fr 16px}
+ #dh .event>svg{grid-column:2;grid-row:1/3}
+ #dh .lab{gap:6px 15px}
+}
+@media (pointer:coarse){
+ #dh .dates{grid-template-columns:repeat(auto-fit,minmax(43px,1fr))}
+ #dh .dates button,#dh .winbar button,#dh .schedule button,#dh .win-actions button,#dh .lab select,#dh .lab button,#dh .sections button{min-height:44px}
+ #dh .schedule button,#dh .switch button{min-width:44px}
+}
+/* Everyday workspace, utilities and application preferences */
+#dh .lower{display:grid;gap:4px}
+#dh .shell{grid-template-rows:minmax(0,1fr) auto}
+#dh .shell .lower .nav{gap:9px}
+#dh .shell .nav span{overflow-wrap:anywhere}
+#dh .shell .lower .nav span{display:inline}
+#dh .option,#dh .faq,#dh .phone-link,#dh .data-row{
+ display:flex;align-items:center;text-align:left;justify-content:flex-start;gap:13px;
+ border:0;border-radius:0;padding:12px 16px;width:100%;font-size:14px;background:none;
+ min-height:54px;font-weight:500;line-height:1.35
+}
+#dh .option:focus-visible,#dh .faq:focus-visible,#dh .phone-link:focus-visible{outline-offset:-3px}
+#dh .option+.option,#dh .data-row+.data-row{border-top:1px solid var(--line)}
+#dh .option>.caption{flex:1;overflow-wrap:anywhere}
+#dh .option>.value{font-size:13px;text-align:right}
+#dh .option>svg,#dh .phone-link>svg,#dh .faq>svg{color:var(--dim);width:15px;height:15px}
+#dh .option>.glyph{width:26px;height:26px;flex-shrink:0;display:grid;place-items:center;color:var(--ink)}
+#dh .option>.glyph svg{width:19px;height:19px;stroke-width:1.65}
+#dh button.option:hover .glyph{color:var(--ink)}
+#dh .faq{justify-content:space-between}
+#dh .data-row{min-height:0;padding:13px 15px;justify-content:space-between;font-size:13px}
+#dh .data-row>span:last-child{text-align:right;overflow-wrap:anywhere}
+#dh .pref-group{display:grid;gap:8px}
+#dh .pref-group h3{margin:2px 0 0 2px;color:var(--pale);font-size:12px;font-weight:500}
+#dh .config-select{min-width:132px;background:var(--button);padding:6px 9px}
+#dh .flip{padding:2px 3px;border:0;height:22px;min-height:0;width:38px;flex-shrink:0;border-radius:20px;justify-content:flex-start;background:light-dark(#bbb,#555)}
+#dh .flip>i{background:#fff;box-shadow:0 1px 3px #0002;width:16px;height:16px;border-radius:50%}
+#dh .flip[aria-checked=true]{justify-content:flex-end;background:light-dark(#288459,#21835b)}
+#dh .flip:hover{background:#888}
+#dh .flip[aria-checked=true]:hover{background:#259465}
+#dh .option .tabs{margin-left:auto}
+#dh main[data-page=preferences]>.tabs{align-self:flex-start}
+#dh .caption,.name h1,.name .sub,.historyTitle,.pstatus,.confirm,.data-row,.hint{overflow-wrap:anywhere}
+#dh .about{display:grid;gap:6px;justify-items:center;padding:30px}
+#dh .about img{height:55px;width:55px;border-radius:12px;margin-bottom:7px}
+#dh .note{font-size:13px;color:var(--pale)}#dh .note svg{color:var(--go)}
+#dh .up{padding:5px 6px;min-height:30px;margin-left:-5px;color:var(--ink)}
+#dh .pname,#dh .pstatus{display:grid;gap:4px}
+#dh .pstatus{margin-left:auto;text-align:right;justify-items:end;font-size:13px}
+#dh .pname b{font-weight:600}
+#dh .phone-link{padding:16px 17px}
+#dh .phone-link .phone-icon{height:43px;width:23px}
+#dh .phone-link[aria-expanded=true]{background:var(--button)}
+#dh .ok-dot{width:7px;height:7px;border-radius:50%;background:var(--go);flex-shrink:0}
+#dh .explain{padding:12px 17px 17px;font-size:13px}
+#dh .explain .data-row{padding:7px 0 9px}
+#dh .explain .data-row+.data-row{border:0}
+#dh .explain.stack{gap:4px}
+#dh .explain .actions,#dh .explain .confirm,#dh .explain p+div{margin-top:9px}
+#dh .record .explain{padding-top:0}
+#dh .overflow svg{stroke-width:3.3}
+#dh .device{gap:12px}
+#dh .device .actions{gap:5px}
+#dh .device .actions button{padding:6px 9px}
+#dh .device .screenkeys button{display:grid;gap:4px;justify-items:center;border:0;background:transparent;color:var(--pale);font-size:12px}
+#dh .device .screenkeys button:hover{background:var(--hover);color:var(--ink)}
+#dh .device .screenkeys svg{width:17px;height:17px;color:var(--ink)}
+#dh .recent-screen{display:grid;justify-items:center;gap:11px;padding:20px 10px 0}
+#dh .recent-screen div{display:grid;gap:10px;width:100%;padding:11px;font-size:10px;border-radius:9px;background:#1a2138e0;color:white}
+#dh .recent-screen strong{font-size:18px}
+#dh .recent-screen b{font-size:12px}
+#dh .find{max-width:180px}
+#dh kbd{font:13px var(--font);padding:3px 7px;border-radius:4px;background:var(--soft)}
+#dh[data-scale=large] :is(.option,.entry,.faq,.phone-link,.nav,.data-row,.pref-group h3,.sub,.status,.help,.progress,.tabs button,.who b,.sections button,.step,.tight,.explain,.btn,.panel label,.filter){font-size:15.5px}
+#dh[data-scale=large] h1{font-size:23px}
+#dh[data-scale=large] h2{font-size:18px}
+@container dh (min-width:681px) and (max-width:960px){
+ #dh .shell{grid-template-columns:154px minmax(0,1fr);min-height:510px}
+ #dh .shell aside{padding:15px 9px 10px;display:flex;flex-direction:column;align-items:stretch;gap:5px;border-right:1px solid var(--line);border-bottom:0}
+ #dh .shell .logo{margin:1px 5px 16px;gap:8px}
+ #dh .shell .links{flex-direction:column;gap:4px}
+ #dh .shell .nav{padding:10px 9px;gap:9px;width:100%}
+ #dh[data-scale=large] .shell{grid-template-columns:176px minmax(0,1fr)}
+ #dh[data-scale=large] .shell .nav{gap:7px;padding-inline:7px}
+ #dh .shell .lower{margin:auto 0 0;padding-top:10px;border-top:1px solid var(--line)}
+ #dh .shell main{padding:17px 16px 14px;min-height:0}
+ #dh .shell .legend,#dh .shell .entry{grid-template-columns:1fr .87fr 1.15fr 13px;gap:10px}
+ #dh .shell .entry{padding:14px 12px}
+ #dh .shell .legend{padding:0 13px 7px}
+ #dh .activity .pair{justify-content:space-between}
+ #dh .shell .panel.device{padding:12px 10px}
+}
+@container dh (min-width:1100px){
+ #dh .opened .shell .logo{font-size:0;gap:0;flex-shrink:0}
+ #dh .opened .shell .links{flex:1;justify-content:space-evenly}
+ #dh .opened .shell .links .nav{width:auto;padding-inline:5px}
+ #dh .opened .shell .lower{flex-shrink:0}
+ #dh .opened .shell .lower{display:flex;width:auto;gap:1px}
+ #dh .opened .shell .lower .nav{padding:7px 5px}
+ #dh .opened .shell .lower .nav span{display:none}
+}
+@container dh (max-width:680px){
+ #dh .shell{display:flex;flex-direction:column}
+ #dh .shell aside{display:contents}
+ #dh .shell .logo{display:none}
+ #dh .shell .links,#dh .shell .lower{display:flex;width:100%;flex-direction:row;align-items:center;background:var(--side);margin:0;gap:3px;padding:8px 11px;justify-content:space-around;flex-wrap:wrap}
+ #dh .shell .links{order:0;border-bottom:1px solid var(--line)}
+ #dh .shell .lower{order:2;border-top:1px solid var(--line)}
+ #dh .shell main{order:1;min-height:0}
+ #dh .shell .bottom{order:3}
+ #dh .shell .nav,#dh .shell .lower .nav{padding:8px 10px;gap:6px}
+}
+@container dh (max-width:522px){
+ #dh .option{gap:8px;padding:10px 11px;min-height:52px}
+ #dh .option .glyph{width:20px}
+ #dh .option .glyph svg{width:17px;height:17px}
+ #dh .option .value{font-size:12px}
+ #dh .shell .nav,#dh .shell .lower .nav{padding:8px 7px;font-size:12.5px}
+ #dh .option:has(.tabs),#dh .option:has(select){flex-wrap:wrap}
+ #dh .option .tabs{margin:3px auto 1px 0}
+ #dh .option .tabs button{padding:6px 8px}
+ #dh main[data-page=preferences]>.tabs{display:grid;grid-template-columns:repeat(2,1fr);align-self:stretch}
+ #dh .phone-link{padding:12px;gap:10px}
+ #dh .pstatus .flex{gap:6px}
+ #dh .pstatus{font-size:12.5px}
+ #dh .pref-group{gap:6px}
+ #dh .winbar .nav svg{display:block}
+ #dh .config-select{min-width:122px}
+}
+@container dh (max-width:425px){
+ #dh .shell .logo,#dh .shell .nav>svg{display:none}
+ #dh .shell .links,#dh .shell .lower{padding:8px 4px;gap:0}
+ #dh .option:has(.value){display:grid;grid-template-columns:23px 1fr 16px;gap:3px 9px;padding:12px}
+ #dh .option:has(.value) .glyph{grid-row:1/3}
+ #dh .option:has(.value) .value{text-align:left;grid-column:2}
+ #dh .option:has(.value)>svg{grid-column:3;grid-row:1/3}
+ #dh .option .tabs{flex:1 0 100%;justify-content:space-around}
+ #dh .phone-link{display:grid;grid-template-columns:25px 1fr 16px}
+ #dh .phone-link .phone-icon{grid-row:1/3}
+ #dh .phone-link .pstatus{grid-column:2;margin:0;text-align:left;justify-items:start}
+ #dh .phone-link>svg{grid-area:1/3/3/4}
+ #dh .phone-link .pname{display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+ #dh .shell .lower .nav{padding:8px 6px}
+ #dh .option:has(select) .caption{flex-basis:40%}
+ #dh .option .config-select{min-width:0;width:100%}
+ #dh .data-row{flex-wrap:wrap;gap:4px 10px}
+}
+@container dh (max-width:520px){
+ #dh .shell .links .nav>svg{display:none}
+ #dh .shell .links .nav{padding-inline:6px}
+}
+@container dh (max-width:385px){
+ #dh[data-scale=large] .shell .links{display:grid;grid-template-columns:1fr 1fr}
+ #dh[data-scale=large] .shell .links .nav{width:100%;justify-content:center}
+}
+@media (pointer:coarse){
+ #dh .option .flip{min-height:0;height:26px;width:43px}
+ #dh .option .flip i{height:20px;width:20px}
+ #dh .option .flip:before{content:"";position:absolute;inset:-9px -2px}
+ #dh .option .flip{position:relative}
+ #dh .up,#dh .nav,#dh .overflow,#dh .screenkeys button{min-width:44px;min-height:44px}
+}
+</style>
+</head>
+<body>
+<div id="dh" lang="ru" data-start="network">
+  <div class="workspace">
+  <div class="shell">
+    <aside><div class="logo"><img alt="" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAIo0lEQVR4nM1XWW9bxxX+Zrn38vKSlESRlGTttiUr3lLDW5EWyVvfiqRFgD71F/UXFOh7URQIkLYPRYAidhrHu4VGtrxqX6mFO3nJu8wUM5eXouy8t/NADoczc7bvfOcM8D8epDchBFJKGIZJC6NjN1LpwV8bnN3mjI8TSpxTR9Qp+dOXqWUJCaI+QzQDEe6Egf+wVq/9/WB/94nveyKW1VMgXsjlR6YnJqf+IgRuB2EIIQSgNhK1jfRp2/2W7827WkVTdS7arO43DAOUkAebGyu/LR0f7cUySXxnvjA2PzN7/nWtVoWE8CjllBBCT4ymPSUiC98XHq3HI7ZQLUkpRChCQUDMzMAANtdX5g6Ke+96V5imxS5evrbRajXHCEFAKTP1+a6344lyBJHKuSfCiRLQ83+fB7peiOdqn5ChJyV40naKyy8WJz2vE2oLc/nC7SDwx4UMAxBqCn1R/2WRxSIUXStlZKGUiFaiufpHhY28Jzzep+8WYRCEwVi+MHpb/aUVcFKZz4MwENrjfVbEblQKeb4Py7IQCqHXqcZFH/jUugj1Ht/39Zl+L8S4ULEPQl8kndTnaomrD8b4z6SQlEjCY7276NQXU0px8+e/xPzCR1h89gRvXj5H4HlgnGnXhmEIZhhYuHAR167fwuvXy3j6+IE+q+OmBHcVISBcBCFllF3tKQCQvAiDE7TH7tMaU+RyBcwvXNSWX778MQYGB7G2+g5HxaJOt/zYKCZnzmJ6ehahCDE3v4D1tVUcHRa1EnFIeuBU93Ka7ylACKwojqdTPOk4sBI2nHQGlUopShtKkB8eRW4wizvffoOAAldu3gKnJpqtOoSI3JxOZ+AHPtpuC+1WM5IfadLFDIw+DyAd5aSE8ho3DKQzA7CTjgYeYxyNRgPCD0AJQycZ4N2De6gc19DhFA8ff4Obc9fQpDaIEDA4BeMcpmHBsmyVZajXqgh8r8s5GtYDPQU0SIWEJAQJO4lUOgPDtMAoA2VUR6Z2UIJIMuzII7xaWkIim4IjBzFZdzGyt4vFd+uYunAZxsgUajBAKdPkowxP2I42otmow3WVNxQmIsvpCVIlAhGxH+cchsHBDAbLsIAQKBUkHpd/xA//+CeC/RZyo2OQhoRFBKbyo6j4Anfu3kVl+R4K9FjH1UgkYHAG0zS1RxQ+RBgqYorSEl0PqJRRWnntDg4PD1CrVzE1PYuhwRza8LDhb2F/6QCWTXD2xkcYmp9C6dEqJtKjQCGLxZ0NfHnlAr6vlbATVlG5/y0Sg5MwR84Cpo3GcRGbm2uoVSvIpAdgWBak6FNAyrALHpWSDPvFXVTKJYyenUZFNlBe24HDbZizI3CuDCE7PozrX17DSJiBJBSF0haa5TfIbrVRXXGxfNiEt/kc04U9UGcIq7t7CLwObCfVS21VqU5AqEEhQRlDOpWGZZpotBpYWX6BhGkjN5CH7TgwXI7GsyL2Nz2M/2IEN3//Ka4fH+GPf36Lu0v7OC434LMkhvMGmq0U1ssldPYOkbBTyAxmYRiW5hTl7TjTeOSBiN1UlnDGIE0LGc4xOTCDlkohTVZM4RQ0pOjIFn6sv0L24XdgrzdQe/sIVdGET7jOAsoUhkwM50dg20nUqlUQysE56wmPWZZrDHQ5QC0GQQDTsjA/fxW3PvlUk8n9+9+hUi4jMZTE0KUCkpfO4N2Tl/jT13/AXyttfDY1hN/dOI97xy2srVfRqbvI5XK4/clnyBVG8OjB93j18gU6nY42JKpboj8EUpG5Zr0z42cwMTmFqZlzGjRD2WGcm1/Ay7VlODMpnfvemgXrSCDhEfgJCwcygTOrVQReC5MTaVR3KGbmLyKbL6BarWL+wiXYtoOt7Q0U9/aiutGNAY8xEEoJkzNMz57DwOAQyuUSGKNouS3tmXQqg6AkIUsdVA7XMfzxNDgzMHPUwNyQgzs7JRDDxKhitdSgylwcHhS11UEQYiA7DEIZjg4O4IVBr3fgURpGfN1sNvDvu//C+bkFjIye0e0HMzhCLwDpCFgWh5HNodNqoqNYsNZE3fVQNjmszKCOd10xpQjhhAEq5Qo834MQIYp7u1hdea35WDHtqTSEahZ0ORWoN2p4+vgHjI9HYVCsGPgBmOIsX4JJCcdwEBQ7aFc8HBMGylPg3EQr7iMoQ6vVBuM+6tUqNjdXsbezBUIpUqkMZBgqvu/LAiGERiWlcJw02m0X6+vvcHx8gJmz88gXRmFZCQ1QRc0KQPV6C37HhweJSqOJoawNRonmE8WkntfG4fY+NtZX0GjUNQYSCVvjTBMfRNDPhPW4FKoan0w6Oo3cVhMvlp5h9MwEJiamkUoPwHVb2N5cw+FhUVc8habDoyLytSompmZ1GBr1GrY2V7G/v6trQCYzpKkd3RZTyRFC1HoKhCLcBchVojKDQHc7pmGCpRg6Xlu7r1I6xtyFS9jaWEW5fKyV1AVMFRRCsbO9jmazjvGJGbx9u4yO68K2UzqlT1IvonxCVF0QxRMPBMETQtmvJGSgOte4yVTeSFAbBjfQ7rhY+s9TcMZ1HJWCUcsNJBJJTT71Wg3Pny/q/en0oC5AivlONapAQCjhYRA+6VXDVqv5NWOM9lrpvqHqt0KtslgJTjopXd8VoKIaqpoUqteSThopJ42k7egz/Q+Q+GaFHyXLdZt/6ynQaNSfQcpXnHEuQtU6d7vcPoVUI6JLNGOnNTxpoHX/wLnqBbqx7gntdtBh6DHlFinfNOq1p11HRyOZdMbzhbFt13UR+L6nHyXdh0ncpp3qg99/HXWpHD9xQEbFRnCDmypchwd7067b3DylgBp20pnKZnNfAeS6SrkYNH2m9J5bHwy19wO9ol/KIyo1hZSLldLRb1y3udFnCk4NSil1UplbVsL+ghF6gzI6KUFsSJUjUc8glaS4fY+t/0AjBVDpCSG2RRg8bXfaXzUbtYdCPzj/j8Z/AUwdkysegUOWAAAAAElFTkSuQmCC">DroidHub</div>
+      <nav class="links" aria-label="Разделы"></nav><div class="lower"></div>
+    </aside>
+    <main id="view"></main>
+    <div class="bottom"></div>
+  </div>
+  <section class="manager" aria-label="Управление скриптом" hidden></section>
+  </div>
+  <div class="lab" aria-label="Управление примером"></div>
+  <div class="sr" role="status" aria-live="polite"></div>
+</div>
+<script>
+(()=>{
+'use strict';
+const app=document.getElementById('dh'), view=app.querySelector('#view');
+const manager=app.querySelector('.manager');
+const paths={
+ tools:'M3 8h18v12H3ZM8 8V5a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v3M3 13q9 3 18 0M12 13v3',
+ preferences:'M9 4l1-2h4l1 2 2 1 2-.3 2 3.4-1.6 1.8v4.2l1.6 1.8-2 3.4-2-.3-2 1-1 2h-4l-1-2-2-1-2 .3-2-3.4 1.6-1.8V9.9L3 8.1l2-3.4L7 5ZM15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0Z',
+ help:'M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 0 1 19 0ZM9.1 9a3 3 0 1 1 4.2 2.8c-1 .4-1.3 1-1.3 2.2m0 3v.1',
+ devices:'M6 3H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h7M5 6h1M11 3h7a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM14 18h1',
+ network:'M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 0 1 19 0ZM2.5 12h19M12 2.5c5.4 4.7 5.4 14.3 0 19-5.4-4.7-5.4-14.3 0-19Z',
+ vault:'M6 10h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2ZM7 10V7a5 5 0 0 1 10 0v3M12 14v3',
+ archive:'M3 4h18v5H3Zm2 5v11h14V9M10 13h4',
+ sliders:'M3 6h3m4 0h11M3 12h10m4 0h4M3 18h4m4 0h10M6 4h4v4H6Zm7 6h4v4h-4Zm-6 6h4v4H7Z',
+ display:'M3 4h18v13H3ZM8 21h8M12 17v4',
+ hub:'M3 4h18v6H3ZM3 14h18v6H3ZM6 7h1m-1 10h1',
+ report:'M6 3h8l5 5v13H5V3Zm8 0v6h5M9 13h6m-6 4h4',
+ download:'M4 16v4h16v-4M12 3v12m-5-5 5 5 5-5',
+ home:'M3 10 12 3l9 7v11h-7v-7h-4v7H3Z',recent:'M4 4h16v16H4Z',more:'M5 12h.2M12 12h.2M19 12h.2',
+ appearance:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 3v18',
+ keyboard:'M2 5h20v14H2ZM6 9h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M6 12h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M8 15h8',
+
+ prev:'M15 5l-7 7 7 7',next:'M9 5l7 7-7 7',
+ user:'M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0Zm-12 13a8 7 0 0 1 16 0',
+ eye:'M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z',
+ edit:'m4 16 12-12a2.8 2.8 0 0 1 4 4L8 20l-5 1ZM14 6l4 4',
+ wifi:'M2 8a16 16 0 0 1 20 0M5 12a11 11 0 0 1 14 0M8 16a6 6 0 0 1 8 0M12 20h.1',
+ search:'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0ZM16 16l5 5',
+ map:'M5 8a7 7 0 1 1 14 0c0 5-7 13-7 13S5 13 5 8ZM14 8a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z',
+ phones:'M5 2h3a2 2 0 012 2v5H3V4a2 2 0 012-2ZM16 2h3a2 2 0 012 2v5h-7V4a2 2 0 012-2ZM3 14h7v5a2 2 0 01-2 2H5a2 2 0 01-2-2ZM14 14h7v5a2 2 0 01-2 2h-3a2 2 0 01-2-2Z',
+ scripts:'M6 3.5 20 12 6 20.5Z', screens:'M8 3h8a2 2 0 012 2v14a2 2 0 01-2 2H8a2 2 0 01-2-2V5a2 2 0 012-2ZM11 18h2',
+ plus:'M12 5v14M5 12h14',arrow:'m9 6 6 6-6 6',down:'m6 9 6 6 6-6',back:'M19 12H5m6-6-6 6 6 6',
+ history:'M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l3 2',
+ clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l3 2',stop:'M5 5h14v14H5Z',
+ warn:'M12 8v5m0 3.2v.1M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 0 1 19 0Z',
+ check:'m4 12 5 5L20 6',pause:'M8 5v14M16 5v14',play:'M5 4l14 8-14 8Z',
+ close:'M6 6l12 12M6 18 18 6',info:'M12 11v5m0-9v.1M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Z',
+ cable:'M5 3v4m5-4v4M3 7h9v2a4.5 4.5 0 0 1-9 0ZM7.5 14v2a5 5 0 0 0 10 0v-3m-2.5-6h5v6h-5ZM17.5 4v3',
+ live:'M2 12h5l3-8 4 16 3-8h5',calendar:'M4 5h16v16H4ZM4 10h16M8 3v4m8-4v4',
+ sun:'M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1',
+ moon:'M21 14a9.5 9.5 0 0 1-11-11 9.5 9.5 0 1 0 11 11Z',
+ reset:'M4 11a8 8 0 1 1 2 6M4 5v6h6',refresh:'M4 9a8 8 0 0 1 14-3l2 3M20 3v6h-6M20 15a8 8 0 0 1-14 3l-2-3m0 6v-6h6',
+ camera:'M4 7h4l2-3h4l2 3h4a1 1 0 0 1 1 1v11H3V8a1 1 0 0 1 1-1ZM15 13a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z'
+};
+const ico=name=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name]}"/></svg>`;
+const btn=(a,t,i='',cls='',attrs='')=>`<button type="button" class="${cls}" data-a="${a}" ${attrs}>${i?ico(i):''}${t}</button>`;
+const phones=['Белый','Чёрный'],models=['Pixel 8','Galaxy A12'];
+const day=1440, base=Date.UTC(2026,11,26), stamp=n=>new Date(base+n*60000);
+const date=n=>stamp(n).toLocaleDateString('ru-RU',{day:'numeric',month:'short',timeZone:'UTC'}).replace(/\.$/,'');
+const hour=n=>stamp(n).toISOString().slice(11,16);
+const floor=n=>Math.floor(n/day);
+const dateTime=n=>date(n)+' · '+hour(n);
+const word=(n,one,two,many)=>n%100>=11&&n%100<=14?many:n%10===1?one:[2,3,4].includes(n%10)?two:many;
+const days=n=>word(n,'день','дня','дней');
+let now,online,plans,events,nextId,page,selected,mode,limit,phoneChoice,creator,confirm,theme;
+let inspectDay=null,filterPhone=-1,historyId=null,watching=false,pane='today',editing=false;
+function log(p,event,at=now){events.unshift({id:p.id,name:p.name,phone:p.phone,at,event})}
+function openControl(id){
+ selected=id;watching=false;pane='today';inspectDay=null;confirm=null;editing=false;
+}
+const primaryPages={phones:'Телефоны',scripts:'Скрипты',screens:'Экраны',network:'Сеть'};
+const toolsPages=['tools','devices','vault','health','backup','extras','report','hub','gateway','migrate'];
+const pages=[...Object.keys(primaryPages),'preferences','help',...toolsPages];
+const startAt=pages.includes(location.hash.slice(1))?location.hash.slice(1):app.dataset.start;
+const accounts=['Запасной','Семейный','Личный','Рабочий'];
+const originals=accounts.slice();
+let config,other,screenState,phoneMenu,network,accountTab,editingEntry,pendingExit,proxies;
+function resetTools(){
+ config={theme:'auto',login:false,landing:'phones',scale:'normal',monitor:false,keys:true,adb:'',scrcpy:''};
+ screenState=['home','home'];phoneMenu=null;
+ network=phones.map((_,i)=>({checked:i?null:712,proxy:null}));
+ accounts.splice(0,accounts.length,...originals);proxies=['Основной'];
+ editingEntry=null;pendingExit=null;accountTab='accounts';
+ other={tab:'basic',detail:null,action:null,notice:'',origin:null,saved:-258,query:'',previous:'phones'};
+ delete app.dataset.scheme;delete app.dataset.scale;theme=undefined;
+}
+function reset(){
+ resetTools();
+ now=12*60;online=[true,true];page='scripts';mode='all';phoneChoice=-1;
+ limit=6;creator=null;nextId=4;events=[];filterPhone=-1;historyId=null;
+ plans=[
+ {id:1,phone:0,name:'Прогрев Google',goal:15,done:6,due:day+590,account:'Личный',slot:590},
+ {id:2,phone:1,name:'Прогрев Google',goal:30,done:8,due:680,account:'Рабочий',slot:680,started:716,until:728},
+ {id:3,phone:1,name:'Диагностика телефона',goal:0,done:0,due:718}
+ ];
+ for(const p of plans.filter(p=>p.goal)){
+   p.sessions=[];
+   for(let i=1;i<=p.done;i++){
+     const at=p.due-day*(p.done-i+1)+12;
+     log(p,`День ${i} выполнен`,at);p.sessions.push(at);
+   }
+ }
+ log(plans[1],'Начался день 9',716);
+ log(plans[2],'Диагностика в очереди',718);
+ events.sort((a,b)=>b.at-a.at);
+ openControl(2);
+ watching=true;
+}
+reset();
+
+const active=()=>plans.filter(p=>!p.ended);
+const running=p=>p.until!=null;
+const upcoming=p=>p.due>now;
+const pretty=n=>[0,1].includes(floor(n)-floor(now))?((floor(n)===floor(now)?'Сегодня':'Завтра')+' после '+hour(n)):dateTime(n);
+const byId=id=>plans.find(p=>p.id===id);
+const duration=p=>p.goal?12:5;
+const elapsed=p=>running(p)?duration(p)-(p.until-now):p.left!=null?duration(p)-p.left:0;
+const inOrder=(a,b)=>Number(b.left!=null)-Number(a.left!=null)||a.due-b.due||a.id-b.id;
+const ordered=()=>active().sort((a,b)=>state(a).rank-state(b).rank||inOrder(a,b));
+function dispatch(){
+ for(const p of active().sort(inOrder)){
+   if(p.paused||running(p)||upcoming(p)||!online[p.phone]||active().some(q=>q.phone===p.phone&&running(q)))continue;
+   if(p.left!=null){
+     p.breaks??=[];
+     p.breaks.push([elapsed(p),now+p.left-duration(p)]);
+     p.until=now+p.left;delete p.left;
+     log(p,'Продолжаем с сохранённого шага');
+   }else{
+     p.started=now;p.until=now+duration(p);p.breaks=[];
+     log(p,p.goal?`Начался день ${p.done+1}`:'Проверка началась');
+   }
+ }
+}
+function advance(amount){
+ const end=now+amount;
+ dispatch();
+ while(now<end){
+   now=Math.min(end,...active().filter(p=>!p.paused&&online[p.phone]).map(p=>p.until??p.due).filter(t=>t>now));
+   for(const p of active()){
+     if(!running(p)||p.until>now)continue;
+     delete p.until; p.done++;
+     if(selected===p.id)watching=false;
+     if(!p.goal){p.ended=true;log(p,'Проверка завершена. Проблем не найдено');continue}
+     p.sessions.push(now);
+     if(p.done===p.goal){p.ended=true;log(p,`План выполнен · ${p.goal} ${days(p.goal)}`);continue}
+     log(p,`День ${p.done} выполнен`);
+     p.due=(floor(now)+1)*day+p.slot;
+     if(p.pauseAfter){p.paused=true;p.pauseAfter=false;log(p,'План на паузе после сеанса')}
+   }
+   dispatch();
+ }
+}
+function setCables(mask){
+ for(let i=0;i<phones.length;i++){
+   const connected=!!(mask&(1<<i));
+   if(connected===online[i])continue;
+   online[i]=connected;
+   network[i].checked=null;screenState[i]='home';
+   for(const p of active().filter(p=>p.phone===i)){
+     if(!connected&&running(p)){
+       p.left=p.until-now;delete p.until;
+       log(p,'Связь потеряна. Сеанс приостановлен');
+     }else log(p,connected?'Телефон снова на связи':'Телефон отключён');
+   }
+ }
+ dispatch();
+}
+const stages=p=>p.goal?[
+ [0,'Проверяет связь с телефоном','Телефон на связи'],
+ [1,'Проверяет аккаунт','Аккаунт проверен'],
+ [3,'Просматривает карту','Карта просмотрена'],
+ [8,'Возвращается на главный экран','Главный экран открыт'],
+ [10,'Сохраняет результат','Результат сохранён']
+]:[
+ [0,'Проверяет USB','Связь по USB есть'],
+ [1,'Проверяет Android','Android отвечает'],
+ [3,'Проверяет экран','Экран доступен']
+];
+const phase=p=>stages(p).findLastIndex(row=>row[0]<=elapsed(p));
+const currentStep=p=>stages(p)[phase(p)][1];
+function state(p){
+ if(p.ended)return {kind:'done',label:p.cancelled?(p.goal?'План завершён вручную':'Проверка отменена'):p.goal?'План выполнен':'Проверка завершена',icon:p.cancelled?'stop':'check'};
+ if(p.paused)return {kind:'pause',label:'На паузе',hint:'До возобновления',icon:'pause',rank:4};
+ if(running(p))return {kind:'run',label:p.goal?'Идёт день '+(p.done+1):'Выполняется',hint:p.pauseAfter?'Затем пауза':currentStep(p),icon:'live',rank:1};
+ if(!online[p.phone])return {kind:'help',label:'Телефон отключён',hint:upcoming(p)?'Нужен к '+dateTime(p.due):p.goal?`День ${p.done+1} ждёт подключения`:'Ждёт подключения по USB',icon:'warn',rank:0};
+ if(upcoming(p))return {kind:'wait',label:pretty(p.due),hint:p.sessions?.length&&floor(p.sessions.at(-1))===floor(now)?'На сегодня всё выполнено':'Следующий сеанс',icon:'clock',rank:3};
+ return {kind:'queue',label:'В очереди',hint:'Телефон занят',icon:'clock',rank:2};
+}
+function status(s){return `<span class="status ${s.kind==='help'?'err':''}">${ico(s.icon)}${s.label}</span>`}
+function progress(p,barOnly=false){
+ const total=p.goal||9, done=p.goal?p.done:p.done?9:Math.min(8,Math.floor(elapsed(p)*9/5));
+ const label=p.goal?`${done} из ${total} ${days(total)}`:`${done} из 9 проверок`;
+ const compact=total>30||!p.goal;
+ const blocks=compact?`<i class="filled" style="width:${100*done/total}%"></i>`:Array.from({length:total},(_,i)=>`<i class="${i<done?'filled':i===done&&running(p)?'current':''}"></i>`).join('');
+ return `<span class="progress">${barOnly?'':`<span>${label}</span>`}<span role="progressbar" aria-label="${label}" aria-valuenow="${done}" aria-valuemin="0" aria-valuemax="${total}" class="ticks ${compact?'continuous':''}">${blocks}</span></span>`;
+}
+function eventLog(items){
+ return `<div class="events">${items.map(e=>`<button class="event" data-a="open:${e.id}"><time>${dateTime(e.at)}</time><div><div class="historyTitle"><strong>${phones[e.phone]}</strong><span class="sub">${e.name}${byId(e.id)?.account?' · '+byId(e.id).account:''}</span></div><p class="tight">${e.event}</p></div>${ico("arrow")}</button>`).join('')}</div>`;
+}
+function displayPhone(i){
+ const p=active().find(t=>t.phone===i&&running(t));
+ const screen=p?.goal?phase(p):-1;
+ const top=`<div class="os-top">${hour(now)}<span>${ico('wifi')}<i></i></span></div>`;
+ let content=`<div class="cover"><b>${hour(now)}</b>${date(now)}<div class="dock">${ico('phones')+ico('clock')+ico('camera')}</div></div>`;
+ if(!p&&screenState[i]==='recent')content=`<div class="recent-screen"><b>Недавние</b><div>Часы<strong>${hour(now)}</strong></div><div>Календарь<strong>${date(now)}</strong></div></div>`;
+ if(screen===1)content=`<div class="profile"><b>Аккаунт Google</b>${ico('user')}<strong>${p.account}</strong><span>Личная информация</span><span>Данные и настройки</span><span>Безопасность</span></div>`;
+ if(screen===2)content=`<div class="map" aria-hidden="true">
+  <svg viewBox="0 0 170 330" preserveAspectRatio="xMidYMid slice" fill="none">
+   <path fill="#f1eee8" d="M0 0H170V330H0Z"/>
+   <path fill="#badfbc" d="M94 0v75l76 35V0ZM0 214l47 11 28 36-8 39H0ZM106 155l20 9 23 37-30 6-16-26Z"/>
+   <path stroke="#b4dbf2" stroke-width="16" d="M-10 45Q79 89 64 135T84 208 70 284 92 350"/>
+   <path stroke="#fff" stroke-width="3" d="M8 3 35 65m22-65L36 65 0 85m0 15 50 22-4 14-50-22m33-4L-8 191M0 208l54-121m58-10-28 60m57-37-22 52m52-22-65-29-12 26 79 32m-54-6 28 48m-26 5 5 54m49-35-89 16m54-32 19 90M0 165l45 25m-3 15 20-37m100 117-88 17"/>
+   <path stroke="#e0c895" stroke-width="6" d="M-10 144q74 18 105 13t85 20M-10 235q55-22 91-25l99-15"/>
+   <path stroke="#fff6c1" stroke-width="4" d="M-10 144q74 18 105 13t85 20M-10 235q55-22 91-25l99-15"/>
+   <g font-size="8" fill="#576967"><text x="110" y="80">Сквер</text><text x="93" y="227" transform="rotate(-9 93 227)">Садовая ул.</text><text x="15" y="257">Парк</text></g>
+   <g transform="translate(${79+(elapsed(p)-4)*6} 158)"><circle r="19" fill="#337be3" opacity=".18"/><circle r="5.5" fill="#3c7fef" stroke="white" stroke-width="2"/></g>
+  </svg>
+  <div class="map-search">${ico('search')}Поиск на карте <i>${p.account[0]}</i></div>
+  <span class="location">${ico('map')}</span>
+  <div class="map-tabs">${ico('map')+ico('history')+ico('user')}</div></div>`;
+ return `<div class="handset ${screen===2||screen===1?'light':''} ${i?'black':'white'}" role="img" aria-label="Экран телефона «${phones[i]}». ${screen===2?'Карта':screen===1?'Аккаунт':!p&&screenState[i]==='recent'?'Недавние':'Главный экран'}">${top}${content}<i class="gesture"></i></div>`;
+}
+function timeline(p){
+ const i=inspectDay!=null&&inspectDay<p.done?inspectDay:p.done-1;
+ const cells=Array.from({length:p.goal},(_,j)=>{
+   const completed=j<p.done,current=j===p.done&&running(p);
+   const attrs=`aria-label="День ${j+1}${completed?', выполнен':current?', идёт сейчас':''}" aria-pressed="${j===i}" ${!completed?'disabled':''}`;
+   return btn('inspect:'+j,String(j+1),'',completed?'recorded':current?'in-session':'',attrs);
+ }).join('');
+ const last=i<0?'Пока нет завершённых дней':`День ${i+1} выполнен · ${dateTime(p.sessions[i])}`;
+ return `<div class="stack"><div class="dates">${cells}</div><div class="pair"><span class="flex tight">${i>=0?ico('check'):''}${last}</span>${btn('history:'+p.id,'Вся история','history','quiet mini')}</div></div>`;
+}
+function stepLine(time,label,kind=''){
+ return `<div class="step ${kind}"><time>${time}</time><i>${kind==='current'?'':ico(kind==='fault'?'warn':kind==='pause'?'pause':'check')}</i><span>${label}</span></div>`;
+}
+function feed(p){
+ if(running(p)){
+   const current=phase(p);
+   const steps=stages(p).slice(0,current+1).map(([offset,inProgress,done],i)=>{
+     const shift=p.breaks?.findLast(([since])=>since<offset);
+     const at=(shift?shift[1]:p.started)+offset;
+     return stepLine(hour(at),i===current?inProgress:done,i===current?'current':'');
+   });
+   return `<div class="steps">${steps.slice(-3).join('')}</div>`;
+ }
+ const list=events.filter(e=>e.id===p.id).slice(0,3).reverse();
+ return `<div class="steps">${list.map(e=>stepLine(floor(e.at)===floor(now)?hour(e.at):date(e.at),e.event,/отключён|потеряна|прерван/.test(e.event)?'fault':/паузе|отменена|вручную/.test(e.event)?'pause':'')).join('')}</div>`;
+}
+function schedule(p){
+ if(p.ended)return p.cancelled?'Новых запусков не будет':p.goal?`Первый день — ${date(p.sessions[0])} · Последний — ${date(p.sessions.at(-1))}`:'Проблем не найдено';
+ if(!p.goal)return state(p).hint;
+ if(p.paused){
+   if(!online[p.phone])return 'Телефон отключён. После возврата кабеля пауза сохранится.';
+   if(p.left!=null)return 'После возобновления сеанс продолжится с сохранённого шага.';
+   return upcoming(p)?`После возобновления день ${p.done+1} начнётся ${pretty(p.due).toLowerCase()}.`:`После возобновления начнётся день ${p.done+1}.`;
+ }
+ if(!online[p.phone])return 'Проверьте кабель USB. DroidHub сам обнаружит телефон.';
+ if(p.pauseAfter)return 'После этого сеанса план встанет на паузу';
+ if(running(p)&&p.done+1===p.goal)return 'Последний сеанс плана';
+ if(!running(p)&&!upcoming(p)){
+   const busy=active().find(q=>q.phone===p.phone&&running(q));
+   return busy?`Сначала завершится «${busy.name}»`:'Ждёт освобождения телефона';
+ }
+ const earliest=running(p)?(floor(p.until)+1)*day+p.slot:p.due;
+ const when=pretty(earliest).toLowerCase();
+ return `<span class="schedule flex">${ico('clock')}<span>Следующий сеанс — ${when}</span>${btn('edit','','edit','quiet mini','aria-label="Изменить время запуска"')}</span>`;
+}
+function runPanel(p,s){
+ const completed=p.goal?`Выполнено ${p.done} ${days(p.done)}`:`${p.done?9:Math.floor(elapsed(p)*9/5)} из 9 проверок`;
+ const title=running(p)&&p.goal?`Идёт день ${p.done+1} из ${p.goal}`:s.kind==='wait'?(floor(p.sessions.at(-1))===floor(now)?'На сегодня всё выполнено':`Впереди день ${p.done+1}`):s.label;
+ const indicator=running(p)?'<i class="signal"></i>':ico(s.kind==='wait'?'check':s.icon);
+ const desc=p.goal?running(p)?completed:`${p.done} из ${p.goal} ${days(p.goal)}`:completed;
+ let hint=schedule(p);
+ if(!p.goal&&s.kind==='queue'){
+   const first=active().find(q=>q.phone===p.phone&&running(q));
+   if(first)hint=`Сначала завершится «${first.name}»${first.account?' · '+first.account:''}`;
+ }
+ if(!p.goal&&s.kind==='help')hint='Проверьте кабель USB. Телефон появится автоматически.';
+ return `<div class="run-panel ${s.kind}">
+ <div class="pair"><h2 class="flex">${indicator}${title}</h2><span class="sub">${desc}</span></div>
+ ${progress(p,true)}
+ <div class="next ${s.kind==='help'?'err':''}">${hint}</div>
+ </div>`;
+}
+function settings(p){
+ return `<form class="stack settings"><h3>Время ежедневного запуска</h3>
+ <label>Начинать не раньше<input type="time" required data-field="time" value="${hour(p.slot)}"></label>
+ <p class="sub">${running(p)?'Текущий сеанс продолжится. ':''}Если телефон занят, скрипт дождётся своей очереди.</p>
+ <div class="actions"><button type="submit" class="primary">Сохранить</button>${btn('back','Отмена')}</div></form>`;
+}
+function controlButtons(p){
+ if(p.ended)return btn('history:'+p.id,'История задания','history');
+ const canPause=p.goal&&(!running(p)||p.done+1<p.goal);
+ const pause=running(p)?btn('later:'+p.id,p.pauseAfter?'Отменить паузу':'Пауза после сеанса',p.pauseAfter?'play':'pause','primary'):btn('pause:'+p.id,p.paused?'Возобновить':'На паузу',p.paused?'play':'pause','primary');
+ const stop=!p.goal?'Отменить проверку':running(p)?'Остановить сеанс':'Завершить план';
+ return `${canPause?pause:''}${btn('ask:'+p.id,stop+'…','','quiet halt')}`;
+}
+function confirmation(p){
+ const action=!p.goal?'Отменить проверку':running(p)?'Остановить сеанс':'Завершить план';
+ const effect=!p.goal?'Результата проверки не будет.':running(p)?`День ${p.done+1} не засчитается. План останется на паузе, выполненные дни сохранятся.`:`Сохранится результат за ${p.done} ${days(p.done)}. Продолжить этот план будет нельзя.`;
+ return `<div role="group" class="confirm" aria-label="Подтверждение">
+   <h3>${action} на телефоне «${phones[p.phone]}»?</h3>
+   <p class="tight">${p.name}${p.account?' · '+p.account:''}. ${effect}</p>
+   <div class="actions">${btn('back','Вернуться')+btn('end:'+p.id,action,'','danger')}</div>
+ </div>`;
+}
+function controlWindow(p){
+ const s=state(p),list=ordered(),idx=list.indexOf(p);
+ if(!online[p.phone])watching=false;
+ const showScreen=online[p.phone]&&!p.ended;
+ const otherAlerts=list.filter(q=>q.id!==selected&&q.phone!==p.phone&&state(q).kind==='help');
+ const alertLink=otherAlerts.length?btn('open:'+otherAlerts[0].id,phones[otherAlerts[0].phone]+' · Нет связи','warn','quiet needs-help'):'';
+ const move=idx>=0&&list.length>1;
+ const daysView=pane==='days'&&p.goal;
+ const switcher=move?`<div class="flex switch">${btn('prev','','prev','quiet','aria-label="Предыдущий скрипт"')}<span class="sub">${idx+1} из ${list.length}</span>${btn('next','','next','quiet','aria-label="Следующий скрипт"')}</div>`:'';
+ const back=mode==='history'?'К истории':'Все скрипты';
+ const phone=`<span class="phone-name">${phones[p.phone]}</span><span>·</span><span>${models[p.phone]}</span>`;
+ const identity=`<div class="identity"><div class="phone-icon ${p.phone?'black':'white'}" aria-hidden="true"></div><div class="name"><h1 id="which-script">${p.name}</h1>
+   <div class="sub">${phone}${p.account?`<span class="account">${ico('user')}${p.account}</span>`:''}</div></div>
+   ${showScreen?btn('watch',watching?'Скрыть экран':'Наблюдать','eye','observe',`aria-pressed="${watching}"`):''}</div>`;
+ const liveLabel=running(p)?'Ход сеанса':'События';
+ const headline=`<div class="pair">
+   ${p.goal?`<div class="sections">${btn('pane:today',liveLabel,'','',`aria-pressed="${!daysView}"`)}${btn('pane:days','По дням','','',`aria-pressed="${!!daysView}"`)}</div>`:`<h3>${running(p)?'Ход проверки':'События'}</h3>`}
+   ${!daysView&&running(p)?`<span class="sub">${elapsed(p)} мин в работе</span>`:''}
+ </div>`;
+ const lower=editing?settings(p):confirm?confirmation(p):`<div class="activity">${headline}${daysView?timeline(p):feed(p)}</div>`;
+ const other=list.find(q=>q.phone===p.phone&&q.id!==selected&&running(q));
+ const caption=other?`Сейчас на экране «${other.name}»`:`${phones[p.phone]} · Только просмотр`;
+ const screen=watching&&showScreen?`<figure class="monitor">${displayPhone(p.phone)}<figcaption class="sub">${caption}</figcaption></figure>`:'';
+ return `<div class="winbar">
+  ${btn('return',back,'back','quiet go-back')}${alertLink}
+  ${switcher}</div>
+ <div class="win-body">
+ ${identity}
+ <div class="split ${screen?'observing':''}"><div class="work">${runPanel(p,s)}${lower}</div>${screen}</div>
+ </div>
+ ${editing||confirm?'':`<div class="win-actions actions">${controlButtons(p)}</div>`}`;
+}
+function entry(p){
+ const s=state(p);
+ return `<article>
+  <button type="button" class="entry" data-a="open:${p.id}" aria-current="${selected===p.id}">
+    <span class="who"><b>${phones[p.phone]}</b><span class="sub">${p.name}${p.account?' · '+p.account:''}</span></span>
+    ${progress(p)}
+    <span class="state">${status(s)}<span class="sub">${s.hint}</span></span>
+    ${ico('arrow')}
+  </button>
+ </article>`;
+}
+const alertCount=()=>active().filter(p=>state(p).kind==='help').length;
+function scripts(){
+ let items=ordered();
+ const n=alertCount(), total=items.length;
+ if(mode==='issues'&&!n)mode='all';
+ if(mode==='issues')items=items.filter(p=>state(p).kind==='help');
+ const showFilter=(total>4||filterPhone!==-1)&&mode==='all';
+ if(!showFilter)filterPhone=-1;
+ if(filterPhone!==-1)items=items.filter(p=>p.phone===filterPhone);
+ const filter=showFilter?`<select class="filter" data-field="filter" aria-label="По телефону"><option value="-1">Все телефоны</option>${phones.map((name,i)=>`<option value="${i}" ${i===filterPhone?'selected':''}>${name}</option>`).join('')}</select>`:'';
+ const tab=(v,title,num)=>btn('tab:'+v,`${title}${num===null?'':' <span>'+num+'</span>'}`,'','',`aria-pressed="${mode===v}"`);
+ const tabs=`<div class="tabs">${tab('all','Все',total)}${n?tab('issues','Нужна помощь',n):''}${tab('history','История',null)}</div>`;
+ const heading=`<header><h1>Мои скрипты</h1>${btn('new','Новый запуск','plus','primary')}</header><div class="tools">${tabs}${filter}</div>`;
+ if(mode==='history'){
+   const shown=events.filter(e=>historyId===null||e.id===historyId);
+   const p=byId(historyId);
+   return heading+`<div class="stack">${p?`<div class="pair"><h3>${phones[p.phone]} · ${p.name}${p.account?' · '+p.account:''}</h3>${btn('tab:history','Все события','close','mini')}</div>`:''}
+   <div class="list history-view">${shown.length?eventLog(shown.slice(0,limit)):'<div class="blank">Здесь появятся результаты запусков</div>'}</div>
+   ${shown.length>limit?btn('more','Показать ещё','','quiet'):''}</div>`;
+ }
+ const list=`<div><div class="legend"><span>Телефон и скрипт</span><span>Выполнено</span><span>Что происходит</span></div><div class="list">${items.map(entry).join('')}</div></div>`;
+ if(!items.length&&filterPhone!==-1)return heading+`<div class="panel blank"><h2>У этого телефона нет заданий</h2>${btn('tab:all','Показать все телефоны')}</div>`;
+ return heading+(!items.length?`<div class="panel blank">${ico('check')}<h2>Все задания завершены</h2><p class="sub">Результаты доступны в истории.</p>${btn('tab:history','Открыть историю')}</div>`:list)+
+ (items.some(p=>p.goal&&!p.paused)?`<div class="help">${ico('info')}<p>Для автозапуска оставьте DroidHub открытым и не переводите компьютер в сон.</p></div>`:'');
+}
+function newRun(){
+ const c=creator,p=c.phone,ready=online[p], multi=c.type===0;
+ const target=`«${phones[p]}» · ${multi?'Прогрев Google · '+c.account+' · '+c.length+' '+days(c.length):'Диагностика телефона'}`;
+ const used=active().find(t=>t.account===c.account);
+ const opts=(arr,v)=>arr.map((label,i)=>`<option value="${i}" ${i===v?'selected':''}>${label}</option>`).join('');
+ const option=(id,title,choices,v)=>`<label>${title}<select data-field="${id}">${opts(choices,v)}</select></label>`;
+ const busy=active().some(t=>t.phone===p&&running(t));
+ const cannot=!ready||multi&&(used||!c.account);
+ return `<header><div class="flex">${btn('cancel','Назад','back','quiet')}<h1>Новый запуск</h1></div></header>
+ <section class="panel stack">
+  <div class="form">
+   ${option('type','Скрипт',['Прогрев Google','Диагностика телефона'],c.type)}
+   ${option('phone','Телефон',phones.map((name,i)=>name+' · '+models[i]+(online[i]?'':' · отключён')),p)}
+   ${multi?option('account','Аккаунт из Хранилища',accounts,accounts.indexOf(c.account))+option('length','Длительность',[7,15,30].map(n=>n+' '+days(n)),[7,15,30].indexOf(c.length)):''}
+  </div>
+  ${multi?'<p class="sub">Один сеанс в день. Если телефон отключён, день не засчитается. Для продолжения оставьте приложение открытым и отключите сон компьютера.</p>':'<p class="sub">Разовая проверка подключения, экрана и состояния телефона.</p>'}
+  ${multi&&!c.account?`<div>${btn('page:vault','Добавить аккаунт','vault')}</div>`:!ready?`<p class="err">У «${phones[p]}» нет связи по USB. Проверьте кабель или выберите другой телефон.</p>`:multi&&used?`<p class="err">Этот аккаунт уже используется на телефоне «${phones[used.phone]}». Выберите другой.</p>`:busy?'<p class="notice">Телефон занят. Задание начнётся после текущего сеанса.</p>':''}
+  <label class="check"><input type="checkbox" data-field="consent" ${cannot?'disabled':''} ${c.consent?'checked':''}><span>Подтверждаю запуск на телефоне ${target}</span></label>
+  <div class="actions">${btn('start',busy?'Поставить в очередь':'Запустить','play','primary',cannot||!c.consent?'disabled':'')}${btn('cancel','Отмена','','quiet')}</div>
+ </section>`;
+}
+function openCreator(i){
+ openControl(null);
+ creator={phone:i>=0?i:online.findIndex(Boolean)===-1?0:online.findIndex(Boolean),type:0,account:accounts.find(a=>!active().some(t=>t.account===a))||accounts[0],length:15,consent:false};
+}
+function startJob(){
+ const c=creator;
+ if(!c||!c.consent||!online[c.phone]||(!c.type&&(!c.account||active().some(p=>p.account===c.account))))return;
+ const p={id:nextId++,phone:c.phone,name:c.type?'Диагностика телефона':'Прогрев Google',goal:c.type?0:c.length,account:c.type?null:c.account,done:0,due:now,sessions:[],slot:now%day};
+ plans.push(p);log(p,p.goal?'План создан':'Проверка добавлена');dispatch();
+ creator=null;page='scripts';mode='all';filterPhone=-1;openControl(p.id);
+}
+
+// Additional windows in this self-contained demo share the same two phones.
+const names={tools:'Инструменты',devices:'Список устройств',network:'Сеть',vault:'Хранилище',health:'Диагностика',backup:'Резервные копии',extras:'Сервер и стенд',report:'Отчёт для поддержки',preferences:'Настройки',help:'Справка',hub:'Сервер DroidHub',gateway:'Шлюз стенда',migrate:'Перенос данных'};
+const connected=()=>online.filter(Boolean).length;
+const onlineText=()=>connected()===2?phones.join(', '):connected()?phones[online.indexOf(false)]+' · Нет связи':'Нет связи по USB';
+const runOn=i=>active().find(t=>t.phone===i&&running(t));
+const symbol=icon=>`<span class="glyph">${ico(icon)}</span>`;
+const lineItem=(action,icon,label,summary='')=>btn(action,`${symbol(icon)}<span class="caption">${label}</span>${summary?`<span class="sub value">${summary}</span>`:''}${ico('arrow')}`,'','option');
+const group=html=>`<section class="list options">${html}</section>`;
+const item=(icon,text,right)=>`<div class="option">${symbol(icon)}<span class="caption">${text}</span>${right}</div>`;
+const flag=(field,text,icon)=>item(icon,text,btn('flip:'+field,'<i></i>','','flip',`role="switch" aria-label="${text}" aria-checked="${config[field]}"`));
+const pick=(field,title,values)=>`<select class="filter config-select" aria-label="${title}" data-field="${field}">${Object.entries(values).map(([v,t])=>`<option value="${v}" ${config[field]===v?'selected':''}>${t}</option>`).join('')}</select>`;
+const tabs=(action,options,chosen)=>`<div class="tabs">${Object.entries(options).map(([key,title])=>btn(action+':'+key,title,'','',`aria-pressed="${chosen===key}"`)).join('')}</div>`;
+const head=(title,extra='',back='')=>`<header><div class="flex">${back?btn(back,'','back','quiet up','aria-label="Назад"'):''}<h1>${title}</h1></div>${extra}</header>`;
+const toolHead=(extra='')=>head(names[page],extra,'up');
+const notice=()=>other.notice?`<p role="status" class="note flex">${ico('check')}${other.notice}</p>`:'';
+const labelTime=t=>floor(t)===floor(now)?'Сегодня, '+hour(t):floor(t)===floor(now)-1?'Вчера, '+hour(t):dateTime(t);
+const actionPanel=(title,hint,act,label,destructive=false)=>`<section class="confirm" role="group" aria-label="Подтверждение"><h3>${title}</h3><p class="tight">${hint}</p><div class="actions">${btn('dismiss','Отмена')}${btn(act,label,'',destructive?'danger':'primary')}</div></section>`;
+function toolList(){
+ const total=accounts.length;
+ return head(names.tools)+group(
+  lineItem('page:devices','devices',names.devices,onlineText())+
+  lineItem('page:vault','vault',names.vault,`${total} ${word(total,'аккаунт','аккаунта','аккаунтов')}`)+
+  lineItem('page:health','live',names.health,'Отчёт для поддержки')
+ )+group(lineItem('page:backup','archive',names.backup,labelTime(other.saved))+
+   lineItem('page:extras','hub',names.extras));
+}
+function preferences(){
+ const header=head('Настройки')+tabs('config',{basic:'Основные',keys:'Клавиши',extra:'Дополнительно',about:'О программе'},other.tab);
+ if(other.tab==='keys')return header+group(flag('keys','Сочетания клавиш','keyboard'))+
+   (config.keys?group([['Основные разделы','1–4'],['Инструменты','5'],['Настройки',',']].map(([label,key])=>`<div class="data-row"><span>${label}</span><kbd>⌘ ${key}</kbd></div>`).join('')):'');
+ if(other.tab==='extra')return header+group(flag('monitor','Запускать монитор USB при входе','cable'))+
+   '<p class="sub">Монитор сохраняет список USB-устройств на Mac и работает после закрытия окна.</p>'+
+   `<form class="panel stack" data-form="paths"><h3>Пути к программам</h3><div class="form">${['adb','scrcpy'].map(k=>`<label>${k==='adb'?'ADB':k}<input name="${k}" placeholder="Автоматически" autocomplete="off" value="${escaped(config[k])}" maxlength="160"></label>`).join('')}</div><div class="actions">${btn('defaults','Автопоиск')}<button class="primary" type="submit">Применить до выхода</button></div></form>${notice()}`;
+ if(other.tab==='about')return header+`<div class="panel about"><img alt="" src="${app.querySelector('.logo img').getAttribute('src')}"><h2>DroidHub Desktop</h2><p class="sub">Версия 1.1.7 · Макет для macOS</p></div>`+group(lineItem('page:help','help','Справка'));
+ return header+`<section class="pref-group"><h3>Запуск</h3>${group(
+   flag('login','Открывать при входе в систему','play')+
+   item('display','Начальный экран',pick('landing','Начальный экран',{phones:'Телефоны',last:'Последний раздел'}))
+ )}</section><section class="pref-group"><h3>Внешний вид</h3>${group(
+   item('appearance','Тема',tabs('scheme',{auto:'Как на Mac',light:'Светлая',dark:'Тёмная'},config.theme))+
+   item('sliders','Размер текста',pick('scale','Размер текста',{normal:'Обычный',large:'Крупный'}))
+ )}</section>`;
+}
+const escaped=value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+function phoneRows(detail,mode){
+ return group(phones.map((name,i)=>{
+  const net=mode==='network',checked=network[i].checked,open=other.detail===i;
+  const title=!online[i]?'Нет связи по USB':net?checked===null?'Ещё не проверяли':'Интернет доступен':mode==='health'?'Телефон отвечает':runOn(i)?.name||'Готов к работе';
+  const status=online[i]&&net&&checked!==null?`<span class="sub">${labelTime(checked)}</span>`:'';
+  return `<article class="phone-row">
+   <button class="phone-link" data-a="detail:${i}" aria-expanded="${open}">
+    <span class="phone-icon ${i?'black':'white'}"></span><span class="pname"><b>${name}</b><span class="sub">${models[i]}</span></span>
+    <span class="pstatus"><span class="flex ${online[i]?'':'err'}">${!online[i]?ico('warn'):net&&checked===null?'':`<i class="ok-dot"></i>`}${title}</span>${status}</span>
+    ${ico(open?'down':'arrow')}
+   </button>
+   ${open?`<div class="explain stack">${!online[i]?`<p>Проверьте кабель USB и разблокируйте телефон. DroidHub увидит его автоматически.</p><div>${btn('tips:connect','Если телефон не появился','help')}</div>`:detail(i)}</div>`:''}</article>`;
+ }).join(''));
+}
+const rows=arr=>arr.map(([k,v])=>`<div class="data-row"><span class="sub">${k}</span><span>${v}</span></div>`).join('');
+function inventory(){
+ return toolHead()+phoneRows(i=>rows([['Android',i?'12':'14'],['Заряд',i?'84%':'93%'],['Подключение','USB'],['Серийный номер',i?'DEMO-02':'DEMO-01']])+
+   `<div class="actions">${btn('screen:'+i,'Открыть экран','screens')}${btn('net:'+i,'Сеть','network')}</div>`,'devices');
+}
+function netDetails(i){
+ const n=network[i];
+ const profile=n.proxy||'Без прокси';
+ const proxy=proxies[0];
+ const changeBtn=proxy||n.proxy?btn('request:route',n.proxy?'Выключить прокси…':`Включить «${proxy}»…`):'';
+ return rows([['Сеть телефона','Wi-Fi'],['Внешний IP',n.checked!==null?'192.0.2.'+(16+i):'Нет данных'],['Прокси',profile]])+
+ `<div class="actions">${btn('check:'+i,'Проверить интернет','network')}${btn('request:netmore','Дополнительно',other.action==='netmore'?'down':'arrow','quiet',`aria-expanded="${other.action==='netmore'}"`)}</div>
+ ${other.action==='netmore'?`<div class="stack">${rows([['Частный DNS','Автоматически'],['Каскады и серверы','Нет профилей']])}<div class="actions">${changeBtn}${btn('openproxies','Прокси в Хранилище','vault','quiet')}</div></div>`:''}
+ ${other.action==='route'?actionPanel(`${n.proxy?'Выключить прокси':'Включить «'+proxy+'»'} на телефоне «${phones[i]}»?`,'Изменится маршрут для приложений, которые используют системный прокси. Настройки VPN сохранятся.'+(runOn(i)?' На этом телефоне сейчас работает скрипт.':''),'route:'+i,'Подтвердить изменение'):''}`;
+}
+function netPage(){
+ const targets=other.action==='check'?other.targets:[];
+ const check=targets.length?actionPanel(targets.length===1?`Проверить интернет на телефоне «${phones[targets[0]]}»?`:'Проверить интернет на обоих телефонах?',targets.length===1?'Сервис api.country.is увидит внешний IP телефона.':'Сервис api.country.is увидит внешние IP обоих телефонов.','checknow','Проверить'):'';
+ const all=connected()===2?'Проверить оба':'Проверить интернет';
+ return head(names.network,connected()&&other.detail===null&&!check?btn('check:all',all,'network','primary'):'',other.origin?'up':'')+phoneRows(netDetails,'network')+check+notice();
+}
+function health(){
+ return toolHead()+phoneRows(i=>rows([['Связь по USB','Есть'],['Отладка разрешена','Да'],['Заряд',i?'84%':'93%']])+`<div>${btn('report:'+i,'Отчёт для поддержки','report')}</div>`,'health')+
+ group(lineItem('tips:connect','help','Телефона нет в списке')+lineItem('report:all','report','Отчёт для поддержки'));
+}
+function report(){
+ const ids=other.reportIds||[0,1];
+ return toolHead()+`<section class="panel stack"><h2>Что попадёт в отчёт</h2>${rows([['DroidHub Desktop','1.1.7'],['Система','macOS'],['ADB','Работает'],...ids.map(i=>[phones[i]+' · '+models[i],online[i]?'USB · на связи':'Нет связи'])])}
+ <p class="sub">Отчёт сохранится на Mac. DroidHub не отправит его автоматически.</p>
+ <div>${btn('export','Сохранить ZIP','download','primary')}</div></section>${notice()}`;
+}
+function backup(){
+ const busy=active().some(running);
+ return toolHead()+`<section class="panel stack"><h2>Данные DroidHub</h2>${rows([['Последняя копия',labelTime(other.saved)],['Где хранится','На этом Mac']])}
+ <div class="actions">${btn('request:save','Создать копию','archive','primary')+btn('request:restore','Восстановить…','history')}</div></section>${notice()}`+group(lineItem('page:migrate','download','Перенос из старой версии'))+
+ (other.action==='save'?busy?`<div class="confirm"><h3>Дождитесь окончания сеанса</h3><p class="tight">Сейчас работает «${active().find(running).name}». Создайте копию после сохранения результата.</p><div class="actions">${btn('page:scripts','К скриптам','scripts')}${btn('dismiss','Закрыть','','quiet')}</div></div>`:actionPanel('Создать резервную копию?','В ней могут быть личные данные. Системные ключи останутся на этом Mac.','createcopy','Создать'):'')+
+ (other.action==='restore'?actionPanel('Восстановить в новую папку?','Текущие данные сохранятся. Для чтения Хранилища нужен исходный системный ключ.','restorecopy','Восстановить'):'');
+}
+function otherTools(){
+ if(page==='extras')return toolHead()+group(lineItem('page:hub','hub',names.hub)+lineItem('page:gateway','network',names.gateway));
+ if(page==='hub')return toolHead()+group(rows([['Сервер','Не настроен'],['Привязки телефонов','Нет']]))+'<p class="sub">Для удалённого управления нужны адрес сервера и токен. В демо они не используются.</p>';
+ if(page==='gateway')return toolHead()+group(rows([['Режим','Локальная проверка'],['Маршрут','Без прокси']]))+`<div>${btn('labtest','Проверить маршрут','live')}</div>${notice()}`;
+ return toolHead()+group(rows([['Источник','DroidHub Desktop 1.0.60'],['Доступные данные','Нет данных для переноса']]))+'<p class="sub">При переносе исходные данные остаются на месте.</p>';
+}
+const questions={
+ connect:['Телефон не появился','Используйте кабель с передачей данных. Разблокируйте телефон, включите отладку по USB в настройках разработчика и разрешите её для своего Mac. Телефон появится автоматически.','page:health','Диагностика'],
+ first:['Первое подключение','На Android откройте «О телефоне» и семь раз нажмите «Номер сборки». В настройках разработчика включите отладку по USB. Вставьте кабель и подтвердите запрос на телефоне.','page:phones','К телефонам'],
+ two:['Как управлять двумя телефонами','В «Экранах» видны оба телефона. Кнопки под каждым экраном действуют только на этот телефон.','page:screens','Открыть экраны'],
+ wait:['Почему скрипт ждёт','Откройте его в «Скриптах». Если сеанс на сегодня закончен, рядом будет время следующего. Для запуска оставьте DroidHub открытым и не переводите Mac в сон.','page:scripts','К скриптам'],
+ support:['Как получить отчёт','Откройте «Инструменты» → «Диагностика» и выберите телефон. Проверьте содержимое отчёта перед сохранением.','page:health','Диагностика']
+};
+function helpView(){
+ return head('Справка','',other.origin?'up':'')+group(['first','connect','two','wait','support'].map(k=>{
+  const [title,text,act,label]=questions[k],open=other.detail===k;
+  return `<article>${btn('topic:'+k,`<span>${title}</span>${ico(open?'down':'arrow')}`,'','faq',`aria-expanded="${open}"`)}${open?`<div class="explain stack"><p>${text}</p><div>${btn(act,label)}</div></div>`:''}</article>`;
+ }).join(''));
+}
+function vaultList(){return accountTab==='accounts'?accounts:proxies}
+function assigned(name){return accountTab==='accounts'?active().find(t=>t.account===name):network.find(n=>n.proxy===name)}
+function editRecord(index){
+ editingEntry={index,name:vaultList()[index]||'',error:''};other.action=null;other.notice='';
+}
+function vault(){
+ const records=vaultList(),user=accountTab==='accounts';
+ const heading=toolHead(!editingEntry?btn('record:new','Добавить','plus','primary'):'');
+ if(editingEntry){
+   const {index,name,error}=editingEntry;
+   const prompt=pendingExit?actionPanel('Выйти без сохранения?','Изменённое название будет потеряно.','discard','Не сохранять',true):'';
+   return heading+`<form class="panel stack" data-form="entry"><h2>${index<0?user?'Новый аккаунт':'Новый прокси':'Переименовать'}</h2>
+    <label>Название<input name="recordName" value="${escaped(name)}" required autocomplete="off" maxlength="24" placeholder="${user?'Например, Личный':'Например, Домашний'}"></label>
+    ${error?`<p role="alert" class="err">${error}</p>`:''}
+    ${index<0?'<p class="sub">Для примера достаточно названия. Не вводите личные данные.</p>':''}
+    <div class="actions"><button type="submit" class="primary">Сохранить</button>${btn('canceledit','Отмена','','quiet')}</div></form>${prompt}`;
+ }
+ const list=records.map((name,i)=>{
+    const task=assigned(name),open=other.detail===i;
+    const hint=user?(task?phones[task.phone]:'Google'):(task?phones[network.indexOf(task)]:'HTTP');
+    return `<article class="record">${btn('detail:'+i,`${symbol(user?'user':'network')}<span class="caption">${name}</span><span class="sub value">${hint}</span>${ico(open?'down':'arrow')}`,'','option',`aria-expanded="${open}"`)}
+    ${open?`<div class="explain stack">${rows([[user?'Почта':'Сервер',user?'demo'+(i+1)+'@example.test':'192.0.2.18'],['Пароль','••••••••']])}
+    <div class="actions">${user&&task?btn('showrun:'+task.id,'Открыть скрипт','scripts'):''}${btn('record:'+i,'Переименовать','edit')}
+     ${!task?btn('request:delete','Удалить…','','quiet'):''}</div>
+    ${other.action==='delete'?actionPanel('Удалить «'+name+'» навсегда?','Эта запись исчезнет из Хранилища.','remove:'+i,'Удалить',true):''}</div>`:''}</article>`;
+ }).join('');
+ const search=records.length>4?`<label class="find"><span class="sr">Поиск по названию</span><input name="search" type="search" value="${escaped(other.query)}" placeholder="Поиск по названию" autocomplete="off"></label>`:'';
+ return heading+`<div class="tools">${tabs('folder',{accounts:'Аккаунты',proxies:'Прокси'},accountTab)}${search}</div>`+
+ (list?group(list)+'<p class="sub no-match" hidden>Ничего не найдено</p>':`<div class="panel blank"><h2>${user?'Аккаунтов пока нет':'Прокси пока нет'}</h2><p class="sub">${user?'Сохранённые аккаунты можно выбирать при запуске скрипта.':'Сохранённый прокси можно выбрать в разделе «Сеть».'}</p></div>`);
+}
+function filterRecords(){
+ const list=view.querySelectorAll('.record');
+ list.forEach((element,i)=>element.hidden=!vaultList()[i].toLowerCase().includes(other.query.trim().toLowerCase()));
+ const empty=view.querySelector('.no-match');
+ if(empty)empty.hidden=Array.from(list).some(el=>!el.hidden);
+}
+function extras(){
+ const pagesByName={tools:toolList,preferences,network:netPage,devices:inventory,backup,health,vault,report,help:helpView};
+ return (pagesByName[page]||otherTools)();
+}
+function devices(){
+ const screens=page==='screens';
+ const cards=phones.map((ph,i)=>{
+   const tasks=active().filter(t=>t.phone===i),curr=tasks.find(running);
+   const preview=online[i]?displayPhone(i):`<div class="preview">${ico('cable')}Нет связи по USB</div>`;
+   const stateText=online[i]?(curr?curr.name:'Готов к работе'):'Телефон отключён';
+   const screenNavigation=curr?
+    `<div class="actions">${btn('showrun:'+curr.id,'К скрипту','scripts')}</div>`:
+    `<div class="actions screenkeys">${btn('android:'+i+'-back','Назад','prev')}${btn('android:'+i+'-home','Домой','home')}${btn('android:'+i+'-recent','Недавние','recent')}</div>`;
+   const menu=phoneMenu===i?`<div class="actions moremenu">${btn('net:'+i,'Сеть','network','mini')}${btn('report:'+i,'Отчёт','report','mini')}${btn('device:'+i,'Сведения','info','mini')}</div>`:'';
+   return `<article class="panel device">
+     <div class="pair"><div class="flex"><h2>${ph}</h2><span class="sub">${models[i]}</span></div>${screens?'':btn('options:'+i,'','more','mini overflow','aria-expanded="'+(phoneMenu===i)+'" aria-label="Ещё · '+ph+'"')}</div>
+     ${menu}
+     ${screens||!online[i]?preview:`<button class="plain" data-a="screen:${i}" aria-label="Открыть экран телефона ${ph}">${preview}</button>`}
+     ${online[i]?`<span class="flex tight">${ico(curr?'live':'check')}${stateText}${screens&&curr?' · Только просмотр':''}</span>`:'<p class="sub">Проверьте кабель и разблокируйте телефон.</p>'}
+     ${screens&&online[i]?screenNavigation:`<div class="actions">${online[i]?btn('screen:'+i,'Открыть экран','screens'):btn('tips:connect','Что делать?','help')}${tasks.length?btn('task:'+i,'Скрипты · '+tasks.length):online[i]?btn('new:'+i,'Новый запуск','plus'):''}</div>`}
+   </article>`;
+ });
+ return head(screens?'Экраны':'Телефоны',screens?(phoneChoice>=0?btn('page:screens','Оба экрана','phones'):''):btn('new','Новый запуск','plus','primary'))+
+   `<div class="phones ${screens&&phoneChoice>=0?'single':''}">${screens&&phoneChoice>=0?cards[phoneChoice]:cards.join('')}</div>`;
+}
+function render(){
+ const nav=app.querySelector('.links');
+ const selectedPage=creator?'scripts':toolsPages.includes(page)?'tools':page;
+ const navButton=([key,title])=>btn('page:'+key,'<span>'+title+'</span>'+(key==='scripts'&&alertCount()?'<i class="ping" aria-label="Нужна помощь"></i>':''),key,'nav'+(selectedPage===key?' active':''),`aria-label="${title}" ${selectedPage===key?'aria-current="page"':''}`);
+ nav.innerHTML=Object.entries(primaryPages).map(navButton).join('');
+ app.querySelector('.lower').innerHTML=[['tools','Инструменты'],['preferences','Настройки'],['help','Справка']].map(navButton).join('');
+ view.dataset.page=creator?'creator':page;
+ view.innerHTML=creator?newRun():page==='scripts'?scripts():['phones','screens'].includes(page)?devices():extras();
+ if(page==='vault'&&!creator)filterRecords();
+ const focus=byId(selected);
+ manager.hidden=!focus;
+ app.querySelector('.workspace').classList.toggle('opened',!!focus);
+ manager.innerHTML=focus?controlWindow(focus):'';
+ app.querySelector('.bottom').innerHTML=`<span class="flex">${ico('cable')}Подключено ${online.filter(Boolean).length} из 2</span><span>Макет · 1.1.7</span>`;
+ const attached=Number(online[0])+2*Number(online[1]);
+ const cables=['Без USB','USB · Белый','USB · Чёрный','USB · Оба'];
+ const demo=app.querySelector('.lab');
+ demo.innerHTML=`<div class="sub">Демо · ${dateTime(now)}</div>
+ ${page==='scripts'||page==='backup'||creator?`<div class="actions">${btn('tick:2','+2 мин','','mini')+btn('tick:15','+15 мин','','mini')+btn('tick:1440','+1 день','','mini')+btn('tick:10080','+7 дней','','mini')}</div>`:''}
+ <div class="actions"><select class="filter" data-field="usb" aria-label="У каких телефонов в примере вставлен кабель USB">${cables.map((c,i)=>`<option value="${i}" ${i===attached?'selected':''}>${c}</option>`).reverse().join('')}</select>${btn('reset','Сначала','reset','quiet mini reset')}</div>`;
+ if(page==='preferences'&&!creator)demo.innerHTML=`<div class="sub">Демо · Настройки Mac не меняются</div><div class="actions">${btn('restart','Проверить запуск','play','mini')+btn('reset','Сначала','reset','quiet mini reset')}</div>`;
+}
+function clearDetail(){
+ other.detail=null;other.action=null;other.notice='';other.targets=[];other.query='';
+}
+function changePage(to,origin=null){
+ if(!pages.includes(to))return;
+ if(Object.hasOwn(primaryPages,page))other.previous=page;
+ page=to;creator=null;phoneChoice=-1;phoneMenu=null;openControl(null);clearDetail();
+ other.origin=origin;other.tab='basic';other.reportIds=null;
+ if(to==='scripts'){mode='all';historyId=null;filterPhone=-1}
+ if(to==='vault')accountTab='accounts';
+}
+function up(){
+ const to=other.origin||({report:'health',hub:'extras',gateway:'extras',migrate:'backup'})[page]||'tools';
+ changePage(to);
+}
+function initialPage(){
+ if(startAt!=='scripts'){changePage(startAt);other.previous='phones'}
+}
+function setAppearance(){
+ if(config.theme==='auto'){delete app.dataset.scheme;theme=undefined}
+ else{theme=config.theme;app.dataset.scheme=theme}
+ app.dataset.scale=config.scale;
+}
+function changedEntry(){
+ return editingEntry&&editingEntry.name!==(vaultList()[editingEntry.index]||'');
+}
+function routeEvent(act,arg){
+ const id=Number(arg),i=other.detail;
+ const home=page;
+ if(act==='page')changePage(arg);
+ if(act==='restart'){
+   config.adb='';config.scrcpy='';
+   changePage(config.landing==='last'?other.previous:'phones');
+ }
+ if(act==='canceledit'){editingEntry=null;pendingExit=null}
+ if(act==='up')up();
+ if(act==='reset'){const keep=toolsPages.includes(page)||page==='network'||page==='preferences'||page==='help';reset();if(keep)initialPage()}
+ if(act==='net'||act==='device'){
+  changePage(act==='net'?'network':'devices',home);other.detail=id;
+ }
+ if(act==='report'){
+  changePage('report',home);other.reportIds=arg==='all'?[0,1]:[id];
+ }
+ if(act==='tips'){changePage('help',home);other.detail=arg}
+ if(act==='detail'||act==='topic'){
+  const key=act==='detail'?id:arg;
+  other.detail=i===key?null:key;other.action=null;other.notice='';
+ }
+ if(act==='config'){other.tab=arg;other.notice=''}
+ if(act==='flip')config[arg]=!config[arg];
+ if(act==='scheme'){config.theme=arg;setAppearance()}
+ if(act==='defaults'){config.adb='';config.scrcpy='';other.notice='Автоматический поиск включён'}
+ if(act==='options')phoneMenu=phoneMenu===id?null:id;
+ if(act==='android'){
+  const [phone,command]=arg.split('-');
+  if(online[phone]&&!runOn(Number(phone)))screenState[phone]=command==='recent'?'recent':'home';
+ }
+ if(act==='showrun'){changePage('scripts');openControl(id)}
+ if(act==='request'){
+  other.notice='';other.action=other.action===arg?null:arg;
+ }
+ if(act==='dismiss'){other.action=null;other.notice='';pendingExit=null}
+ if(act==='check'){
+  other.targets=arg==='all'?[0,1].filter(j=>online[j]):[id];
+  other.action='check';other.notice='';
+ }
+ if(act==='checknow'&&other.action==='check'&&other.targets.every(j=>online[j])){
+  for(const j of other.targets)network[j].checked=now;
+  other.action=null;other.notice='Проверка завершена в примере. Запросов в интернет не было.';
+ }
+ if(act==='route'&&other.action==='route'&&i===id&&online[i]){
+  network[i].proxy=network[i].proxy?null:proxies[0]||null;
+  network[i].checked=null;other.action=null;
+  other.notice=`«${phones[i]}» · В примере настройки изменены.`;
+ }
+ if(act==='openproxies'){changePage('vault','network');accountTab='proxies'}
+ if(act==='folder'){accountTab=arg;clearDetail()}
+ if(act==='record')editRecord(arg==='new'?-1:id);
+ if(act==='remove'&&other.action==='delete'&&i===id&&!assigned(vaultList()[id])){
+  vaultList().splice(id,1);clearDetail();
+ }
+ if(act==='export')other.notice='В демо файл не создаётся и никуда не отправляется.';
+ if(act==='labtest')other.notice='В примере маршрут доступен.';
+ if(act==='createcopy'&&other.action==='save'&&!active().some(running)){
+  other.saved=now;other.action=null;other.notice='Копия создана в примере. Файлы на Mac не менялись.';
+ }
+ if(act==='restorecopy'&&other.action==='restore'){
+  other.action=null;other.notice='В примере данные восстановлены в новую папку.';
+ }
+}
+view.addEventListener('input',e=>{
+ if(e.target.name==='recordName'&&editingEntry)editingEntry.name=e.target.value;
+ if(e.target.name==='search'){other.query=e.target.value;filterRecords()}
+});
+view.addEventListener('submit',e=>{
+ e.preventDefault();
+ const form=e.target;
+ if(form.dataset.form==='paths'){
+   config.adb=form.elements.adb.value.trim();config.scrcpy=form.elements.scrcpy.value.trim();other.notice='Действует до закрытия окна в примере.';
+ }else if(form.dataset.form==='entry'&&editingEntry){
+   const list=vaultList(),index=editingEntry.index,old=list[index],name=editingEntry.name.trim();
+   if(!/^[\p{L}\p{N} _.-]{1,24}$/u.test(name))editingEntry.error='Введите название из букв или цифр.';
+   else if(list.some((s,j)=>j!==index&&s.toLowerCase()===name.toLowerCase()))editingEntry.error='Такое название уже есть.';
+   else{
+     if(index<0)list.push(name);
+     else{
+       list[index]=name;
+       if(accountTab==='accounts'){
+        for(const p of active())if(p.account===old)p.account=name;
+       }else for(const n of network)if(n.proxy===old)n.proxy=name;
+     }
+     editingEntry=null;pendingExit=null;other.query='';other.detail=index<0?list.length-1:index;
+   }
+ }
+ update();
+});
+function dispatchTool(act,arg){
+ if(act==='discard'&&pendingExit){
+   const [key,value]=pendingExit;editingEntry=null;pendingExit=null;routeEvent(key,value);
+ }else if(editingEntry&&['up','reset','page','canceledit'].includes(act)){
+   if(changedEntry())pendingExit=[act,arg];
+   else{editingEntry=null;pendingExit=null;routeEvent(act,arg)}
+ }else routeEvent(act,arg);
+}
+function save(){
+ if(!window.openai?.setWidgetState)return;
+ const modelContent={phone:selected?phones[byId(selected).phone]:null,script:byId(selected)?.name??null,section:page,watching,pane};
+ const privateContent={schema:3,selected,mode,page,watching,pane,inspectDay,tab:other.tab,theme:config.theme,scale:config.scale,login:config.login,keys:config.keys,monitor:config.monitor,landing:config.landing};
+ window.openai.setWidgetState({modelContent,privateContent}).catch(()=>{});
+}
+function restore(data){
+ const c=data?.privateContent;
+ if(c?.schema!==3||!pages.includes(c.page)||editingEntry||!['all','history','issues'].includes(c.mode)||c.selected!=null&&!byId(c.selected))return;
+ changePage(c.page);
+ if(['basic','extra','keys','about'].includes(c.tab))other.tab=c.tab;
+ if(['auto','light','dark'].includes(c.theme))config.theme=c.theme;
+ if(['large','normal'].includes(c.scale))config.scale=c.scale;
+ for(const key of ['login','keys','monitor'])if(typeof c[key]==='boolean')config[key]=c[key];
+ if(['phones','last'].includes(c.landing))config.landing=c.landing;
+ setAppearance();mode=c.mode;
+ if(c.page==='scripts'&&c.selected!=null){
+   openControl(c.selected);
+   watching=!!c.watching;
+   pane=c.pane==='days'?'days':'today';
+   inspectDay=Number.isInteger(c.inspectDay)&&c.inspectDay>=0?c.inspectDay:null;
+ }
+ render();
+}
+function update(){
+ render();save();
+ const p=byId(selected);
+ app.querySelector('.sr').textContent=names[page]?names[page]+'. '+(other.notice||''):p?`${phones[p.phone]}. ${p.name}. ${state(p).label}. ${running(p)?currentStep(p):''} ${p.pauseAfter?'Запланирована пауза.':''}`:`${dateTime(now)}. Активных заданий ${active().length}. Требуют внимания ${alertCount()}.`;
+}
+app.addEventListener('change',e=>{
+ const field=e.target.dataset.field;
+ if(['landing','scale'].includes(field)){
+   config[field]=e.target.value;setAppearance();
+ }else if(field==='usb'){
+   other.action=null;other.notice='';confirm=null;editing=false;setCables(Number(e.target.value));
+   if(creator)creator.consent=false;
+ }else if(field==='filter'){
+   filterPhone=Number(e.target.value);openControl(null);
+ }else if(!field||!creator)return;
+ else if(field==='consent')creator.consent=e.target.checked;
+ else{
+  const v=Number(e.target.value);
+  creator[field]=field==='account'?accounts[v]:field==='length'?[7,15,30][v]:v;
+  creator.consent=false;
+ }
+ update();
+ app.querySelector('[data-field="'+field+'"]')?.focus({preventScroll:true});
+});
+manager.addEventListener('submit',e=>{
+ e.preventDefault();
+ const p=byId(selected),slot=manager.querySelector('[data-field=time]')?.valueAsNumber/60000;
+ if(!p?.goal||p.ended||!editing||!Number.isInteger(slot)||slot<0||slot>=day)return;
+ p.slot=slot;
+ if(!running(p))p.due=floor(p.due)*day+slot;
+ log(p,'Время запуска изменено на '+hour(slot));
+ editing=false;pane='today';dispatch();update();
+ manager.querySelector('[data-a=edit]')?.focus({preventScroll:true});
+});
+function focusButton(action){
+ const button=Array.from(app.querySelectorAll('button[data-a]')).find(el=>el.dataset.a===action&&el.getClientRects().length);
+ (button||manager.querySelector('[data-a=return]')||view.querySelector('button'))?.focus({preventScroll:true});
+}
+app.addEventListener('click',e=>{
+ const target=e.target.closest('button[data-a]');
+ if(!target||target.disabled)return;
+ const [act,arg]=target.dataset.a.split(':'),id=Number(arg),p=byId(id),oldId=selected;
+ if(act!=='end')confirm=null;
+ editing=false;
+ switch(act){
+ case 'page':dispatchTool(act,arg);break;
+ case 'screen':changePage('screens');phoneChoice=id;break;
+ case 'task':changePage('scripts');filterPhone=id;break;
+ case 'new':openCreator(Number.isInteger(id)?id:-1);break;
+ case 'cancel':creator=null;break;
+ case 'start':startJob();break;
+ case 'tab':openControl(null);mode=arg;historyId=null;limit=6;filterPhone=-1;break;
+ case 'history':openControl(null);mode='history';historyId=id;limit=6;break;
+ case 'more':limit+=8;break;
+ case 'open':openControl(id);break;
+ case 'return':openControl(null);break;
+ case 'prev':case 'next':{
+  const list=ordered(),idx=list.indexOf(byId(selected));
+  if(idx>=0)openControl(list[(idx+list.length+(act==='next'?1:-1))%list.length].id);
+  break;
+ }
+ case 'pane':pane=arg;inspectDay=null;break;
+ case 'watch':watching=!watching;break;
+ case 'inspect':inspectDay=id;break;
+ case 'edit':editing=true;break;
+ case 'later':
+  if(p&&running(p)&&p.goal){p.pauseAfter=!p.pauseAfter;log(p,p.pauseAfter?'Пауза запланирована после сеанса':'Отложенная пауза снята')}
+  break;
+ case 'pause':
+  if(p&&!p.ended&&!running(p)&&p.goal){p.paused=!p.paused;p.pauseAfter=false;log(p,p.paused?'План на паузе':'План возобновлён');dispatch()}
+  break;
+ case 'ask':confirm=id;break;
+ case 'end':
+  if(p&&id===confirm&&selected===id&&!p.ended){
+   if(running(p)&&p.goal){
+     p.paused=true;p.pauseAfter=false;delete p.until;log(p,'Сеанс остановлен. План на паузе');
+   }else{
+     p.cancelled=true;p.ended=true;delete p.until;log(p,p.goal?'План завершён вручную':'Проверка отменена');
+   }
+   confirm=null;pane='today';watching=false;dispatch();
+  }
+  break;
+ case 'reset':dispatchTool(act,arg);break;
+ case 'tick':advance(id);if(creator)creator.consent=false;other.action=null;other.notice='';break;
+ case 'back':break;
+ default:dispatchTool(act,arg);
+ }
+ update();
+ if(act==='record')view.querySelector('input[name=recordName]')?.focus();
+ else if(act==='edit')manager.querySelector('input')?.focus();
+ else if(e.detail===0){
+   if(act==='new')view.querySelector('select')?.focus();
+   else focusButton(act==='ask'?'back':act==='return'?'open:'+oldId:act==='open'?'return':target.dataset.a);
+ }
+});
+document.addEventListener('keydown',e=>{
+ if(e.target!==document.body&&!app.contains(e.target))return;
+ if(config.keys&&e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.shiftKey){
+  const destination={'1':'phones','2':'scripts','3':'screens','4':'network','5':'tools',',':'preferences'}[e.key];
+  if(destination){e.preventDefault();dispatchTool('page',destination);update();return}
+ }
+ if(e.key!=='Escape')return;
+ const prevId=selected;
+ if(pendingExit||other.action){pendingExit=null;other.action=null}
+ else if(editingEntry)dispatchTool('canceledit');
+ else if(phoneMenu!==null)phoneMenu=null;
+ else if(other.detail!==null)other.detail=null;
+ else if(confirm!=null||editing){confirm=null;editing=false}
+ else if(watching)watching=false;
+ else if(selected)openControl(null);
+ else if(creator)creator=null;
+ else if(page==='scripts'&&mode==='history'){mode='all';historyId=null}
+ else if(toolsPages.includes(page)&&page!=='tools'||other.origin)up();
+ else if(page==='preferences'&&other.tab!=='basic')other.tab='basic';
+ else if(page==='screens'&&phoneChoice>=0)phoneChoice=-1;
+ else return;
+ e.preventDefault();update();focusButton(selected?'return':'open:'+prevId);
+});
+window.addEventListener('openai:set_globals',e=>restore(e.detail?.globals?.widgetState));
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{if(!theme)render()});
+initialPage();render();restore(window.openai?.widgetState);
+if(globalThis.Tweak){
+ const layout={height:17};
+ const tweak=new Tweak({container:app,onChange:()=>app.style.setProperty('--row-space',layout.height+'px')});
+ tweak.addSlider(layout,'height',{label:'Отступ в строке',min:10,max:24,step:1,unit:'px'});
+}
+})();
+</script>
+</body>
+</html>

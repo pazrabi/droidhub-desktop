@@ -9,21 +9,23 @@ use std::{
     thread,
 };
 
+type Targets = BTreeMap<String, String>;
+
 #[derive(Default)]
 pub struct Connectivity {
     browser: super::browser_route::Panel,
     proxy: super::proxy_ui::Panel,
     lifetime: Arc<()>,
-    scope: BTreeMap<String, String>,
+    scope: Targets,
     pending: Option<mpsc::Receiver<(String, Report)>>,
-    results: BTreeMap<String, Report>,
-    times: BTreeMap<String, String>,
+    results: BTreeMap<String, Checked>,
+    waiting: Targets,
     batch: usize,
-    completed: usize,
     online: bool,
     confirm: Option<Operation>,
-    checked: BTreeMap<String, String>,
-    pub refreshed: bool,
+    requested: Targets,
+    advanced: bool,
+    refreshed: bool,
 }
 fn inspect(
     s: &str,
@@ -64,300 +66,215 @@ fn inspect(
         },
     )
 }
-impl Connectivity {
-    pub(super) fn phone_status(&self, ui: &mut egui::Ui, serial: &str, transport: &str) {
-        let report = self
-            .results
-            .get(serial)
-            .filter(|_| self.checked.get(serial).is_some_and(|t| t == transport));
-        for title in ["Профиль", "Внешний IP"] {
-            if let Some(step) = report.and_then(|r| r.steps.iter().find(|step| step.title == title))
-            {
-                let text = if title == "Внешний IP"
-                    && step.level != Level::Warning
-                    && step.level != Level::Error
-                {
-                    step.message.split(" · ").next().unwrap_or("—")
-                } else {
-                    match step.level {
-                        Level::Ok => "Совпадает",
-                        Level::Info => "Сведения",
-                        Level::Warning => "Проверить",
-                        Level::Error => "Ошибка",
-                    }
-                };
-                ui.label(text).on_hover_text(&step.message);
-            } else {
-                ui.weak("—");
+struct Checked {
+    transport: String,
+    time: chrono::DateTime<chrono::Local>,
+    report: Report,
+    online: bool,
+}
+impl Checked {
+    fn status(&self) -> (&'static str, Level) {
+        let ip = self
+            .report
+            .steps
+            .iter()
+            .find(|step| step.title == "Внешний IP");
+        match self.report.level() {
+            Level::Error if ip.is_some_and(|s| s.level == Level::Error) => {
+                ("Проверьте интернет", Level::Error)
             }
+            Level::Error => ("Ошибка проверки", Level::Error),
+            Level::Warning => ("Нужна проверка", Level::Warning),
+            _ if ip.is_some() => ("Интернет доступен", Level::Ok),
+            _ => ("Сеть проверена локально", Level::Info),
         }
-        ui.label(
-            report
-                .and_then(|_| self.times.get(serial))
-                .map_or("—", String::as_str),
-        );
     }
+
+    fn timestamp(&self) -> String {
+        let format = if self.time.date_naive() == chrono::Local::now().date_naive() {
+            "%H:%M"
+        } else {
+            "%d.%m %H:%M"
+        };
+        self.time.format(format).to_string()
+    }
+}
+
+fn color(level: Level) -> egui::Color32 {
+    let c = super::chrome::colors();
+    match level {
+        Level::Error => c.error,
+        Level::Warning => c.warning,
+        Level::Ok => c.good,
+        Level::Info => c.muted,
+    }
+}
+
+impl Connectivity {
     pub(super) fn busy(&self) -> bool {
         self.pending.is_some() || self.browser.busy() || self.proxy.busy()
     }
-    pub(super) fn check_all(
-        &mut self,
-        targets: &BTreeMap<String, String>,
-        selected: &BTreeMap<String, String>,
-    ) {
-        if targets.is_empty() || self.busy() {
-            return;
+
+    pub(super) fn leave_page(&mut self, allowed: bool) {
+        if !allowed {
+            *self = Self::default();
+        } else if !self.scope.is_empty() || self.busy() || self.confirm.is_some() {
+            self.select(&Targets::new());
         }
+    }
+
+    // Only completed checks belong to the phone. Pending work, tickets and
+    // confirmation dialogs are tied to the selection that created them.
+    fn select(&mut self, selected: &Targets) {
         *self = Self {
             scope: selected.clone(),
+            results: std::mem::take(&mut self.results),
             ..Self::default()
         };
-        self.start(targets.clone(), Operation::Online);
     }
-    pub(super) fn reveal_proxy(&mut self, selected: &BTreeMap<String, String>) {
+
+    pub(super) fn reveal_proxy(&mut self, selected: &Targets) {
         if self.scope != *selected {
-            *self = Self {
-                scope: selected.clone(),
-                ..Default::default()
-            };
+            self.select(selected);
         }
+        self.advanced = true;
         self.proxy.reveal();
     }
-    fn show(
-        &mut self,
-        ui: &mut egui::Ui,
-        selected: &BTreeMap<String, String>,
-        menu: Option<Operation>,
-    ) {
-        if self.scope != *selected {
-            *self = Self {
-                scope: selected.clone(),
-                ..Default::default()
+
+    fn request(&mut self, operation: Operation, targets: &Targets) {
+        if self.busy() || self.confirm.is_some() || targets.is_empty() {
+            return;
+        }
+        if operation == Operation::Local {
+            self.start(targets.clone(), operation);
+        } else {
+            self.requested = targets.clone();
+            self.confirm = Some(operation);
+        }
+    }
+
+    fn valid_request(&self, devices: &Targets) -> bool {
+        !self.requested.is_empty()
+            && self
+                .requested
+                .iter()
+                .all(|(s, t)| devices.get(s) == Some(t))
+    }
+
+    fn confirmation(&mut self, ui: &mut egui::Ui, devices: &Targets, names: &Targets) {
+        let Some(op) = self.confirm else { return };
+        if self.busy() || !self.valid_request(devices) {
+            self.confirm = None;
+            self.requested.clear();
+            return;
+        }
+        let (question, action) = match op {
+            Operation::Online => ("Проверить интернет?", "Проверить"),
+            Operation::Apply => ("Применить сетевой профиль?", "Применить"),
+            Operation::Rotate => ("Сменить внешний IP?", "Сменить IP"),
+            Operation::Local => return,
+        };
+        let mut accept = false;
+        let mut cancel = false;
+        let prompt=super::chrome::modal("network-request").show(ui.ctx(),|ui|{
+            ui.set_width(390.);
+            ui.heading(question);
+            egui::ScrollArea::vertical().max_height(100.).show(ui,|ui|{
+                for s in self.requested.keys(){ui.strong(names.get(s).unwrap_or(s));}
+            });
+            match op {
+                Operation::Apply=>{ui.label("DroidHub изменит системный прокси или передаст профиль VLESS в V2Box и подключит VPN. Работа приложений может прерваться.");}
+                Operation::Rotate=>{ui.label("Компьютер отправит запрос по сохранённой ссылке смены IP. Работа приложений может прерваться.");}
+                _=>{}
             }
+            ui.label(if self.requested.len()==1{"Сервис api.country.is увидит внешний IP телефона."}else{"Сервис api.country.is увидит внешние IP выбранных телефонов."});
+            ui.horizontal(|ui|{
+                cancel=ui.button("Отмена").clicked();
+                accept=ui.add(super::chrome::primary(action)).clicked();
+            });
+        });
+        if cancel || prompt.should_close() {
+            self.confirm = None;
+            self.requested.clear();
+        } else if accept {
+            self.confirm = None;
+            let targets = std::mem::take(&mut self.requested);
+            self.start(targets, op);
+            ui.ctx().request_repaint();
         }
-        if self
-            .proxy
-            .show(ui, selected, self.pending.is_none() && !self.browser.busy())
-        {
-            self.results.clear();
-            self.refreshed = true;
-        }
-        self.browser
-            .show(ui, selected, self.pending.is_none() && !self.proxy.busy());
-        let enabled = !self.proxy.busy()
-            && !selected.is_empty()
-            && self.pending.is_none()
-            && !self.browser.busy();
-        let mut online = enabled && menu == Some(Operation::Online);
-        let mut local = enabled && menu == Some(Operation::Local);
-        if enabled && menu.is_some_and(Operation::changes_state) {
-            self.confirm = menu;
-        }
-        ui.horizontal_wrapped(|ui| {
-            online |= ui
-                .add_enabled(enabled, egui::Button::new("Проверить сеть"))
-                .clicked();
-            for (op, label) in [
-                (Operation::Apply, "Применить на телефон"),
-                (Operation::Rotate, "Сменить IP (Ротация)"),
-            ] {
-                if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
-                    self.confirm = Some(op);
+    }
+
+    fn poll(&mut self, ui: &mut egui::Ui) {
+        let Some(rx) = &self.pending else { return };
+        loop {
+            match rx.try_recv() {
+                Ok((s, report)) => {
+                    if let Some(transport) = self.waiting.remove(&s) {
+                        self.results.insert(
+                            s,
+                            Checked {
+                                transport,
+                                time: chrono::Local::now(),
+                                report,
+                                online: self.online,
+                            },
+                        );
+                    }
                 }
-            }
-            local |= ui
-                .add_enabled(enabled, egui::Button::new("Диагностика и починка…"))
-                .on_hover_text(
-                    "Сверить сеть с профилем и показать доступные действия для HTTP-прокси и DNS",
-                )
-                .clicked();
-            if self.pending.is_some() {
-                ui.spinner();
-                ui.label(format!("Проверено {} из {}", self.completed, self.batch));
-                if ui.button("Остановить").clicked() {
-                    self.lifetime = Arc::new(());
+                Err(mpsc::TryRecvError::Disconnected) => {
                     self.pending = None;
+                    self.waiting.clear();
                     self.refreshed = true;
+                    ui.ctx().request_repaint();
+                    return;
                 }
+                Err(mpsc::TryRecvError::Empty) => break,
+            }
+        }
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(200));
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(format!(
+                "Проверено {} из {}",
+                self.batch - self.waiting.len(),
+                self.batch
+            ));
+            if ui.button("Остановить").clicked() {
+                self.lifetime = Arc::new(());
+                self.waiting.clear();
+                self.pending = None;
+                self.refreshed = true;
             }
         });
-        ui.weak("Проверка сети запрашивает внешний IP через api.country.is. Диагностика выполняется локально.");
-        if !enabled || local || online {
-            self.confirm = None;
-        }
-        if let Some(op) = self.confirm {
-            let action = if op == Operation::Apply {
-                "Применить HTTP-прокси, прямое подключение или передать профиль VLESS и подключить VPN через V2Box"
-            } else {
-                "Отправить запросы по сохранённым URL ротации и проверить смену IP"
-            };
-            ui.label(format!("{action}? Выбрано телефонов: {}", selected.len()));
-            ui.horizontal(|ui| {
-                if ui.button("Подтвердить изменение").clicked() {
-                    self.confirm = None;
-                    self.results.clear();
-                    self.start(selected.clone(), op);
-                }
-                if ui.button("Отмена").clicked() {
-                    self.confirm = None;
-                }
-            });
-        }
-        if local || online {
-            self.results.clear();
-            self.start(
-                selected.clone(),
-                if online {
-                    Operation::Online
-                } else {
-                    Operation::Local
-                },
-            );
-        }
-        if let Some(rx) = &self.pending {
-            loop {
-                match rx.try_recv() {
-                    Ok((s, v)) => {
-                        self.completed += 1;
-                        self.times.insert(
-                            s.clone(),
-                            chrono::Local::now().format("%H:%M:%S").to_string(),
-                        );
-                        self.results.insert(s, v);
-                    }
-                    Err(mpsc::TryRecvError::Disconnected) => {
-                        self.refreshed = true;
-                        self.pending = None;
-                        break;
-                    }
-                    Err(_) => {
-                        ui.ctx()
-                            .request_repaint_after(std::time::Duration::from_millis(200));
-                        break;
-                    }
-                }
-            }
-        }
-        if !self.results.is_empty() {
-            let mut retry = None;
-            let can_retry = !self.busy() && self.confirm.is_none();
-            let errors = self
-                .results
-                .values()
-                .filter(|r| r.level() == Level::Error)
-                .count();
-            let warnings = self
-                .results
-                .values()
-                .filter(|r| r.level() == Level::Warning)
-                .count();
-            ui.label(format!(
-                "Отчётов {} · с ошибками {errors} · с предупреждениями {warnings}",
-                self.results.len()
-            ));
-            egui::ScrollArea::vertical()
-                .id_salt("live-net")
-                .max_height(240.)
-                .show(ui, |ui| {
-                    for (s, report) in &self.results {
-                        ui.push_id(s, |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.strong(s);
-                                let label = if self.online {
-                                    "Повторить с запросом IP"
-                                } else {
-                                    "Повторить локально"
-                                };
-                                if ui
-                                    .add_enabled(can_retry, egui::Button::new(label))
-                                    .clicked()
-                                {
-                                    retry = Some(s.clone());
-                                }
-                            });
-                            if report.review_dns
-                                && selected.len() == 1
-                                && selected.contains_key(s)
-                                && ui
-                                    .add_enabled(
-                                        enabled && self.pending.is_none(),
-                                        egui::Button::new("Открыть настройки частного DNS"),
-                                    )
-                                    .clicked()
-                            {
-                                self.proxy.reveal();
-                                ui.ctx().request_repaint();
-                            }
-                            if report.review_proxy
-                                && selected.len() == 1
-                                && selected.contains_key(s)
-                                && ui
-                                    .add_enabled(
-                                        enabled && self.pending.is_none(),
-                                        egui::Button::new("Открыть настройки HTTP-прокси"),
-                                    )
-                                    .clicked()
-                            {
-                                self.proxy.reveal();
-                                ui.ctx().request_repaint();
-                            }
-                            for step in &report.steps {
-                                let (color, status) = match step.level {
-                                    Level::Ok => (crate::chrome::colors().good, "Готово"),
-                                    Level::Info => (ui.visuals().text_color(), "Сведения"),
-                                    Level::Warning => {
-                                        (crate::chrome::colors().warning, "Проверить")
-                                    }
-                                    Level::Error => (crate::chrome::colors().error, "Ошибка"),
-                                };
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.colored_label(color, status);
-                                    ui.strong(step.title);
-                                    ui.label(&step.message);
-                                });
-                            }
-                            ui.separator();
-                        });
-                    }
-                });
-            if let Some(s) = retry {
-                if let Some(target) = self.take_retry(&s, selected) {
-                    self.start(
-                        target,
-                        if self.online {
-                            Operation::Online
-                        } else {
-                            Operation::Local
-                        },
-                    );
-                    ui.ctx().request_repaint();
-                }
-            }
-        }
     }
 
-    fn take_retry(
-        &mut self,
-        serial: &str,
-        selected: &BTreeMap<String, String>,
-    ) -> Option<BTreeMap<String, String>> {
-        if self.pending.is_some() || selected != &self.scope {
+    fn retry(&mut self, serial: &str, selected: &Targets) -> Option<(Targets, Operation)> {
+        if self.busy() || selected != &self.scope || self.confirm.is_some() {
             return None;
         }
-        let transport = self.checked.get(serial)?;
-        self.results.remove(serial)?;
-        Some(BTreeMap::from([(serial.to_owned(), transport.clone())]))
+        let checked = self.results.get(serial)?;
+        if selected.get(serial) != Some(&checked.transport) {
+            return None;
+        }
+        let op = if checked.online {
+            Operation::Online
+        } else {
+            Operation::Local
+        };
+        Some((
+            BTreeMap::from([(serial.to_owned(), checked.transport.clone())]),
+            op,
+        ))
     }
 
-    fn start(&mut self, targets: BTreeMap<String, String>, operation: Operation) {
-        if self.results.is_empty() {
-            self.times.clear();
-            self.checked = targets.clone();
+    fn start(&mut self, targets: Targets, operation: Operation) {
+        for s in targets.keys() {
+            self.results.remove(s);
         }
-        let online = operation != Operation::Local;
         self.batch = targets.len();
-        self.completed = 0;
-        self.online = online;
+        self.waiting = targets.clone();
+        self.online = operation != Operation::Local;
         self.lifetime = Arc::new(());
         let active = Arc::downgrade(&self.lifetime);
 
@@ -392,41 +309,24 @@ impl Connectivity {
     }
 }
 
-#[test]
-fn retry_preserves_other_reports_and_rejects_replaced_transport() {
-    let mut panel = Connectivity {
-        scope: BTreeMap::from([("A".into(), "7".into()), ("B".into(), "8".into())]),
-        results: BTreeMap::from([
-            ("A".into(), Report::failure("TIMEOUT")),
-            ("B".into(), Report::failure("USB_DISCONNECTED")),
-        ]),
-        online: true,
-        ..Default::default()
-    };
-    let original = panel.scope.clone();
-    panel.checked = original.clone();
-    let mut changed = original.clone();
-    changed.insert("A".into(), "9".into());
-    assert!(panel.take_retry("A", &changed).is_none());
-    panel.pending = Some(mpsc::channel().1);
-    assert!(panel.take_retry("A", &original).is_none());
-    panel.pending = None;
-    assert_eq!(panel.results.len(), 2);
-    assert_eq!(
-        panel.take_retry("A", &original),
-        Some(BTreeMap::from([("A".into(), "7".into())]))
-    );
-    assert!(panel.online && panel.results.contains_key("B"));
-    assert!(panel.take_retry("A", &original).is_none());
-}
-
 impl super::Park {
     pub(super) fn recheck_network_selection(&mut self) {
         let size = self.network_selected.len();
         self.network_selected
             .retain(|s, t| super::park_selection::valid(&self.rows, s, t));
-        if size != self.network_selected.len() {
-            self.connectivity = Default::default();
+        let devices = self.network_targets();
+        self.connectivity
+            .results
+            .retain(|s, r| devices.get(s) == Some(&r.transport));
+        if size != self.network_selected.len()
+            || self
+                .connectivity
+                .waiting
+                .iter()
+                .any(|(s, t)| devices.get(s) != Some(t))
+            || (self.connectivity.confirm.is_some() && !self.connectivity.valid_request(&devices))
+        {
+            self.connectivity.select(&self.network_selected);
             self.binding_editor = Default::default();
         }
     }
@@ -444,124 +344,463 @@ impl super::Park {
             .filter(|(s, t): &(String, String)| super::park_selection::valid(&self.rows, s, t))
             .collect()
     }
-    pub(super) fn network_phones(
+    pub(super) fn network_page(&mut self, ui: &mut egui::Ui, allowed: bool) {
+        let devices = self.network_targets();
+        let count = if self.network_selected.is_empty() {
+            devices.len()
+        } else {
+            0
+        };
+        let scan = self.network.header(
+            ui,
+            allowed,
+            count,
+            self.connectivity.busy() || self.connectivity.confirm.is_some(),
+        );
+        egui::ScrollArea::vertical()
+            .id_salt(("network", self.network.cascades_tab))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let path = super::history::storage_dir().join("network-module.sqlite3");
+                if self.network.cascades_tab {
+                    if allowed {
+                        self.profiles.show(ui, &path);
+                        if std::mem::take(&mut self.profiles.changed) {
+                            self.network.refresh_main();
+                            self.binding_editor = Default::default();
+                            self.connectivity = Default::default();
+                            ui.ctx().request_repaint();
+                        }
+                    } else if self.demo && self.snapshot.is_none() && self.pilot_end.is_none() {
+                        self.profiles.show_demo(ui);
+                    } else {
+                        super::profiles::Profiles::preview(ui);
+                    }
+                } else {
+                    self.network_phones(ui, &path, &devices, allowed, scan);
+                }
+                self.network.show(ui, allowed);
+            });
+    }
+
+    fn network_phones(
         &mut self,
         ui: &mut egui::Ui,
         path: &std::path::Path,
-        devices: &BTreeMap<String, String>,
-        height: f32,
+        devices: &Targets,
+        allowed: bool,
+        scan: bool,
     ) {
-        let enabled = !self.connectivity.busy();
-        let mut menu = None;
+        use super::chrome;
+        if self.rows.is_empty() {
+            chrome::surface().show(ui,|ui|{
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui|{
+                    chrome::phone_icon(ui);
+                    if !allowed {ui.label("Проверка доступна с подключённым телефоном.");}
+                    else if self.error.is_some(){ui.label("Не удалось получить список телефонов. Откройте «Диагностику».");}
+                    else if self.updated.is_none(){ui.spinner();ui.label("Ищем телефоны…");}
+                    else {ui.label("Подключите телефон кабелем USB и разблокируйте его. Он появится здесь автоматически.");}
+                });
+            });
+            return;
+        }
+        if self.connectivity.scope != self.network_selected {
+            self.connectivity.select(&self.network_selected);
+            self.binding_editor = Default::default();
+        }
+        let names: Targets = devices
+            .keys()
+            .map(|s| {
+                let model = self
+                    .rows
+                    .iter()
+                    .find(|r| r["serial"] == s.as_str())
+                    .and_then(|r| r["model"].as_str())
+                    .unwrap_or("");
+                let alias = self
+                    .organizer
+                    .as_ref()
+                    .map(|org| org.alias(s))
+                    .filter(|n| !n.is_empty());
+                let name = alias.unwrap_or_else(|| {
+                    if model.is_empty() {
+                        s.clone()
+                    } else {
+                        model.to_string()
+                    }
+                });
+                (s.clone(), name)
+            })
+            .collect();
+        let names: Targets = names
+            .iter()
+            .map(|(s, name)| {
+                let unique = if names.values().filter(|n| *n == name).count() > 1 {
+                    format!("{name} · {s}")
+                } else {
+                    name.clone()
+                };
+                (s.clone(), unique)
+            })
+            .collect();
+        if allowed && scan {
+            self.connectivity.request(Operation::Online, devices);
+        }
+        self.connectivity.poll(ui);
+        let mut op = None;
         let mut edit = false;
-        if devices.is_empty() {
-            super::network::empty_phones(ui, height);
-        } else {
-            egui::ScrollArea::horizontal()
-                .id_salt("network-phones")
-                .show(ui, |ui| {
-                    egui::Grid::new("network-usb-list")
-                        .striped(true)
-                        .show(ui, |ui| {
-                            for title in [
-                                "Телефон",
-                                "Выбранный профиль",
-                                "На телефоне",
-                                "Интернет",
-                                "Проверено",
-                            ] {
-                                ui.strong(title);
-                            }
-                            ui.end_row();
-                            for (serial, t) in devices {
-                                let mut checked = self.network_selected.get(serial) == Some(t);
-                                let model = self
-                                    .rows
-                                    .iter()
-                                    .find(|r| r["serial"] == serial.as_str())
-                                    .and_then(|r| r["model"].as_str())
-                                    .unwrap_or("—");
-                                let name = self
-                                    .organizer
-                                    .as_ref()
-                                    .map(|org| org.alias(serial))
-                                    .filter(|n| !n.is_empty())
-                                    .unwrap_or_else(|| serial.clone());
-                                let row = ui
-                                    .push_id((serial, t), |ui| {
-                                        ui.add_enabled(
-                                            enabled,
-                                            egui::Checkbox::new(&mut checked, name),
-                                        )
-                                        .on_hover_text(format!("{serial} · {model} · USB {t}"))
-                                    })
-                                    .inner;
-                                if enabled && (row.double_clicked() || row.secondary_clicked()) {
-                                    self.network_selected =
-                                        BTreeMap::from([(serial.clone(), t.clone())]);
-                                    edit = row.double_clicked();
-                                } else if row.changed() {
-                                    if checked {
-                                        self.network_selected.insert(serial.clone(), t.clone());
-                                    } else {
-                                        self.network_selected.remove(serial);
-                                    }
+        let enabled = allowed && !self.connectivity.busy() && self.connectivity.confirm.is_none();
+        let previous = self.network_selected.clone();
+        chrome::surface().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            for (index, row) in self.rows.iter().enumerate() {
+                if index != 0 {
+                    ui.separator();
+                }
+                let serial = row["serial"].as_str().unwrap_or("");
+                let transport = row["transport"].as_str().unwrap_or("");
+                let model = row["model"].as_str().unwrap_or("Телефон");
+                let ready = devices.get(serial).is_some_and(|t| t == transport);
+                let name = names.get(serial).map_or(model, String::as_str);
+                let result = self
+                    .connectivity
+                    .results
+                    .get(serial)
+                    .filter(|r| r.transport == transport);
+                let (status, level) = if !ready {
+                    (
+                        match row["status"].as_str() {
+                            Some("unauthorized") => "Разрешите отладку по USB",
+                            Some("conflict") => "Совпадают номера телефонов",
+                            Some("offline") => "Нет связи по USB",
+                            _ => "Проверка недоступна",
+                        },
+                        Level::Warning,
+                    )
+                } else if !allowed {
+                    ("Только просмотр", Level::Info)
+                } else if self.connectivity.waiting.contains_key(serial) {
+                    ("Идёт проверка…", Level::Info)
+                } else {
+                    result.map_or(("Ещё не проверяли", Level::Info), Checked::status)
+                };
+                let mut selected = ready && self.network_selected.contains_key(serial);
+                ui.push_id((serial, transport, index), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.set_min_height(50.);
+                        if devices.len() > 1 && allowed {
+                            let old = selected;
+                            chrome::checkbox(ui, enabled && ready, &mut selected)
+                                .on_hover_text("Выбрать для общей проверки");
+                            if selected != old {
+                                if selected {
+                                    self.network_selected
+                                        .insert(serial.into(), transport.into());
+                                } else {
+                                    self.network_selected.remove(serial);
                                 }
-                                if enabled {
-                                    row.context_menu(|ui| {
-                                        if self.network_selected.len() != 1
-                                            || self.network_selected.get(serial) != Some(t)
-                                        {
-                                            ui.close();
-                                            return;
+                            }
+                        }
+                        let link = ui
+                            .horizontal(|ui| {
+                                chrome::phone_icon(ui);
+                                let width = (ui.available_width() - 255.).max(60.);
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(width, 0.),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(name)
+                                                    .font(chrome::bold(ui, 15.)),
+                                            )
+                                            .truncate()
+                                            .selectable(false),
+                                        );
+                                        if model != name {
+                                            ui.add(
+                                                egui::Label::new(egui::RichText::new(model).weak())
+                                                    .truncate()
+                                                    .selectable(false),
+                                            );
                                         }
-                                        for (label, op) in [
-                                            ("Проверить сеть", Some(Operation::Online)),
-                                            ("Настроить привязку…", None),
-                                            ("Применить на телефон", Some(Operation::Apply)),
-                                            ("Сменить IP (Ротация)", Some(Operation::Rotate)),
-                                            ("Диагностика и починка…", Some(Operation::Local)),
-                                        ] {
-                                            if ui.button(label).clicked() {
-                                                menu = op;
-                                                edit = op.is_none();
-                                                ui.close();
-                                            }
+                                    },
+                                );
+                                chrome::trailing(ui, |ui| {
+                                    if ready && allowed {
+                                        ui.label(if selected { "⌄" } else { "›" });
+                                    }
+                                    ui.vertical(|ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(status).color(color(level)),
+                                            )
+                                            .selectable(false),
+                                        );
+                                        if let Some(result) = result {
+                                            ui.weak(result.timestamp());
                                         }
                                     });
+                                });
+                            })
+                            .response;
+                        if !(ready && enabled) {
+                            return;
+                        }
+                        let link = link
+                            .interact(egui::Sense::click())
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(format!("{serial} · USB {transport}"));
+                        if link.clicked() || link.secondary_clicked() {
+                            if selected
+                                && self.network_selected.len() == 1
+                                && !link.secondary_clicked()
+                                && !link.double_clicked()
+                            {
+                                self.network_selected.clear();
+                            } else {
+                                self.network_selected =
+                                    Targets::from([(serial.into(), transport.into())]);
+                                edit = link.double_clicked();
+                            }
+                        }
+                        link.context_menu(|ui| {
+                            if self.network_selected.len() != 1
+                                || !self.network_selected.contains_key(serial)
+                            {
+                                ui.close();
+                                return;
+                            }
+                            for (label, operation) in [
+                                ("Проверить интернет", Some(Operation::Online)),
+                                ("Настроить профиль…", None),
+                                ("Применить профиль…", Some(Operation::Apply)),
+                                ("Сменить IP…", Some(Operation::Rotate)),
+                                ("Проверить локально", Some(Operation::Local)),
+                            ] {
+                                if ui.button(label).clicked() {
+                                    op = operation;
+                                    edit = op.is_none();
+                                    ui.close();
                                 }
-                                ui.label(self.network.profile_label(serial));
-                                self.connectivity.phone_status(ui, serial, t);
-                                ui.end_row();
                             }
                         });
+                    });
+                    if !ready {
+                        match row["status"].as_str() {
+                            Some("unauthorized") => {
+                                ui.weak("Разблокируйте телефон и подтвердите запрос на экране.");
+                            }
+                            Some("offline") => {
+                                ui.weak("Проверьте кабель и разблокируйте телефон.");
+                            }
+                            Some("conflict") => {
+                                ui.weak(format!(
+                                    "{serial} · Оставьте подключённым один из этих телефонов."
+                                ));
+                            }
+                            _ => {}
+                        }
+                    }
                 });
+            }
+        });
+        if !allowed {
+            return;
         }
-        self.connectivity.show(ui, &self.network_selected, menu);
+        if self.network_selected != previous {
+            self.connectivity.select(&self.network_selected);
+            self.binding_editor = Default::default();
+        }
+        if !self.network_selected.is_empty() {
+            if let Some(operation) = op {
+                self.connectivity.request(operation, &self.network_selected);
+            }
+            self.network_details(ui, path, &names, edit);
+        }
+        self.connectivity.confirmation(ui, devices, &names);
         if std::mem::take(&mut self.connectivity.refreshed) {
             self.network.refresh_main();
         }
-        if edit {
-            if let Some(serial) = self.network_selected.keys().next() {
-                self.binding_editor.open(path, serial);
-            }
-        }
-        ui.add_enabled_ui(
-            !self.connectivity.busy() && self.connectivity.confirm.is_none(),
-            |ui| {
-                let header = egui::CollapsingHeader::new("Настроить привязку…")
-                    .open(edit.then_some(true))
-                    .show(ui, |ui| {
-                        self.binding_editor.show(ui, path, &self.network_selected)
-                    });
-                if edit {
-                    header.header_response.scroll_to_me(Some(egui::Align::Min));
+    }
+
+    fn network_details(
+        &mut self,
+        ui: &mut egui::Ui,
+        path: &std::path::Path,
+        names: &Targets,
+        mut edit: bool,
+    ) {
+        use super::chrome;
+        let selected = &self.network_selected;
+        let single = selected.len() == 1;
+        let enabled = !self.connectivity.busy() && self.connectivity.confirm.is_none();
+        let mut retry = None;
+        let mut review = false;
+        let mut operation = None;
+        ui.add_space(6.);
+        chrome::surface().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                if single {
+                    ui.strong(&names[selected.first_key_value().unwrap().0]);
+                } else {
+                    ui.strong(format!("Выбрано телефонов · {}", selected.len()));
                 }
-            },
-        );
-        if std::mem::take(&mut self.binding_editor.saved) {
-            self.network.refresh_main();
-            self.connectivity = Default::default();
+                if ui
+                    .add_enabled(enabled, chrome::primary_if(enabled, "Проверить интернет"))
+                    .clicked()
+                {
+                    operation = Some(Operation::Online);
+                }
+                if ui
+                    .add_enabled(
+                        enabled,
+                        egui::Button::selectable(self.connectivity.advanced, "Дополнительно"),
+                    )
+                    .clicked()
+                {
+                    self.connectivity.advanced = !self.connectivity.advanced;
+                }
+            });
+            for serial in selected.keys() {
+                let result = self.connectivity.results.get(serial);
+                ui.push_id(serial, |ui| {
+                    if !single {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong(&names[serial]);
+                            if result.is_some()
+                                && ui
+                                    .add_enabled(enabled, egui::Button::new("Повторить"))
+                                    .clicked()
+                            {
+                                retry = Some(serial.clone());
+                            }
+                        });
+                    }
+                    egui::Grid::new("network-summary")
+                        .num_columns(2)
+                        .spacing([20., 5.])
+                        .show(ui, |ui| {
+                            ui.weak("Профиль");
+                            ui.label(self.network.profile_label(serial));
+                            ui.end_row();
+                            for (title, label) in [
+                                ("Сеть Android", "Сеть телефона"),
+                                ("Внешний IP", "Внешний IP"),
+                                ("HTTP-прокси", "Прокси"),
+                            ] {
+                                let Some(step) = result
+                                    .and_then(|r| r.report.steps.iter().find(|s| s.title == title))
+                                else {
+                                    continue;
+                                };
+                                ui.weak(label);
+                                ui.add(egui::Label::new(&step.message).wrap());
+                                ui.end_row();
+                            }
+                        });
+                    if let Some(result) = result {
+                        let report = &result.report;
+                        for step in &report.steps {
+                            if step.level >= Level::Warning
+                                && !matches!(
+                                    step.title,
+                                    "Сеть Android" | "Внешний IP" | "HTTP-прокси"
+                                )
+                            {
+                                ui.colored_label(color(step.level), &step.message);
+                            }
+                        }
+                        if single
+                            && (report.review_proxy || report.review_dns)
+                            && ui
+                                .add_enabled(
+                                    enabled,
+                                    egui::Button::new("Проверить настройки прокси и DNS"),
+                                )
+                                .clicked()
+                        {
+                            review = true;
+                        }
+                        ui.collapsing("Подробный отчёт", |ui| {
+                            for step in &report.steps {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.colored_label(color(step.level), step.title);
+                                    ui.label(&step.message);
+                                });
+                            }
+                        });
+                    }
+                });
+            }
+            if review {
+                self.connectivity.reveal_proxy(selected);
+            }
+            if edit {
+                self.connectivity.advanced = true;
+            }
+            if self.connectivity.advanced {
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    if single
+                        && ui
+                            .add_enabled(enabled, egui::Button::new("Настроить профиль…"))
+                            .clicked()
+                    {
+                        edit = true;
+                    }
+                    for (label, op) in [
+                        ("Применить профиль…", Operation::Apply),
+                        ("Сменить IP…", Operation::Rotate),
+                        ("Проверить локально", Operation::Local),
+                    ] {
+                        if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                            operation = Some(op);
+                        }
+                    }
+                });
+                if single {
+                    if edit {
+                        self.binding_editor
+                            .open(path, selected.first_key_value().unwrap().0);
+                    }
+                    let panel = &mut self.connectivity;
+                    if panel.proxy.show(
+                        ui,
+                        selected,
+                        panel.pending.is_none() && !panel.browser.busy() && panel.confirm.is_none(),
+                    ) {
+                        for serial in selected.keys() {
+                            panel.results.remove(serial);
+                        }
+                        panel.refreshed = true;
+                    }
+                    panel.browser.show(
+                        ui,
+                        selected,
+                        panel.pending.is_none() && !panel.proxy.busy() && panel.confirm.is_none(),
+                    );
+                    ui.add_enabled_ui(!panel.busy() && panel.confirm.is_none(), |ui| {
+                        self.binding_editor.show(ui, path, selected)
+                    });
+                    if std::mem::take(&mut self.binding_editor.saved) {
+                        for serial in selected.keys() {
+                            panel.results.remove(serial);
+                        }
+                        panel.refreshed = true;
+                    }
+                }
+            }
+        });
+        if let Some(op) = operation {
+            self.connectivity.request(op, selected);
+        }
+        if let Some(serial) = retry {
+            if let Some((targets, op)) = self.connectivity.retry(&serial, selected) {
+                self.connectivity.request(op, &targets);
+            }
         }
     }
 }

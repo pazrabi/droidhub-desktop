@@ -177,14 +177,13 @@ impl Login {
         #[cfg(not(any(windows, target_os = "macos")))]
         ui.weak("Запуск окна при входе доступен на macOS и Windows.");
         #[cfg(any(windows, target_os = "macos"))]
-        ui.collapsing("Запуск при входе в систему", |ui| {
-            self.controls(ui)
-        });
+        self.controls(ui);
     }
     #[cfg(any(windows, target_os = "macos"))]
     fn controls(&mut self, ui: &mut egui::Ui) {
-        ui.weak("Открывать окно DroidHub для текущего пользователя. Сначала переместите сборку в постоянную папку.");
-        if self.state.is_none() || ui.small_button("Проверить настройку").clicked()
+        if self.state.is_none()
+            || (matches!(self.state, Some(Err(_)))
+                && ui.small_button("Проверить ещё раз").clicked())
         {
             self.state = Some(update(None).map_err(|e| e.to_string()));
         }
@@ -192,7 +191,8 @@ impl Login {
             Ok(on) => {
                 let mut enabled = *on;
                 if ui
-                    .checkbox(&mut enabled, "Открывать DroidHub при входе")
+                    .checkbox(&mut enabled, "Открывать при входе в систему")
+                    .on_hover_text("Перед включением переместите приложение в постоянную папку.")
                     .changed()
                 {
                     self.state = Some(

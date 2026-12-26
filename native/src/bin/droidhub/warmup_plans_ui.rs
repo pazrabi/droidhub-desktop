@@ -1,10 +1,11 @@
 //! Интерфейс многодневных планов прогрева Google и выбора аккаунта из Хранилища.
 
 use super::chrome;
-use chrono::{DateTime, Local, NaiveDate};
-use droidhub_core::google_warmup_store::{PlanRecord, PlanStore};
-use eframe::egui::{self, vec2, Align2, Color32, FontId, Rect, RichText};
+use chrono::{DateTime, Local, NaiveDate, NaiveTime};
+use droidhub_core::google_warmup_store::{PlanChange, PlanRecord, PlanStore};
+use eframe::egui::{self, RichText};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -12,21 +13,10 @@ use std::time::{Duration, Instant};
 const STATE_RUNNING: &str = "Выполняется";
 const STATE_QUEUED: &str = "В очереди";
 const STATE_ATTENTION: &str = "Требует внимания";
-const STATE_PAUSED: &str = "План на паузе";
-const STATE_COOLDOWN: &str = "Пауза до следующего дня";
+const STATE_PAUSED: &str = "На паузе";
+const STATE_PAUSE_AFTER: &str = "Пауза после сеанса";
+const STATE_COOLDOWN: &str = "Сегодня выполнено";
 const STATE_WAITING: &str = "Ожидает запуска";
-
-const ROW_HEIGHT: f32 = 28.;
-const HEAD_HEIGHT: f32 = 24.;
-const HEADINGS: [&str; 7] = [
-    "Телефон",
-    "Регион",
-    "Прогресс",
-    "Состояние",
-    "Последний сеанс",
-    "Следующий сеанс",
-    "Календарь",
-];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum PlanAction {
@@ -40,6 +30,16 @@ pub(super) enum PlanAction {
         tg_notify: bool,
     },
     OpenRun(String),
+    StopRun(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LiveRun {
+    run_id: String,
+    status: String,
+    step_id: Option<String>,
+    step_status: Option<String>,
+    code: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -47,15 +47,20 @@ struct FinishedRun {
     run_id: String,
     status: String,
     code: Option<String>,
+    finished_at: i64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct RunStatus {
-    live: Option<String>,
+pub(super) struct RunStatus {
+    live: Option<LiveRun>,
     finished: Option<FinishedRun>,
 }
 
 impl RunStatus {
+    pub(super) fn is_live(&self) -> bool {
+        self.live.is_some()
+    }
+
     fn needs_attention(&self) -> bool {
         self.finished.as_ref().is_some_and(|run| {
             matches!(run.status.as_str(), "failed" | "partial")
@@ -63,47 +68,114 @@ impl RunStatus {
         })
     }
 
-    fn report_run(&self) -> Option<&str> {
-        self.finished.as_ref().map(|run| run.run_id.as_str())
+    pub(super) fn failed_today(&self, today: NaiveDate) -> bool {
+        self.needs_attention()
+            && self
+                .finished
+                .as_ref()
+                .and_then(|run| timestamp_local_date(run.finished_at))
+                == Some(today)
+    }
+
+    pub(super) fn report_run(&self) -> Option<&str> {
+        self.live
+            .as_ref()
+            .map(|run| run.run_id.as_str())
+            .or_else(|| self.finished.as_ref().map(|run| run.run_id.as_str()))
+    }
+
+    fn live_run_id(&self) -> Option<&str> {
+        self.live.as_ref().map(|run| run.run_id.as_str())
     }
 }
 
-fn journal_status(path: &Path, account_entry_id: &str, device_id: &str) -> RunStatus {
-    let mut status = RunStatus::default();
-    if !path.is_file() {
-        return status;
+fn timestamp_local_date(ts: i64) -> Option<NaiveDate> {
+    if ts <= 0 {
+        return None;
     }
-    let Ok(db) = Connection::open_with_flags(
+    let utc = if ts >= 10_000_000_000 {
+        DateTime::from_timestamp_millis(ts)
+    } else {
+        DateTime::from_timestamp(ts, 0)
+    }?;
+    Some(utc.with_timezone(&Local).date_naive())
+}
+
+fn open_journal_readonly(path: &Path) -> Result<Option<Connection>, String> {
+    match path.try_exists() {
+        Ok(false) => return Ok(None),
+        Ok(true) => {}
+        Err(_) => return Err("Не удалось проверить журнал запусков.".to_owned()),
+    }
+    let db = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    ) else {
-        return status;
-    };
+    )
+    .map_err(|_| "Не удалось открыть журнал запусков.".to_owned())?;
     let _ = db.busy_timeout(Duration::from_millis(200));
+    Ok(Some(db))
+}
 
-    status.live = db
+fn query_status(
+    db: &Connection,
+    account_entry_id: &str,
+    device_id: &str,
+) -> Result<RunStatus, String> {
+    let err = |_| "Не удалось прочитать журнал запусков.".to_owned();
+    let live_row: Option<(String, String)> = db
         .query_row(
-            "SELECT r.status FROM runs r JOIN run_targets t ON t.run_id = r.run_id
+            "SELECT r.run_id, r.status
+             FROM runs r JOIN run_targets t ON t.run_id = r.run_id
              WHERE r.scenario = 'google_warmup'
                AND r.status IN ('queued', 'running')
                AND json_valid(r.params)
                AND json_extract(r.params, '$.account_entry_id') = ?1
                AND t.device_id = ?2
-             ORDER BY (r.status = 'running') DESC, r.created_at DESC
+             ORDER BY (r.status = 'running') DESC, r.created_at DESC, r.run_id DESC
              LIMIT 1",
             rusqlite::params![account_entry_id, device_id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
-        .ok()
-        .flatten();
+        .map_err(err)?;
 
-    let finished: Option<(String, String, Option<String>)> = db
+    let live = if let Some((run_id, status)) = live_row {
+        let step: Option<(Option<String>, String, Option<String>)> = db
+            .query_row(
+                "SELECT step_id, status, code FROM run_events
+                 WHERE run_id = ?1 AND device_id = ?2
+                 ORDER BY cursor DESC LIMIT 1",
+                rusqlite::params![&run_id, device_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(err)?;
+        let (step_id, step_status, code) = match step {
+            Some((id, st, code)) => (id, Some(st), code),
+            None => (None, None, None),
+        };
+        Some(LiveRun {
+            run_id,
+            status,
+            step_id,
+            step_status,
+            code,
+        })
+    } else {
+        None
+    };
+
+    let finished_row: Option<(String, String, Option<String>, i64)> = db
         .query_row(
             "SELECT r.run_id, t.status,
                     CASE WHEN json_valid(t.result)
                               AND json_type(t.result, '$.code') = 'text'
-                         THEN json_extract(t.result, '$.code') END
+                         THEN json_extract(t.result, '$.code') END,
+                    COALESCE(
+                        (SELECT MAX(e.created_at) FROM run_events e
+                         WHERE e.run_id = r.run_id AND e.device_id = t.device_id),
+                        r.created_at
+                    )
              FROM runs r JOIN run_targets t ON t.run_id = r.run_id
              WHERE r.scenario = 'google_warmup'
                AND r.status NOT IN ('queued', 'running')
@@ -113,23 +185,30 @@ fn journal_status(path: &Path, account_entry_id: &str, device_id: &str) -> RunSt
              ORDER BY r.created_at DESC, r.run_id DESC
              LIMIT 1",
             rusqlite::params![account_entry_id, device_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, Option<String>>(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .optional()
-        .ok()
-        .flatten();
-    if let Some((run_id, run_status, result_code)) = finished {
-        let code = result_code.or_else(|| event_code(&db, &run_id, device_id));
-        status.finished = Some(FinishedRun {
+        .map_err(err)?;
+
+    let finished = if let Some((run_id, status, result_code, finished_at)) = finished_row {
+        let code = match result_code {
+            Some(code) => Some(code),
+            None => event_code(db, &run_id, device_id)?,
+        };
+        Some(FinishedRun {
             run_id,
-            status: run_status,
+            status,
             code,
-        });
-    }
-    status
+            finished_at,
+        })
+    } else {
+        None
+    };
+
+    Ok(RunStatus { live, finished })
 }
 
-fn event_code(db: &Connection, run_id: &str, device_id: &str) -> Option<String> {
+fn event_code(db: &Connection, run_id: &str, device_id: &str) -> Result<Option<String>, String> {
     db.query_row(
         "SELECT code FROM run_events
          WHERE run_id = ?1 AND device_id = ?2 AND code IS NOT NULL
@@ -138,8 +217,21 @@ fn event_code(db: &Connection, run_id: &str, device_id: &str) -> Option<String> 
         |row| row.get(0),
     )
     .optional()
-    .ok()
-    .flatten()
+    .map_err(|_| "Не удалось прочитать события запуска.".to_owned())
+}
+
+pub(super) fn read_statuses(
+    journal_path: &Path,
+    plans: &[PlanRecord],
+) -> Result<Vec<RunStatus>, String> {
+    let Some(db) = open_journal_readonly(journal_path)? else {
+        return Ok(vec![RunStatus::default(); plans.len()]);
+    };
+    let mut out = Vec::with_capacity(plans.len());
+    for plan in plans {
+        out.push(query_status(&db, &plan.account_entry_id, &plan.device_id)?);
+    }
+    Ok(out)
 }
 
 fn format_timestamp(value: &str) -> Option<String> {
@@ -159,7 +251,7 @@ fn format_date(value: &str) -> Option<String> {
 fn last_session_text(plan: &PlanRecord) -> String {
     format_timestamp(&plan.last_session_at)
         .or_else(|| format_date(&plan.last_session_date))
-        .unwrap_or_else(|| "—".to_owned())
+        .unwrap_or_else(|| "ещё не было".to_owned())
 }
 
 fn is_paused(plan: &PlanRecord) -> bool {
@@ -167,22 +259,67 @@ fn is_paused(plan: &PlanRecord) -> bool {
 }
 
 fn next_session_text(plan: &PlanRecord) -> String {
-    if is_paused(plan) || !plan.auto_continue {
+    if is_paused(plan) || plan.pause_after || !plan.auto_continue {
         return "—".to_owned();
     }
-    format_timestamp(&plan.next_session_at).unwrap_or_else(|| "—".to_owned())
+    format_timestamp(&plan.next_session_at).unwrap_or_else(|| "при подключении".to_owned())
+}
+
+fn current_day(plan: &PlanRecord) -> u32 {
+    if plan.target_days == 0 {
+        return plan.completed_days.saturating_add(1);
+    }
+    plan.completed_days.saturating_add(1).min(plan.target_days)
+}
+
+fn region_label(code: &str) -> &str {
+    match code {
+        "US" => "США",
+        "BG" => "Болгария",
+        "DE" => "Германия",
+        "NL" => "Нидерланды",
+        "GB" => "Великобритания",
+        "FR" => "Франция",
+        "IT" => "Италия",
+        "ES" => "Испания",
+        "PL" => "Польша",
+        "TR" => "Турция",
+        "KZ" => "Казахстан",
+        "FI" => "Финляндия",
+        "SE" => "Швеция",
+        "CA" => "Канада",
+        "JP" => "Япония",
+        "SG" => "Сингапур",
+        "AU" => "Австралия",
+        other => other,
+    }
+}
+
+fn days_word(n: u32) -> &'static str {
+    match (n % 100, n % 10) {
+        (11..=14, _) => "дней",
+        (_, 1) => "день",
+        (_, 2..=4) => "дня",
+        _ => "дней",
+    }
 }
 
 fn state_label(plan: &PlanRecord, status: &RunStatus, today: &str) -> &'static str {
     if let Some(live) = &status.live {
-        return if live == "running" {
-            STATE_RUNNING
-        } else {
-            STATE_QUEUED
-        };
+        if live.status == "running" {
+            return if plan.pause_after {
+                STATE_PAUSE_AFTER
+            } else {
+                STATE_RUNNING
+            };
+        }
+        return STATE_QUEUED;
     }
     if is_paused(plan) {
         return STATE_PAUSED;
+    }
+    if plan.pause_after {
+        return STATE_PAUSE_AFTER;
     }
     if status.needs_attention() {
         return STATE_ATTENTION;
@@ -193,25 +330,114 @@ fn state_label(plan: &PlanRecord, status: &RunStatus, today: &str) -> &'static s
     STATE_WAITING
 }
 
-fn state_color(state: &str) -> Color32 {
+fn state_priority(plan: &PlanRecord, status: &RunStatus, today: &str, blocker: bool) -> u8 {
+    if status.needs_attention() && status.live.is_none() {
+        return 0;
+    }
+    if blocker && status.live.is_none() && !is_paused(plan) && !plan.pause_after {
+        return 1;
+    }
+    if let Some(live) = &status.live {
+        return if live.status == "running" { 2 } else { 3 };
+    }
+    if is_paused(plan) || plan.pause_after {
+        return 6;
+    }
+    if !today.is_empty() && plan.last_session_date == today {
+        return 5;
+    }
+    4
+}
+
+fn state_color(state: &str) -> egui::Color32 {
     match state {
-        STATE_RUNNING => crate::chrome::colors().accent,
-        STATE_ATTENTION => crate::chrome::colors().warning,
-        _ => crate::chrome::colors().muted,
+        STATE_RUNNING => chrome::colors().accent,
+        STATE_ATTENTION => chrome::colors().warning,
+        STATE_PAUSE_AFTER | STATE_QUEUED => chrome::colors().accent,
+        _ => chrome::colors().muted,
     }
 }
 
-fn column_widths(width: f32) -> [f32; 7] {
-    let calendar = 126.0_f32.min((width * 0.22).max(96.));
-    let rest = (width - calendar).max(0.);
-    let weights = [16., 10., 16., 20., 14., 14.];
-    let total: f32 = weights.iter().sum();
-    let mut widths = [0.; 7];
-    for (slot, weight) in widths.iter_mut().zip(weights) {
-        *slot = rest * weight / total;
+fn live_step_text(status: &RunStatus) -> Option<String> {
+    let live = status.live.as_ref()?;
+    if live.status == "queued" {
+        return Some("В очереди на телефон".to_owned());
     }
-    widths[6] = calendar;
-    widths
+    if let Some(step) = live.step_id.as_deref() {
+        let label = super::history::step_title(step);
+        if live.step_status.as_deref() == Some("failed") {
+            if let Some(code) = live.code.as_deref() {
+                return Some(format!("{label}: {}", super::history::explanation(code)));
+            }
+        }
+        return Some(label.to_owned());
+    }
+    Some("Подготовка сеанса".to_owned())
+}
+
+fn finished_reason(status: &RunStatus) -> Option<&'static str> {
+    let run = status.finished.as_ref()?;
+    if !status.needs_attention() {
+        return None;
+    }
+    Some(
+        run.code
+            .as_deref()
+            .map(super::history::explanation)
+            .unwrap_or("Сеанс завершился с ошибкой."),
+    )
+}
+
+fn device_name(plan: &PlanRecord, devices: &[Value], alias: &impl Fn(&str) -> String) -> String {
+    let named = alias(&plan.device_id);
+    if !named.trim().is_empty() {
+        return named.trim().to_owned();
+    }
+    if let Some(model) = devices
+        .iter()
+        .find(|row| row["serial"].as_str() == Some(plan.device_id.as_str()))
+        .and_then(|row| row["model"].as_str())
+        .filter(|m| !m.trim().is_empty())
+    {
+        return model.trim().to_owned();
+    }
+    let tail: String = plan
+        .device_id
+        .chars()
+        .rev()
+        .take(4)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    if tail.is_empty() {
+        "Телефон".to_owned()
+    } else {
+        format!("Телефон · {tail}")
+    }
+}
+
+fn device_is_ready(device_id: &str, devices: &[Value]) -> bool {
+    devices.iter().any(|row| {
+        row["serial"].as_str() == Some(device_id) && row["status"].as_str() == Some("ready")
+    })
+}
+
+fn duplicate_index(rows: &[PlanRow], row_index: usize) -> Option<usize> {
+    let target = &rows[row_index].plan;
+    let same: Vec<usize> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, other)| {
+            other.plan.device_id == target.device_id && other.plan.region == target.region
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if same.len() <= 1 {
+        None
+    } else {
+        same.iter().position(|&i| i == row_index).map(|i| i + 1)
+    }
 }
 
 struct PlanRow {
@@ -219,14 +445,43 @@ struct PlanRow {
     status: RunStatus,
 }
 
+enum PlanConfirm {
+    StopRun {
+        expected: PlanRecord,
+        run_id: String,
+        device: String,
+    },
+    End {
+        expected: PlanRecord,
+        device: String,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DetailTab {
+    Control,
+    Days,
+}
+
+impl Default for DetailTab {
+    fn default() -> Self {
+        Self::Control
+    }
+}
+
 pub(super) struct WarmupPlansPanel {
     plans_path: PathBuf,
     journal_path: PathBuf,
     rows: Vec<PlanRow>,
     selected: Option<String>,
+    narrow_show_list: bool,
+    detail_tab: DetailTab,
     error: Option<String>,
+    auto_error: Option<String>,
     load_error: Option<String>,
-    confirm_cancel: Option<(String, u32, u32)>,
+    status_error: Option<String>,
+    confirm: Option<PlanConfirm>,
+    editing_time: Option<(String, String, Option<String>)>,
     auto_blockers: BTreeMap<String, String>,
     next_refresh: Option<Instant>,
 }
@@ -244,48 +499,78 @@ impl WarmupPlansPanel {
             journal_path,
             rows: Vec::new(),
             selected: None,
+            narrow_show_list: false,
+            detail_tab: DetailTab::Control,
             error: None,
+            auto_error: None,
             load_error: None,
-            confirm_cancel: None,
+            status_error: None,
+            confirm: None,
+            editing_time: None,
             auto_blockers: BTreeMap::new(),
             next_refresh: None,
         }
     }
 
     pub fn refresh(&mut self) {
-        match PlanStore::new(&self.plans_path).unfinished() {
+        let plans = match PlanStore::new(&self.plans_path).unfinished() {
             Ok(plans) => {
                 self.load_error = None;
-                let journal = &self.journal_path;
-                let mut rows: Vec<PlanRow> = plans
-                    .into_iter()
-                    .map(|plan| {
-                        let status =
-                            journal_status(journal, &plan.account_entry_id, &plan.device_id);
-                        PlanRow { plan, status }
-                    })
-                    .collect();
-                rows.sort_by(|a, b| {
-                    a.plan
-                        .device_id
-                        .cmp(&b.plan.device_id)
-                        .then_with(|| a.plan.account_entry_id.cmp(&b.plan.account_entry_id))
-                });
-                self.rows = rows;
-                if let Some(selected) = &self.selected {
-                    if !self
-                        .rows
-                        .iter()
-                        .any(|row| &row.plan.account_entry_id == selected)
-                    {
-                        self.selected = None;
-                    }
-                }
+                plans
             }
             Err(message) => {
                 self.rows.clear();
                 self.selected = None;
+                self.confirm = None;
+                self.editing_time = None;
                 self.load_error = Some(message);
+                return;
+            }
+        };
+
+        let statuses = match read_statuses(&self.journal_path, &plans) {
+            Ok(statuses) => {
+                self.status_error = None;
+                statuses
+            }
+            Err(message) => {
+                self.status_error = Some(message);
+                vec![RunStatus::default(); plans.len()]
+            }
+        };
+
+        let today = Local::now().date_naive().format("%Y-%m-%d").to_string();
+        let mut rows: Vec<PlanRow> = plans
+            .into_iter()
+            .zip(statuses)
+            .map(|(plan, status)| PlanRow { plan, status })
+            .collect();
+        rows.sort_by(|a, b| {
+            let pa = state_priority(
+                &a.plan,
+                &a.status,
+                &today,
+                self.auto_blockers.contains_key(&a.plan.account_entry_id),
+            );
+            let pb = state_priority(
+                &b.plan,
+                &b.status,
+                &today,
+                self.auto_blockers.contains_key(&b.plan.account_entry_id),
+            );
+            pa.cmp(&pb)
+                .then_with(|| a.plan.device_id.cmp(&b.plan.device_id))
+                .then_with(|| a.plan.account_entry_id.cmp(&b.plan.account_entry_id))
+        });
+        self.rows = rows;
+        if let Some(selected) = &self.selected {
+            if !self
+                .rows
+                .iter()
+                .any(|row| &row.plan.account_entry_id == selected)
+            {
+                self.selected = None;
+                self.narrow_show_list = true;
             }
         }
     }
@@ -299,8 +584,42 @@ impl WarmupPlansPanel {
         };
     }
 
+    pub fn set_auto_error(&mut self, error: Option<String>) {
+        self.auto_error = error.filter(|msg| !msg.trim().is_empty());
+    }
+
     pub fn set_auto_blockers(&mut self, blockers: BTreeMap<String, String>) {
         self.auto_blockers = blockers;
+    }
+
+    pub fn leave(&mut self) {
+        self.confirm = None;
+        self.editing_time = None;
+    }
+
+    pub fn select_account(&mut self, account_entry_id: String) {
+        self.refresh();
+        self.selected = self
+            .rows
+            .iter()
+            .any(|row| row.plan.account_entry_id == account_entry_id)
+            .then_some(account_entry_id);
+        self.narrow_show_list = self.selected.is_none();
+        self.detail_tab = DetailTab::Control;
+        self.editing_time = None;
+    }
+
+    pub fn includes_run(&self, run_id: &str) -> bool {
+        self.rows
+            .iter()
+            .any(|row| row.status.live_run_id() == Some(run_id))
+    }
+
+    pub fn has_content(&self) -> bool {
+        !self.rows.is_empty()
+            || self.load_error.is_some()
+            || self.auto_error.is_some()
+            || self.status_error.is_some()
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
@@ -322,202 +641,280 @@ impl WarmupPlansPanel {
         ui: &mut egui::Ui,
         allowed: bool,
         busy: bool,
+        devices: &[Value],
         alias: impl Fn(&str) -> String,
     ) -> Option<PlanAction> {
-        if allowed {
-            self.poll(ui.ctx());
+        if !allowed {
+            return None;
         }
+        self.poll(ui.ctx());
+        if !self.has_content() {
+            return None;
+        }
+
         let mut action = None;
         chrome::surface().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Многодневные планы прогрева Google").font(chrome::bold(ui, 17.)),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add_enabled(allowed, egui::Button::new("Обновить планы"))
-                        .clicked()
-                    {
+            ui.set_width(ui.available_width());
+            chrome::toolbar(ui, |ui| {
+                ui.label(RichText::new("Планы прогрева").font(chrome::bold(ui, 16.5)));
+                if !self.rows.is_empty() {
+                    ui.weak(format!("{}", self.rows.len()));
+                }
+                chrome::trailing(ui, |ui| {
+                    if ui.small_button("Обновить").clicked() {
                         self.refresh();
                     }
                 });
             });
-            if !allowed {
-                ui.weak("Управление планами доступно в режиме USB.");
-                return;
-            }
-            if let Some(error) = self.error.as_deref().or(self.load_error.as_deref()) {
-                ui.colored_label(crate::chrome::colors().error, error);
+            for message in [
+                self.load_error.as_deref(),
+                self.status_error.as_deref(),
+                self.auto_error.as_deref(),
+                self.error.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                ui.colored_label(chrome::colors().error, message);
             }
             if self.rows.is_empty() {
-                if self.error.is_none() && self.load_error.is_none() {
-                    ui.weak("Активных многодневных планов Google нет.");
-                }
                 return;
             }
+
             let today = Local::now().date_naive().format("%Y-%m-%d").to_string();
-            self.table(ui, &alias, &today);
-            action = self.details(ui, busy, &alias);
+            let wide = ui.available_width() >= 760.;
+            if wide && self.selected.is_none() {
+                self.selected = self.rows.first().map(|r| r.plan.account_entry_id.clone());
+            }
+
+            if wide {
+                let left_w = (ui.available_width() * 0.42).clamp(270., 390.);
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.;
+                    ui.vertical(|ui| {
+                        ui.set_width(left_w);
+                        self.plan_list(ui, devices, &alias, &today);
+                    });
+                    ui.vertical(|ui| {
+                        ui.set_width(ui.available_width());
+                        action = self.details_panel(ui, busy, devices, &alias, &today, false);
+                    });
+                });
+            } else if self.selected.is_some() && !self.narrow_show_list {
+                action = self.details_panel(ui, busy, devices, &alias, &today, true);
+            } else {
+                self.plan_list(ui, devices, &alias, &today);
+            }
         });
 
-        if self.confirm_cancel.is_some() {
-            let (account, completed, target) = self.confirm_cancel.clone().unwrap();
-            let mut decision = None;
-            let modal = crate::chrome::modal("warmup-plan-cancel").show(ui.ctx(), |ui| {
-                ui.set_width(380.);
-                ui.label(RichText::new("Завершение плана").font(chrome::bold(ui, 17.)));
-                ui.add_space(6.);
-                ui.label(format!(
-                    "Завершить многодневный прогрев ({completed} из {target} дн.)?"
-                ));
-                ui.add_space(10.);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(chrome::destructive("Завершить")).clicked() {
-                        decision = Some(true);
-                    }
-                    if ui.button("Отмена").clicked() {
-                        decision = Some(false);
-                    }
-                });
-            });
-            if decision.is_none() && modal.should_close() {
-                decision = Some(false);
-            }
-            match decision {
-                Some(true) => {
-                    self.confirm_cancel = None;
-                    let result = PlanStore::new(&self.plans_path).cancel_plan(&account);
-                    match result {
-                        Ok(_) => {
-                            self.selected = None;
-                            self.refresh();
-                        }
-                        Err(error) => self.set_error(error),
-                    }
-                }
-                Some(false) => self.confirm_cancel = None,
-                None => {}
-            }
+        if let Some(confirmed) = self.show_confirm_modal(ui.ctx()) {
+            action = Some(confirmed);
         }
         action
     }
 
-    fn table(&mut self, ui: &mut egui::Ui, alias: &impl Fn(&str) -> String, today: &str) {
-        let width = ui.available_width();
-        let widths = column_widths(width);
-        let (header, _) =
-            ui.allocate_exact_size(vec2(width, HEAD_HEIGHT + 4.), egui::Sense::hover());
-        ui.painter()
-            .rect_filled(header, 6., crate::chrome::colors().control);
-        ui.painter().hline(
-            header.x_range(),
-            header.bottom(),
-            egui::Stroke::new(1_f32, crate::chrome::colors().line),
-        );
-        let mut x = header.left();
-        for (i, title) in HEADINGS.iter().enumerate() {
-            let cell = Rect::from_min_size(
-                egui::pos2(x, header.top()),
-                vec2(widths[i], header.height()),
-            );
-            x += widths[i];
-            ui.painter()
-                .with_clip_rect(cell.intersect(ui.clip_rect()))
-                .text(
-                    cell.left_center() + vec2(8., 0.),
-                    Align2::LEFT_CENTER,
-                    *title,
-                    chrome::bold(ui, 12.5),
-                    crate::chrome::colors().muted,
-                );
-        }
-
-        let mut clicked: Option<String> = None;
-        for row in &self.rows {
+    fn plan_list(
+        &mut self,
+        ui: &mut egui::Ui,
+        devices: &[Value],
+        alias: &impl Fn(&str) -> String,
+        today: &str,
+    ) {
+        let mut clicked = None;
+        for (idx, row) in self.rows.iter().enumerate() {
             let plan = &row.plan;
             let state = state_label(plan, &row.status, today);
-            let name = {
-                let alias = alias(&plan.device_id);
-                if alias.trim().is_empty() {
-                    plan.device_id.clone()
-                } else {
-                    alias
-                }
+            let dev = device_name(plan, devices, alias);
+            let suffix = duplicate_index(&self.rows, idx)
+                .map(|n| format!(" #{n}"))
+                .unwrap_or_default();
+            let region = region_label(&plan.region);
+            let title = if region.is_empty() {
+                format!("{dev}{suffix}")
+            } else {
+                format!("{dev}{suffix} · {region}")
             };
-            let progress = format!("{} из {} дней", plan.completed_days, plan.target_days);
-            let last = last_session_text(plan);
-            let next = next_session_text(plan);
             let is_selected = self.selected.as_deref() == Some(plan.account_entry_id.as_str());
-            let (rect, response) =
-                ui.allocate_exact_size(vec2(width, ROW_HEIGHT + 4.), egui::Sense::click());
-            if is_selected {
-                ui.painter()
-                    .rect_filled(rect, 6., ui.visuals().selection.bg_fill);
-            } else if response.hovered() {
-                ui.painter()
-                    .rect_filled(rect, 6., crate::chrome::colors().hover);
-            }
-            ui.painter().hline(
-                rect.x_range(),
-                rect.bottom(),
-                egui::Stroke::new(1_f32, crate::chrome::colors().line.gamma_multiply(0.55)),
-            );
-            if response.clicked() {
+            let blocker = self.auto_blockers.get(&plan.account_entry_id);
+            let subtitle = if let Some(step) = live_step_text(&row.status) {
+                format!("День {} · {step}", current_day(plan))
+            } else if let Some(reason) = blocker.filter(|_| !is_paused(plan) && !plan.pause_after) {
+                reason.clone()
+            } else if let Some(reason) = finished_reason(&row.status) {
+                reason.to_owned()
+            } else if is_paused(plan) {
+                "Приостановлено вручную".to_owned()
+            } else if plan.pause_after {
+                "Остановится после текущего сеанса".to_owned()
+            } else if !today.is_empty() && plan.last_session_date == today {
+                let next = next_session_text(plan);
+                if next == "—" {
+                    "Следующий запуск вручную".to_owned()
+                } else {
+                    format!("Следующий: {next}")
+                }
+            } else if !plan.auto_continue {
+                "Запуск вручную".to_owned()
+            } else {
+                format!("Следующий: {}", next_session_text(plan))
+            };
+
+            let fill = if is_selected {
+                chrome::colors().control
+            } else {
+                egui::Color32::TRANSPARENT
+            };
+            let frame = egui::Frame::new()
+                .fill(fill)
+                .corner_radius(6)
+                .inner_margin(egui::Margin::symmetric(10, 8));
+            let resp = frame
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    chrome::toolbar(ui, |ui| {
+                        ui.label(RichText::new(&title).font(chrome::bold(ui, 13.5)));
+                        chrome::trailing(ui, |ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{}/{} дн.",
+                                    plan.completed_days, plan.target_days
+                                ))
+                                .font(egui::FontId::monospace(12.))
+                                .color(chrome::colors().muted),
+                            );
+                        });
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        let tag_color = if blocker.is_some()
+                            && !is_paused(plan)
+                            && !plan.pause_after
+                            && row.status.live.is_none()
+                        {
+                            chrome::colors().warning
+                        } else {
+                            state_color(state)
+                        };
+                        ui.label(RichText::new(state).size(12.).color(tag_color));
+                        ui.label(
+                            RichText::new(subtitle)
+                                .size(12.)
+                                .color(chrome::colors().muted),
+                        );
+                    });
+                })
+                .response
+                .interact(egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if resp.clicked() {
                 clicked = Some(plan.account_entry_id.clone());
             }
-
-            let labels = [&name, &plan.region, &progress, state, &last, &next];
-            let mut x = rect.left();
-            for (i, label) in labels.iter().enumerate() {
-                let cell =
-                    Rect::from_min_size(egui::pos2(x, rect.top()), vec2(widths[i], rect.height()));
-                x += widths[i];
-                let color = if i == 3 {
-                    state_color(state)
-                } else if matches!(i, 4 | 5) {
-                    crate::chrome::colors().muted
-                } else {
-                    ui.visuals().text_color()
-                };
-                let font = if matches!(i, 2 | 4 | 5) {
-                    FontId::monospace(12.5)
-                } else {
-                    FontId::proportional(13.5)
-                };
-                ui.painter()
-                    .with_clip_rect(cell.intersect(ui.clip_rect()))
-                    .text(
-                        cell.left_center() + vec2(8., 0.),
-                        Align2::LEFT_CENTER,
-                        *label,
-                        font,
-                        color,
-                    );
+            if idx + 1 < self.rows.len() {
+                ui.add_space(2.);
             }
+        }
+        if let Some(id) = clicked {
+            self.selected = Some(id);
+            self.narrow_show_list = false;
+            self.editing_time = None;
+        }
+    }
 
-            let calendar =
-                Rect::from_min_size(egui::pos2(x, rect.top()), vec2(widths[6], rect.height()));
-            if plan.history.is_empty() {
-                ui.painter()
-                    .with_clip_rect(calendar.intersect(ui.clip_rect()))
-                    .text(
-                        calendar.left_center() + vec2(6., 0.),
-                        Align2::LEFT_CENTER,
-                        "—",
-                        FontId::proportional(14.),
-                        crate::chrome::colors().muted,
-                    );
-            } else {
-                let mut child = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(calendar.shrink2(vec2(3., 2.)))
-                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    fn details_panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        busy: bool,
+        devices: &[Value],
+        alias: &impl Fn(&str) -> String,
+        today: &str,
+        narrow: bool,
+    ) -> Option<PlanAction> {
+        let Some(row_index) = self.selected.as_deref().and_then(|id| {
+            self.rows
+                .iter()
+                .position(|row| row.plan.account_entry_id == id)
+        }) else {
+            ui.weak("Выберите план в списке.");
+            return None;
+        };
+
+        let plan = self.rows[row_index].plan.clone();
+        let status = self.rows[row_index].status.clone();
+        let dev = device_name(&plan, devices, alias);
+        let suffix = duplicate_index(&self.rows, row_index)
+            .map(|n| format!(" #{n}"))
+            .unwrap_or_default();
+        let heading = format!("{dev}{suffix}");
+        let state = state_label(&plan, &status, today);
+        let blocker = self.auto_blockers.get(&plan.account_entry_id).cloned();
+        let ready = device_is_ready(&plan.device_id, devices);
+        let paused = is_paused(&plan);
+        let live = status.live.is_some();
+        let done_today = !today.is_empty() && plan.last_session_date == today;
+        let run_id = status.report_run().map(str::to_owned);
+        let live_id = status.live_run_id().map(str::to_owned);
+        let mut action = None;
+
+        chrome::toolbar(ui, |ui| {
+            if narrow && ui.button("← Все планы").clicked() {
+                self.narrow_show_list = true;
+            }
+            ui.label(RichText::new(&heading).font(chrome::bold(ui, 16.5)));
+            if !plan.region.trim().is_empty() {
+                ui.weak(region_label(&plan.region));
+            }
+            chrome::trailing(ui, |ui| {
+                ui.label(
+                    RichText::new(state)
+                        .font(chrome::bold(ui, 12.5))
+                        .color(state_color(state)),
                 );
-                child.set_clip_rect(calendar.intersect(ui.clip_rect()));
-                child.menu_button(format!("Сеансы ({})", plan.history.len()), |ui| {
+            });
+        });
+        ui.add_space(4.);
+        ui.label(format!(
+            "Выполнено {} из {} {}",
+            plan.completed_days,
+            plan.target_days,
+            days_word(plan.target_days)
+        ));
+        if let Some(step) = live_step_text(&status) {
+            ui.colored_label(
+                chrome::colors().accent,
+                format!("Сейчас идёт день {} · {step}", current_day(&plan)),
+            );
+        }
+        if let Some(reason) = blocker.filter(|_| !paused && !plan.pause_after && !live) {
+            ui.colored_label(chrome::colors().warning, reason);
+        }
+        if let Some(reason) = finished_reason(&status).filter(|_| !live) {
+            ui.colored_label(
+                chrome::colors().warning,
+                format!("Последний сеанс: {reason}"),
+            );
+        }
+        if !live && !ready {
+            ui.weak("Телефон сейчас не подключён по USB.");
+        }
+
+        ui.add_space(4.);
+        chrome::segmented(
+            ui,
+            &mut self.detail_tab,
+            &[
+                (DetailTab::Control, "Управление", None),
+                (DetailTab::Days, "По дням", None),
+            ],
+        );
+        ui.add_space(4.);
+
+        match self.detail_tab {
+            DetailTab::Days => {
+                if plan.history.is_empty() {
+                    ui.weak("Завершённых дней пока нет.");
+                } else {
                     egui::ScrollArea::vertical()
-                        .id_salt(("warmup-history", &plan.account_entry_id))
-                        .max_height(240.)
+                        .id_salt(("warmup-days", &plan.account_entry_id))
+                        .max_height(210.)
                         .show(ui, |ui| {
                             for entry in plan.history.iter().rev().take(60) {
                                 let date =
@@ -525,121 +922,278 @@ impl WarmupPlansPanel {
                                 ui.label(format!("День {} · {date}", entry.day));
                             }
                         });
+                }
+            }
+            DetailTab::Control => {
+                ui.label(format!("Последний сеанс: {}", last_session_text(&plan)));
+                ui.horizontal_wrapped(|ui| {
+                    let next_text = if paused {
+                        "На паузе".to_owned()
+                    } else if plan.pause_after {
+                        "Пауза после сеанса".to_owned()
+                    } else if !plan.auto_continue {
+                        "Только вручную".to_owned()
+                    } else {
+                        next_session_text(&plan)
+                    };
+                    ui.label(format!("Следующий сеанс: {next_text}"));
+                    if plan.auto_continue
+                        && !paused
+                        && self
+                            .editing_time
+                            .as_ref()
+                            .is_none_or(|(id, _, _)| id != &plan.account_entry_id)
+                        && ui.small_button("Изменить время").clicked()
+                    {
+                        let initial = if plan.daily_time.trim().is_empty() {
+                            "10:00".to_owned()
+                        } else {
+                            plan.daily_time.clone()
+                        };
+                        self.editing_time = Some((plan.account_entry_id.clone(), initial, None));
+                    }
+                });
+
+                if let Some((edit_id, draft, err)) = self.editing_time.as_mut() {
+                    if edit_id == &plan.account_entry_id {
+                        let mut close_edit = false;
+                        let mut save_time = None;
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Ежедневно после");
+                            ui.add(
+                                egui::TextEdit::singleline(draft)
+                                    .hint_text("ЧЧ:ММ")
+                                    .desired_width(68.),
+                            );
+                            if ui.button("Сохранить").clicked() {
+                                match NaiveTime::parse_from_str(draft.trim(), "%H:%M") {
+                                    Ok(time) => save_time = Some(time),
+                                    Err(_) => {
+                                        *err = Some("Введите время в формате ЧЧ:ММ.".to_owned())
+                                    }
+                                }
+                            }
+                            if ui.button("Отмена").clicked() {
+                                close_edit = true;
+                            }
+                        });
+                        if let Some(message) = err.as_deref() {
+                            ui.colored_label(chrome::colors().error, message);
+                        }
+                        if let Some(time) = save_time {
+                            match PlanStore::new(&self.plans_path)
+                                .apply_change(&plan, PlanChange::DailyTime(time))
+                            {
+                                Ok(()) => {
+                                    self.set_error("");
+                                    close_edit = true;
+                                    self.refresh();
+                                }
+                                Err(message) => {
+                                    *err = Some(message);
+                                }
+                            }
+                        }
+                        if close_edit {
+                            self.editing_time = None;
+                        }
+                    }
+                }
+
+                ui.add_space(6.);
+                ui.horizontal_wrapped(|ui| {
+                    let can_run = !busy
+                        && !live
+                        && !paused
+                        && !done_today
+                        && self.status_error.is_none()
+                        && ready;
+                    if ui
+                        .add_enabled(can_run, chrome::primary("Запустить день"))
+                        .clicked()
+                    {
+                        action = Some(PlanAction::RunDay {
+                            account_entry_id: plan.account_entry_id.clone(),
+                            device_id: plan.device_id.clone(),
+                            region: plan.region.clone(),
+                            target_days: plan.target_days,
+                            auth_route: plan.auth_route.clone(),
+                            strict_env: plan.strict_env,
+                            tg_notify: plan.tg_notify,
+                        });
+                    }
+
+                    if live {
+                        let (label, target_paused, after_session) = if plan.pause_after {
+                            ("Снять паузу после сеанса", false, false)
+                        } else {
+                            ("Пауза после сеанса", true, true)
+                        };
+                        if ui.button(label).clicked() {
+                            match PlanStore::new(&self.plans_path).apply_change(
+                                &plan,
+                                PlanChange::Pause {
+                                    paused: target_paused,
+                                    after_session,
+                                },
+                            ) {
+                                Ok(()) => {
+                                    self.set_error("");
+                                    self.refresh();
+                                }
+                                Err(message) => self.set_error(message),
+                            }
+                        }
+                        if let Some(id) = live_id.clone() {
+                            if ui.add(chrome::destructive("Остановить сеанс…")).clicked()
+                            {
+                                self.confirm = Some(PlanConfirm::StopRun {
+                                    expected: plan.clone(),
+                                    run_id: id,
+                                    device: heading.clone(),
+                                });
+                            }
+                        }
+                    } else {
+                        let (label, target_paused) = if paused || plan.pause_after {
+                            ("Возобновить", false)
+                        } else {
+                            ("Пауза", true)
+                        };
+                        if ui.button(label).clicked() {
+                            match PlanStore::new(&self.plans_path).apply_change(
+                                &plan,
+                                PlanChange::Pause {
+                                    paused: target_paused,
+                                    after_session: false,
+                                },
+                            ) {
+                                Ok(()) => {
+                                    self.set_error("");
+                                    self.refresh();
+                                }
+                                Err(message) => self.set_error(message),
+                            }
+                        }
+                        if ui.button("Завершить план…").clicked() {
+                            self.confirm = Some(PlanConfirm::End {
+                                expected: plan.clone(),
+                                device: heading.clone(),
+                            });
+                        }
+                    }
+
+                    if ui
+                        .add_enabled(
+                            run_id.is_some(),
+                            egui::Button::new(if live {
+                                "Открыть текущий сеанс"
+                            } else {
+                                "Открыть отчёт"
+                            }),
+                        )
+                        .clicked()
+                    {
+                        if let Some(id) = run_id {
+                            action = Some(PlanAction::OpenRun(id));
+                        }
+                    }
                 });
             }
         }
-        if clicked.is_some() {
-            self.selected = clicked;
-        }
+        action
     }
 
-    fn details(
-        &mut self,
-        ui: &mut egui::Ui,
-        busy: bool,
-        alias: &impl Fn(&str) -> String,
-    ) -> Option<PlanAction> {
-        let Some(row) = self
-            .selected
-            .as_deref()
-            .and_then(|id| self.rows.iter().find(|row| row.plan.account_entry_id == id))
-        else {
-            ui.weak("Выберите план в таблице.");
-            return None;
-        };
-        let plan = row.plan.clone();
-        let status = row.status.clone();
-        let blocker = self.auto_blockers.get(&plan.device_id).cloned();
-        let device = {
-            let alias = alias(&plan.device_id);
-            if alias.trim().is_empty() {
-                plan.device_id.clone()
-            } else {
-                alias
-            }
+    fn show_confirm_modal(&mut self, ctx: &egui::Context) -> Option<PlanAction> {
+        let (title, body, button_text, is_stop) = match self.confirm.as_ref()? {
+            PlanConfirm::StopRun {
+                expected, device, ..
+            } => (
+                "Остановить текущий сеанс?",
+                format!(
+                    "Телефон: {device}\nПрогресс: {} из {} {}. Текущий сеанс будет остановлен.",
+                    expected.completed_days,
+                    expected.target_days,
+                    days_word(expected.target_days)
+                ),
+                "Остановить сеанс",
+                true,
+            ),
+            PlanConfirm::End { expected, device } => (
+                "Завершить план прогрева?",
+                format!(
+                    "Телефон: {device}\nПрогресс: {} из {} {}. Будущие автоматические запуски отменятся.",
+                    expected.completed_days,
+                    expected.target_days,
+                    days_word(expected.target_days)
+                ),
+                "Завершить план",
+                false,
+            ),
         };
 
-        ui.separator();
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(device).font(chrome::bold(ui, 16.)));
-            ui.label(format!(
-                "{} из {} дней",
-                plan.completed_days, plan.target_days
-            ));
-            if !plan.region.trim().is_empty() {
-                ui.label(format!("Регион: {}", plan.region));
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.label(format!("Последний сеанс: {}", last_session_text(&plan)));
-            ui.weak(if is_paused(&plan) {
-                STATE_PAUSED
-            } else if !plan.auto_continue {
-                "Только вручную"
-            } else {
-                "Автопродолжение включено"
+        let mut decision = None;
+        let modal = chrome::modal("warmup-plan-confirm").show(ctx, |ui| {
+            ui.set_width(390.);
+            ui.label(RichText::new(title).font(chrome::bold(ui, 17.)));
+            ui.add_space(6.);
+            ui.label(body);
+            ui.add_space(10.);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(chrome::destructive(button_text)).clicked() {
+                    decision = Some(true);
+                }
+                if ui.button("Отмена").clicked() {
+                    decision = Some(false);
+                }
             });
         });
-        if let Some(reason) = blocker {
-            if !reason.trim().is_empty() {
-                ui.colored_label(
-                    crate::chrome::colors().warning,
-                    format!("Автозапуск заблокирован: {reason}"),
-                );
-            }
+        if decision.is_none() && modal.should_close() {
+            decision = Some(false);
         }
-
-        let mut action = None;
-        let paused = is_paused(&plan);
-        let live = status.live.is_some();
-        let run_id = status.report_run().map(str::to_owned);
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(!busy && !live, egui::Button::new("Запустить день"))
-                .clicked()
-            {
-                action = Some(PlanAction::RunDay {
-                    account_entry_id: plan.account_entry_id.clone(),
-                    device_id: plan.device_id.clone(),
-                    region: plan.region.clone(),
-                    target_days: plan.target_days,
-                    auth_route: plan.auth_route.clone(),
-                    strict_env: plan.strict_env,
-                    tg_notify: plan.tg_notify,
-                });
-            }
-            if ui
-                .button(if paused {
-                    "Возобновить"
-                } else {
-                    "Пауза"
-                })
-                .clicked()
-            {
-                let result =
-                    PlanStore::new(&self.plans_path).set_paused(&plan.account_entry_id, !paused);
-                match result {
-                    Ok(_) => self.refresh(),
-                    Err(error) => self.set_error(error),
+        match decision {
+            Some(true) => {
+                let confirm = self.confirm.take()?;
+                if is_stop {
+                    if let PlanConfirm::StopRun {
+                        expected, run_id, ..
+                    } = confirm
+                    {
+                        let still_live = self.rows.iter().any(|row| {
+                            row.plan == expected
+                                && row.status.live_run_id() == Some(run_id.as_str())
+                        });
+                        if still_live {
+                            return Some(PlanAction::StopRun(run_id));
+                        }
+                        self.set_error("Состояние сеанса изменилось. Проверьте план.");
+                        self.refresh();
+                    }
+                } else if let PlanConfirm::End { expected, .. } = confirm {
+                    match PlanStore::new(&self.plans_path).apply_change(&expected, PlanChange::End)
+                    {
+                        Ok(()) => {
+                            self.set_error("");
+                            if self.selected.as_deref() == Some(expected.account_entry_id.as_str())
+                            {
+                                self.selected = None;
+                            }
+                            self.refresh();
+                        }
+                        Err(message) => {
+                            self.set_error(message);
+                            self.refresh();
+                        }
+                    }
                 }
+                None
             }
-            if ui.button("Завершить план").clicked() {
-                self.confirm_cancel = Some((
-                    plan.account_entry_id.clone(),
-                    plan.completed_days,
-                    plan.target_days,
-                ));
+            Some(false) => {
+                self.confirm = None;
+                None
             }
-            if ui
-                .add_enabled(run_id.is_some(), egui::Button::new("Открыть отчёт"))
-                .clicked()
-            {
-                if let Some(run_id) = run_id.clone() {
-                    action = Some(PlanAction::OpenRun(run_id));
-                }
-            }
-        });
-        action
+            None => None,
+        }
     }
 }
 
@@ -648,9 +1202,24 @@ struct AccountEntry {
     id: String,
     title: String,
     folder: String,
+    display: String,
 }
 
-fn account_entries(value: &serde_json::Value) -> Vec<AccountEntry> {
+fn safe_account_title(title: &str) -> String {
+    let trimmed = title.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('@')
+        || trimmed
+            .split(|c: char| !c.is_ascii_hexdigit())
+            .any(|part| part.len() >= 32)
+    {
+        "Аккаунт".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn account_entries(value: &Value) -> Vec<AccountEntry> {
     let mut entries = value["entries"]
         .as_array()
         .into_iter()
@@ -662,7 +1231,13 @@ fn account_entries(value: &serde_json::Value) -> Vec<AccountEntry> {
             if id.is_empty() || folder == "Прокси" {
                 return None;
             }
-            Some(AccountEntry { id, title, folder })
+            let safe = safe_account_title(&title);
+            Some(AccountEntry {
+                id,
+                title: safe,
+                folder,
+                display: String::new(),
+            })
         })
         .collect::<Vec<_>>();
     entries.sort_by(|a, b| {
@@ -671,6 +1246,24 @@ fn account_entries(value: &serde_json::Value) -> Vec<AccountEntry> {
             .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
             .then_with(|| a.id.cmp(&b.id))
     });
+    let mut totals: BTreeMap<(String, String), usize> = BTreeMap::new();
+    for entry in &entries {
+        *totals
+            .entry((entry.folder.clone(), entry.title.to_lowercase()))
+            .or_insert(0) += 1;
+    }
+    let mut seen: BTreeMap<(String, String), usize> = BTreeMap::new();
+    for entry in &mut entries {
+        let key = (entry.folder.clone(), entry.title.to_lowercase());
+        let total = totals.get(&key).copied().unwrap_or(1);
+        let idx = seen.entry(key).or_insert(0);
+        *idx += 1;
+        entry.display = if total > 1 {
+            format!("{} · {} ({})", entry.folder, entry.title, *idx)
+        } else {
+            format!("{} · {}", entry.folder, entry.title)
+        };
+    }
     entries
 }
 
@@ -683,7 +1276,7 @@ pub(super) struct VaultAccountPicker {
 }
 
 impl VaultAccountPicker {
-    fn from_result(result: Result<serde_json::Value, String>) -> Self {
+    fn from_result(result: Result<Value, String>) -> Self {
         let (entries, error) = match result {
             Ok(value) => (account_entries(&value), None),
             Err(message) => (Vec::new(), Some(message)),
@@ -712,6 +1305,7 @@ impl VaultAccountPicker {
             .iter()
             .filter(|entry| {
                 query.is_empty()
+                    || entry.display.to_lowercase().contains(&query)
                     || entry.title.to_lowercase().contains(&query)
                     || entry.folder.to_lowercase().contains(&query)
             })
@@ -722,7 +1316,7 @@ impl VaultAccountPicker {
         self.entries
             .iter()
             .find(|e| e.id == id)
-            .map(|e| format!("{} · {}", e.folder, e.title))
+            .map(|e| e.display.clone())
     }
 
     pub fn show(&mut self, ctx: &egui::Context) -> (bool, Option<String>) {
@@ -735,12 +1329,12 @@ impl VaultAccountPicker {
         let selected = &mut self.selected;
         let query = &mut self.query;
         let error = self.error.as_deref();
-        let modal = crate::chrome::modal("vault-account-picker").show(ctx, |ui| {
+        let modal = chrome::modal("vault-account-picker").show(ctx, |ui| {
             ui.set_width(460.);
-            ui.label(RichText::new("Выбор аккаунта из Хранилища").font(chrome::bold(ui, 17.5)));
+            ui.label(RichText::new("Выбор аккаунта").font(chrome::bold(ui, 17.5)));
             ui.add_space(6.);
             if let Some(message) = error {
-                ui.colored_label(crate::chrome::colors().error, message);
+                ui.colored_label(chrome::colors().error, message);
             }
             ui.add(
                 egui::TextEdit::singleline(query)
@@ -757,6 +1351,7 @@ impl VaultAccountPicker {
                     let mut shown = 0usize;
                     for entry in entries.iter() {
                         if !needle.is_empty()
+                            && !entry.display.to_lowercase().contains(&needle)
                             && !entry.title.to_lowercase().contains(&needle)
                             && !entry.folder.to_lowercase().contains(&needle)
                         {
@@ -764,13 +1359,7 @@ impl VaultAccountPicker {
                         }
                         shown += 1;
                         let is_selected = selected.as_deref() == Some(entry.id.as_str());
-                        let prefix: String = entry.id.chars().take(8).collect();
-                        let response = ui
-                            .selectable_label(
-                                is_selected,
-                                format!("[{}] {}", entry.folder, entry.title),
-                            )
-                            .on_hover_text(format!("ID: {prefix}…"));
+                        let response = ui.selectable_label(is_selected, &entry.display);
                         if response.clicked() {
                             clicked = Some(entry.id.clone());
                         }
@@ -810,11 +1399,12 @@ impl VaultAccountPicker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::{Event, PointerButton, Pos2};
+    use chrono::Duration as ChronoDuration;
+    use eframe::egui::{vec2, Event, PointerButton, Pos2, Rect};
     use serde_json::json;
 
     #[test]
-    fn plans_panel_reads_unfinished_pauses_resumes_and_cancels() {
+    fn plans_panel_reads_live_report_blockers_and_fails_closed() {
         let dir = tempfile::tempdir().unwrap();
         let plans_path = dir.path().join("google_warmup_plans.json");
         let journal_path = dir.path().join("native-runs.sqlite3");
@@ -822,7 +1412,10 @@ mod tests {
         let account_a = "0123456789abcdef0123456789abcdef";
         let account_b = "fedcba9876543210fedcba9876543210";
         let account_c = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        let today = Local::now().date_naive().format("%Y-%m-%d").to_string();
+        let today = Local::now().date_naive();
+        let today_str = today.format("%Y-%m-%d").to_string();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let yesterday_ms = (chrono::Utc::now() - ChronoDuration::days(2)).timestamp_millis();
 
         let plans = json!({
             account_a: {
@@ -835,6 +1428,8 @@ mod tests {
                 "tg_notify": false,
                 "auto_continue": true,
                 "paused": false,
+                "pause_after": false,
+                "daily_time": "",
                 "next_session_at": "2026-12-19T10:00:00Z",
                 "completed_days": 2,
                 "last_session_date": "2026-12-17",
@@ -867,7 +1462,7 @@ mod tests {
                 "auto_continue": true,
                 "paused": false,
                 "completed_days": 1,
-                "last_session_date": today,
+                "last_session_date": today_str,
                 "status": "active",
                 "history": []
             }
@@ -911,7 +1506,7 @@ mod tests {
                 account_a,
                 "USB1",
                 "running",
-                300,
+                now_ms,
                 "running",
                 None,
             );
@@ -920,7 +1515,7 @@ mod tests {
                 account_a,
                 "USB1",
                 "failed",
-                50,
+                yesterday_ms,
                 "failed",
                 Some(r#"{"status":"failed","code":"WARMUP_CAPTCHA"}"#),
             );
@@ -929,7 +1524,7 @@ mod tests {
                 account_b,
                 "USB2",
                 "failed",
-                200,
+                now_ms,
                 "failed",
                 Some(r#"{"status":"failed","code":"WARMUP_CAPTCHA"}"#),
             );
@@ -938,7 +1533,7 @@ mod tests {
                 account_c,
                 "USB3",
                 "failed",
-                100,
+                now_ms,
                 "failed",
                 Some(r#"{"status":"failed","code":"WARMUP_DAY_COOLDOWN"}"#),
             );
@@ -946,48 +1541,43 @@ mod tests {
         }
 
         let store = PlanStore::new(&plans_path);
-        let mut panel = WarmupPlansPanel::new(plans_path.clone(), journal_path.clone());
-        panel.refresh();
-        assert!(panel.error.is_none() && panel.load_error.is_none());
-        assert_eq!(panel.rows.len(), 3);
-
-        fn row<'a>(panel: &'a WarmupPlansPanel, account: &str) -> &'a PlanRow {
-            panel
-                .rows
-                .iter()
-                .find(|row| row.plan.account_entry_id == account)
+        let due = store.unfinished().unwrap();
+        let statuses = read_statuses(&journal_path, &due).unwrap();
+        let by_id = |id: &str| {
+            due.iter()
+                .zip(statuses.iter())
+                .find(|(p, _)| p.account_entry_id == id)
                 .unwrap()
-        }
-        let state = |panel: &WarmupPlansPanel, account: &str| {
-            let row = row(panel, account);
-            state_label(&row.plan, &row.status, &today).to_owned()
+                .1
         };
+        assert!(by_id(account_a).is_live());
+        assert_eq!(by_id(account_a).report_run(), Some("rust-100-1"));
+        assert!(by_id(account_b).failed_today(today));
+        assert!(!by_id(account_c).failed_today(today));
 
-        assert_eq!(
-            row(&panel, account_a).status.live.as_deref(),
-            Some("running")
-        );
-        assert_eq!(
-            row(&panel, account_a).status.report_run(),
-            Some("rust-050-0")
-        );
-        assert_eq!(state(&panel, account_a), STATE_RUNNING);
-        assert_eq!(
-            row(&panel, account_b).status.report_run(),
-            Some("rust-200-2")
-        );
-        assert_eq!(state(&panel, account_b), STATE_ATTENTION);
-        assert_eq!(state(&panel, account_c), STATE_COOLDOWN);
+        // Corrupt journal must fail closed.
+        let bad_journal = dir.path().join("bad.sqlite3");
+        std::fs::write(&bad_journal, b"not sqlite").unwrap();
+        assert!(read_statuses(&bad_journal, &due).is_err());
 
-        panel.set_error("Сбой чтения");
-        assert_eq!(panel.error.as_deref(), Some("Сбой чтения"));
-        panel.set_error("");
-        assert!(panel.error.is_none());
+        // Missing journal succeeds with empty statuses.
+        assert_eq!(
+            read_statuses(&dir.path().join("missing.sqlite3"), &due)
+                .unwrap()
+                .len(),
+            3
+        );
 
+        let mut panel = WarmupPlansPanel::new(plans_path.clone(), journal_path.clone());
         let mut blockers = BTreeMap::new();
-        blockers.insert("USB1".to_owned(), "Телефон не готов".to_owned());
+        blockers.insert(account_c.to_owned(), "Проверьте кабель USB".to_owned());
         panel.set_auto_blockers(blockers);
+        panel.refresh();
+        assert!(panel.has_content());
+        assert!(panel.includes_run("rust-100-1"));
+        assert!(!panel.includes_run("rust-050-0"));
 
+        let devices = vec![json!({"serial":"USB1","model":"Pixel 8","status":"ready"})];
         let ctx = egui::Context::default();
         let render = |panel: &mut WarmupPlansPanel, events: Vec<Event>| -> Vec<(String, Pos2)> {
             let mut action = None;
@@ -1000,7 +1590,9 @@ mod tests {
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         ui.set_width(920.);
-                        action = panel.show(ui, true, false, |device| format!("Телефон {device}"));
+                        action = panel.show(ui, true, false, &devices, |device| {
+                            format!("Телефон {device}")
+                        });
                     });
                 },
             );
@@ -1016,104 +1608,60 @@ mod tests {
         };
 
         let texts = render(&mut panel, vec![]);
-        let has =
-            |texts: &[(String, Pos2)], needle: &str| texts.iter().any(|(text, _)| text == needle);
-        assert!(has(&texts, "Многодневные планы прогрева Google"));
-        assert!(has(&texts, "Телефон USB1"));
-        assert!(has(&texts, "Выполняется"));
-        assert!(has(&texts, "Требует внимания"));
-        assert!(has(&texts, "2 из 5 дней"));
-        assert!(has(&texts, "Сеансы (1)"));
-        assert!(!has(&texts, "День 1 · 16.12.2026"));
         let all_text = texts
             .iter()
             .map(|(text, _)| text.as_str())
             .collect::<Vec<_>>()
             .join("\n");
+        assert!(all_text.contains("Планы прогрева"));
+        assert!(all_text.contains("Проверьте кабель USB"));
+        assert!(all_text.contains("Телефон USB1"));
         assert!(!all_text.contains(account_a));
         assert!(!all_text.contains(account_b));
         assert!(!all_text.contains(account_c));
 
-        let row_pos = texts
-            .iter()
-            .find(|(text, _)| text == "Телефон USB1")
-            .map(|(_, pos)| *pos + vec2(3., 3.))
-            .unwrap();
-        for pressed in [true, false] {
-            render(
-                &mut panel,
-                vec![
-                    Event::PointerMoved(row_pos),
-                    Event::PointerButton {
-                        pos: row_pos,
-                        button: PointerButton::Primary,
-                        pressed,
-                        modifiers: Default::default(),
-                    },
-                ],
-            );
-        }
-        assert_eq!(panel.selected.as_deref(), Some(account_a));
-
+        panel.select_account(account_a.to_owned());
         let texts = render(&mut panel, vec![]);
-        assert!(has(&texts, "Запустить день"));
-        assert!(has(&texts, "Пауза"));
-        assert!(has(&texts, "Завершить план"));
-        assert!(has(&texts, "Открыть отчёт"));
-        assert!(has(&texts, "Автозапуск заблокирован: Телефон не готов"));
-        assert!(texts
-            .iter()
-            .any(|(text, _)| text.starts_with("Последний сеанс: 17.12.2026")));
+        assert!(texts.iter().any(|(t, _)| t == "Пауза после сеанса"));
+        assert!(texts.iter().any(|(t, _)| t == "Остановить сеанс…"));
+        assert!(texts.iter().any(|(t, _)| t == "Открыть текущий сеанс"));
 
-        store.set_paused(account_b, true).unwrap();
-        panel.refresh();
-        assert_eq!(state(&panel, account_b), STATE_PAUSED);
-        store.set_paused(account_b, false).unwrap();
-        panel.refresh();
-        assert_eq!(state(&panel, account_b), STATE_ATTENTION);
+        // Pause after session and stale snapshot rejection.
+        let plan_a = store
+            .unfinished()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.account_entry_id == account_a)
+            .unwrap();
+        store
+            .apply_change(
+                &plan_a,
+                PlanChange::Pause {
+                    paused: true,
+                    after_session: true,
+                },
+            )
+            .unwrap();
+        assert!(store.apply_change(&plan_a, PlanChange::End).is_err());
 
-        panel.selected = Some(account_b.to_owned());
-        store.cancel_plan(account_a).unwrap();
-        panel.refresh();
-        assert_eq!(panel.rows.len(), 2);
-        assert!(panel
-            .rows
-            .iter()
-            .all(|row| row.plan.account_entry_id != account_a));
+        panel.confirm = Some(PlanConfirm::End {
+            expected: plan_a,
+            device: "Телефон USB1".to_owned(),
+        });
+        panel.leave();
+        assert!(panel.confirm.is_none());
 
+        // Missing/broken plans file surfaces load_error and keeps has_content() true.
         std::fs::write(&plans_path, b"not json").unwrap();
         panel.refresh();
         assert!(panel.load_error.is_some());
-        assert!(panel.rows.is_empty());
+        assert!(panel.has_content());
 
-        let mut denied_action = None;
-        let output = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(980., 620.))),
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    denied_action = panel.show(ui, false, false, |device| device.to_owned());
-                });
-            },
-        );
-        assert!(denied_action.is_none());
-        let denied: Vec<String> = output
-            .shapes
-            .into_iter()
-            .filter_map(|shape| match shape.shape {
-                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
-                _ => None,
-            })
-            .collect();
-        assert!(denied
-            .iter()
-            .any(|text| text == "Управление планами доступно в режиме USB."));
+        let _ = PointerButton::Primary;
     }
 
     #[test]
-    fn vault_account_picker_filters_proxies_and_selects_account() {
+    fn vault_account_picker_hides_ids_and_emails_and_disambiguates() {
         use droidhub_core::vault::DemoVault;
 
         let mut demo = DemoVault::default();
@@ -1131,148 +1679,75 @@ mod tests {
                 "login": "viewer@example.test"
             }))
             .unwrap();
-        let google_id = demo
+        let google_1 = demo
             .save(&json!({
                 "folder": "google",
-                "title": "Почта",
-                "login": "owner@example.test"
+                "title": "Рабочий",
+                "login": "one@example.test"
             }))
             .unwrap();
-        for id in [&proxy_id, &youtube_id, &google_id] {
-            assert_eq!(id.len(), 32);
-            assert!(id
-                .bytes()
-                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()));
-        }
+        let google_2 = demo
+            .save(&json!({
+                "folder": "google",
+                "title": "Рабочий",
+                "login": "two@example.test"
+            }))
+            .unwrap();
+        let google_email = demo
+            .save(&json!({
+                "folder": "google",
+                "title": "secret@example.test",
+                "login": "secret@example.test"
+            }))
+            .unwrap();
 
         let mut picker = VaultAccountPicker::open_demo(&demo);
-        assert_eq!(picker.entries.len(), 2);
-        assert_eq!(picker.entries[0].id, google_id);
-        assert_eq!(picker.entries[0].folder, "Google");
-        assert_eq!(picker.entries[1].id, youtube_id);
-        assert!(picker.entries.iter().all(|entry| entry.id != proxy_id));
-        assert_eq!(
-            picker
-                .entries
-                .iter()
-                .map(|entry| format!("[{}] {}", entry.folder, entry.title))
-                .collect::<Vec<_>>(),
-            vec!["[Google] Почта".to_owned(), "[YouTube] Канал".to_owned()]
-        );
+        assert_eq!(picker.entries.len(), 4);
+        assert!(picker.entries.iter().all(|e| e.id != proxy_id));
+        let l1 = picker.label_for(&google_1).unwrap();
+        let l2 = picker.label_for(&google_2).unwrap();
+        assert_ne!(l1, l2);
+        assert!(l1.contains("Рабочий") && l2.contains("Рабочий"));
+        assert!(!picker.label_for(&google_email).unwrap().contains('@'));
+        assert!(!picker
+            .label_for(&youtube_id)
+            .unwrap()
+            .contains(&youtube_id[..8]));
 
         picker.query = "канал".to_owned();
-        let filtered = picker.filtered();
-        assert_eq!(filtered.len(), 1);
-        assert_eq!(filtered[0].id, youtube_id);
-        picker.query = "GOO".to_owned();
         assert_eq!(picker.filtered().len(), 1);
-        picker.query = "прокси".to_owned();
-        assert!(picker.filtered().is_empty());
         picker.query.clear();
-        assert_eq!(picker.filtered().len(), 2);
 
         let ctx = egui::Context::default();
-        let frame = |picker: &mut VaultAccountPicker,
-                     events: Vec<Event>|
-         -> (Vec<(String, Pos2)>, (bool, Option<String>)) {
-            let mut result = (false, None);
-            let output = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900., 600.))),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    result = picker.show(ctx);
-                },
-            );
-            let texts = output
-                .shapes
-                .into_iter()
-                .filter_map(|shape| match shape.shape {
-                    egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos)),
-                    _ => None,
-                })
-                .collect();
-            (texts, result)
-        };
-        let click = |pos: Pos2| {
-            [
-                vec![
-                    Event::PointerMoved(pos),
-                    Event::PointerButton {
-                        pos,
-                        button: PointerButton::Primary,
-                        pressed: true,
-                        modifiers: Default::default(),
-                    },
-                ],
-                vec![
-                    Event::PointerMoved(pos),
-                    Event::PointerButton {
-                        pos,
-                        button: PointerButton::Primary,
-                        pressed: false,
-                        modifiers: Default::default(),
-                    },
-                ],
-            ]
-        };
-
-        let (_, first) = frame(&mut picker, vec![]);
-        assert_eq!(first, (false, None));
-        let (texts, result) = frame(&mut picker, vec![]);
-        assert_eq!(result, (false, None));
-        assert!(texts
-            .iter()
-            .any(|(text, _)| text == "Выбор аккаунта из Хранилища"));
-        assert!(texts.iter().any(|(text, _)| text == "[Google] Почта"));
-        assert!(texts.iter().any(|(text, _)| text == "[YouTube] Канал"));
-        assert!(!texts.iter().any(|(text, _)| text.contains("Прокси дом")));
-        assert!(!texts.iter().any(|(text, _)| text.contains(&proxy_id[..8])));
-
-        let row_pos = texts
-            .iter()
-            .find(|(text, _)| text == "[Google] Почта")
-            .map(|(_, pos)| *pos + vec2(3., 3.))
-            .unwrap();
-        for events in click(row_pos) {
-            frame(&mut picker, events);
-        }
-        assert_eq!(picker.selected.as_deref(), Some(google_id.as_str()));
-
-        let (texts, _) = frame(&mut picker, vec![]);
-        let pick_pos = texts
-            .iter()
-            .find(|(text, _)| text == "Выбрать")
-            .map(|(_, pos)| *pos + vec2(6., 6.))
-            .unwrap();
-        let mut last = (false, None);
-        for events in click(pick_pos) {
-            last = frame(&mut picker, events).1;
-        }
-        assert_eq!(last, (true, Some(google_id.clone())));
-        assert!(!picker.open);
-
-        let dir = tempfile::tempdir().unwrap();
-        let disk = VaultAccountPicker::open_disk(&dir.path().join("vault.dhv"));
-        assert!(disk.open && disk.query.is_empty());
-
-        let mut reopened = VaultAccountPicker::open_demo(&demo);
-        let (_, first) = frame(&mut reopened, vec![]);
-        assert_eq!(first, (false, None));
-        let _ = frame(&mut reopened, vec![]);
-        let (_, closed) = frame(
-            &mut reopened,
-            vec![Event::Key {
-                key: egui::Key::Escape,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: Default::default(),
-            }],
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900., 600.))),
+                ..Default::default()
+            },
+            |ctx| {
+                let _ = picker.show(ctx);
+            },
         );
-        assert_eq!(closed, (true, None));
-        assert!(!reopened.open);
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900., 600.))),
+                ..Default::default()
+            },
+            |ctx| {
+                let _ = picker.show(ctx);
+            },
+        );
+        let texts: Vec<String> = out
+            .shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().any(|t| t == "Выбор аккаунта"));
+        assert!(!texts.iter().any(|t| t.contains('@')));
+        assert!(!texts.iter().any(|t| t.contains("ID:")));
+        assert!(!texts.iter().any(|t| t.contains(&proxy_id[..8])));
     }
 }

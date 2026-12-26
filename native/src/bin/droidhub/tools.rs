@@ -1,5 +1,6 @@
 use eframe::egui;
 use std::{
+    io,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -24,6 +25,41 @@ fn bundled() -> Option<PathBuf> {
         return None;
     }
     bundle_dir(&std::env::current_exe().ok()?).filter(|d| d.is_dir())
+}
+
+// Only the app's own adb can run without a button press. PATH and manual
+// overrides are still available for launching from the settings panel.
+pub(super) struct StartupAdb(PathBuf);
+
+impl StartupAdb {
+    fn selected(dir: &Path, selected: Option<&Path>) -> Option<Self> {
+        let adb = dir.join("adb");
+        (selected == Some(adb.as_path())).then_some(Self(adb))
+    }
+
+    fn start(self) -> bool {
+        let Some(root) = self.0.ancestors().nth(4) else {
+            return false;
+        };
+        droidhub_core::verify_package::verify(root, true).is_ok() && start(&self.0)
+    }
+}
+
+pub(super) fn scan_local(adb: Option<StartupAdb>) -> io::Result<Vec<serde_json::Value>> {
+    scan_or_start(
+        || droidhub_core::scan(false),
+        || adb.is_some_and(StartupAdb::start),
+    )
+}
+
+fn scan_or_start<T>(
+    mut scan: impl FnMut() -> io::Result<T>,
+    launch: impl FnOnce() -> bool,
+) -> io::Result<T> {
+    match scan() {
+        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused && launch() => scan(),
+        result => result,
+    }
 }
 
 pub(super) fn configure_scrcpy(cmd: &mut Command, path: &Path) -> Result<(), &'static str> {
@@ -130,6 +166,17 @@ pub fn local(cmd: &mut Command) {
     }
 }
 fn start(path: &Path) -> bool {
+    // A manual launch or another app may have started ADB during verification.
+    // A different version's start-server can shut down a working daemon.
+    static START: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let Ok(_guard) = START.lock() else {
+        return false;
+    };
+    match droidhub_core::scan(false) {
+        Ok(_) => return true,
+        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {}
+        Err(_) => return false,
+    }
     let mut cmd = Command::new(path);
     local(&mut cmd);
     let Ok(mut child) = cmd
@@ -188,16 +235,20 @@ impl Default for Tools {
     }
 }
 impl Tools {
+    pub(super) fn bundled_adb(&self) -> Option<StartupAdb> {
+        StartupAdb::selected(&bundled()?, self.paths.adb.as_deref())
+    }
+
     pub(super) fn save_paths(&mut self, adb: String, scrcpy: String) -> Result<(), &'static str> {
         let paths = Paths {
             adb: resolve("adb", &adb)?,
             scrcpy: resolve("scrcpy", &scrcpy)?,
         };
         self.status = match (paths.adb.is_some(), paths.scrcpy.is_some()) {
-            (true, true) => "Сохранено · ADB найден, scrcpy найден",
-            (true, false) => "Сохранено · ADB найден, scrcpy не найден",
-            (false, true) => "Сохранено · ADB не найден, scrcpy найден",
-            _ => "Сохранено · ADB не найден, scrcpy не найден",
+            (true, true) => "До выхода · ADB найден, scrcpy найден",
+            (true, false) => "До выхода · ADB найден, scrcpy не найден",
+            (false, true) => "До выхода · ADB не найден, scrcpy найден",
+            _ => "До выхода · ADB не найден, scrcpy не найден",
         };
         self.adb = adb;
         self.scrcpy = scrcpy;
@@ -232,7 +283,7 @@ impl Tools {
                     ("ADB", &mut self.adb, &self.paths.adb),
                     ("scrcpy", &mut self.scrcpy, &self.paths.scrcpy),
                 ] {
-                    ui.label(format!("Исполняемый файл {name}"));
+                    ui.label(format!("{name}"));
                     ui.add(egui::TextEdit::singleline(input).desired_width(f32::INFINITY));
                     ui.weak(
                         current
@@ -243,7 +294,7 @@ impl Tools {
                 if ui
                     .add_enabled(
                         self.checking.is_none() && self.pending.is_none(),
-                        egui::Button::new("Сохранить и проверить"),
+                        egui::Button::new("Применить до выхода"),
                     )
                     .clicked()
                 {
@@ -301,6 +352,65 @@ impl Tools {
         }
     }
 }
+#[test]
+fn startup_requires_the_selected_bundled_adb_and_a_verified_app() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("DroidHub.app/Contents/Resources/tools");
+    let external = tmp.path().join("platform-tools/adb");
+    assert!(StartupAdb::selected(&dir, None).is_none());
+    assert!(StartupAdb::selected(&dir, Some(&external)).is_none());
+    let adb = StartupAdb::selected(&dir, Some(&dir.join("adb"))).unwrap();
+    assert!(!adb.start());
+    assert!(super::Park::default().startup_adb.is_none());
+}
+
+#[test]
+fn startup_never_replaces_a_responding_or_busy_server() {
+    let unexpected = || panic!("existing server must be left alone");
+    for count in [0, 1] {
+        assert_eq!(scan_or_start(|| Ok(count), unexpected).unwrap(), count);
+    }
+    for kind in [
+        io::ErrorKind::TimedOut,
+        io::ErrorKind::InvalidData,
+        io::ErrorKind::ConnectionReset,
+        io::ErrorKind::PermissionDenied,
+    ] {
+        let error = scan_or_start(|| Err::<(), _>(kind.into()), unexpected).unwrap_err();
+        assert_eq!(error.kind(), kind);
+    }
+}
+
+#[test]
+fn startup_retries_the_inventory_once_after_a_successful_launch() {
+    let refused = io::ErrorKind::ConnectionRefused;
+    for (started, ready) in [(true, true), (true, false), (false, false)] {
+        let mut scans = 0;
+        let mut launched = false;
+        let result = scan_or_start(
+            || {
+                scans += 1;
+                if scans > 1 && ready {
+                    Ok("device")
+                } else {
+                    Err(refused.into())
+                }
+            },
+            || {
+                launched = true;
+                started
+            },
+        );
+        assert!(launched);
+        assert_eq!(scans, if started { 2 } else { 1 });
+        if ready {
+            assert_eq!(result.unwrap(), "device");
+        } else {
+            assert_eq!(result.unwrap_err().kind(), refused);
+        }
+    }
+}
+
 #[test]
 fn rejects_missing_and_relative_paths() {
     assert!(resolve("adb", "./adb").is_err());

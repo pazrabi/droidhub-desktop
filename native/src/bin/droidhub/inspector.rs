@@ -114,7 +114,7 @@ impl Inspector {
     }
     pub(crate) fn empty(ui: &mut egui::Ui) -> bool {
         super::super::chrome::toolbar(ui, |ui| {
-            ui.label(egui::RichText::new("Просмотр").font(super::super::chrome::bold(ui, 19.)));
+            ui.label(egui::RichText::new("Экраны").font(super::super::chrome::bold(ui, 19.)));
         });
         ui.add_space(8.);
         super::super::chrome::surface()
@@ -125,14 +125,14 @@ impl Inspector {
                     super::super::chrome::phone_icon(ui);
                     ui.add_space(12.);
                     ui.label(
-                        egui::RichText::new("Нет активного экрана")
+                        egui::RichText::new("Нет подключённых телефонов")
                             .font(super::super::chrome::bold(ui, 17.)),
                     );
                     ui.add_space(4.);
-                    ui.weak("Дважды нажмите на карточку телефона в Парке.");
+                    ui.weak("Подключите телефон кабелем USB. Он появится здесь автоматически.");
                     ui.add_space(12.);
                     ui.add(
-                        super::super::chrome::primary("Выбрать телефон в Парке")
+                        super::super::chrome::primary("К телефонам")
                             .min_size(egui::vec2(204., 32.)),
                     )
                     .clicked()

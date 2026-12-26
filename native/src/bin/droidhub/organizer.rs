@@ -114,6 +114,60 @@ impl Organizer {
         self.state.aliases.get(serial).cloned().unwrap_or_default()
     }
 
+    /// Keep a phone's name stable when a filter hides its namesake.
+    pub(super) fn phone_names<'a>(
+        &self,
+        rows: impl IntoIterator<Item = &'a Value>,
+    ) -> BTreeMap<String, String> {
+        let mut names = BTreeMap::new();
+        let mut counts = BTreeMap::new();
+        for row in rows {
+            let Some(serial) = row["serial"].as_str() else {
+                continue;
+            };
+            let name = self
+                .state
+                .aliases
+                .get(serial)
+                .map(String::as_str)
+                .or_else(|| row["model"].as_str().filter(|s| !s.is_empty() && *s != "—"))
+                .unwrap_or("Телефон");
+            *counts.entry(name).or_insert(0) += 1;
+            names.insert(serial.to_owned(), name.to_owned());
+        }
+        let mut suffixes = BTreeMap::new();
+        for (serial, name) in &mut names {
+            if name == "Телефон" || counts[name.as_str()] > 1 {
+                let suffix = serial
+                    .char_indices()
+                    .rev()
+                    .nth(3)
+                    .map_or(serial.as_str(), |(i, _)| &serial[i..]);
+                name.push_str(" · ");
+                name.push_str(suffix);
+                *suffixes.entry(name.clone()).or_insert(0) += 1;
+            }
+        }
+        for (serial, name) in &mut names {
+            if suffixes.get(name).is_some_and(|&n| n > 1) {
+                if let Some((base, _)) = name.rsplit_once(" · ") {
+                    *name = format!("{base} · {serial}");
+                }
+            }
+        }
+        names
+    }
+
+    pub(super) fn filtered(&self) -> bool {
+        self.filter.is_some()
+    }
+    pub(super) fn managing(&self) -> bool {
+        self.dialog
+    }
+    pub(super) fn clear_filter(&mut self) {
+        self.filter = None;
+    }
+
     /// Проходит ли устройство текущий фильтр групп.
     pub fn matches(&self, serial: &str) -> bool {
         match &self.filter {
@@ -183,23 +237,25 @@ impl Organizer {
             self.chosen_group = None;
         }
         ui.horizontal(|ui| {
-            let names: Vec<String> = self.state.groups.keys().cloned().collect();
-            let mut chosen = self.filter.clone();
-            let combo_w = (ui.available_width() - 96.).clamp(96., 160.);
-            egui::ComboBox::from_id_salt("organizer-filter")
-                .width(combo_w)
-                .truncate()
-                .selected_text(self.filter.as_deref().unwrap_or(ALL_DEVICES))
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut chosen, None, ALL_DEVICES);
-                    for name in &names {
-                        ui.selectable_value(&mut chosen, Some(name.clone()), name.as_str());
-                    }
-                });
-            if chosen != self.filter {
-                ui.ctx().request_repaint();
-                self.filter = chosen;
-                self.message = None;
+            if !self.state.groups.is_empty() {
+                let names: Vec<String> = self.state.groups.keys().cloned().collect();
+                let mut chosen = self.filter.clone();
+                let combo_w = (ui.available_width() - 96.).clamp(96., 160.);
+                egui::ComboBox::from_id_salt("organizer-filter")
+                    .width(combo_w)
+                    .truncate()
+                    .selected_text(self.filter.as_deref().unwrap_or(ALL_DEVICES))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut chosen, None, ALL_DEVICES);
+                        for name in &names {
+                            ui.selectable_value(&mut chosen, Some(name.clone()), name.as_str());
+                        }
+                    });
+                if chosen != self.filter {
+                    ui.ctx().request_repaint();
+                    self.filter = chosen;
+                    self.message = None;
+                }
             }
             if ui.button("Группы…").clicked() {
                 self.chosen_group = self
@@ -234,10 +290,10 @@ impl Organizer {
             .cloned()
             .unwrap_or_else(|| self.alias(serial));
         ui.horizontal_wrapped(|ui| {
-            ui.label("Имя:");
+            ui.label("Имя");
             let response = ui.add(
                 egui::TextEdit::singleline(&mut draft)
-                    .hint_text("Название устройства")
+                    .hint_text("Имя телефона")
                     .desired_width((ui.available_width() - 12.).clamp(90., 170.)),
             );
             if focus {
@@ -256,12 +312,12 @@ impl Organizer {
                     Err(error) => self.edit_message = Some((true, error)),
                 }
             }
-            if ui.button("Очистить").clicked() {
+            if ui.button("Вернуть имя модели").clicked() {
                 match self.set_alias(serial, None) {
                     Ok(()) => {
                         draft.clear();
                         self.drafts.insert(serial.to_owned(), String::new());
-                        self.edit_message = Some((false, "Имя очищено".into()));
+                        self.edit_message = Some((false, "Вернули имя модели".into()));
                     }
                     Err(error) => self.edit_message = Some((true, error)),
                 }
@@ -519,8 +575,7 @@ impl Organizer {
             ui.set_width((ctx.screen_rect().width() - 64.).clamp(480., 660.));
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new("Сохранённые группы телефонов")
-                        .font(crate::chrome::bold(ui, 18.)),
+                    egui::RichText::new("Группы телефонов").font(crate::chrome::bold(ui, 18.)),
                 );
                 crate::chrome::trailing(ui, |ui| {
                     if ui
@@ -615,7 +670,7 @@ impl Organizer {
                                 }
                             }
                             if self.state.groups.is_empty() {
-                                ui.weak("Нет сохранённых групп");
+                                ui.weak("Отметьте телефоны в списке, затем создайте группу.");
                             }
                         });
                 },
@@ -685,7 +740,7 @@ impl Organizer {
         ui.separator();
         ui.horizontal(|ui| {
             ui.label(RichText::new("Новая группа").strong());
-            ui.weak(format!("отмечено: {}", selected.len()));
+            ui.weak(format!("Отмечено телефонов — {}", selected.len()));
         });
         ui.horizontal(|ui| {
             ui.add(
@@ -695,7 +750,7 @@ impl Organizer {
             );
             let ready = !self.create_name.trim().is_empty() && !selected.is_empty();
             if ui
-                .add_enabled(ready, egui::Button::new("Создать из отмеченных…"))
+                .add_enabled(ready, egui::Button::new("Создать группу"))
                 .clicked()
             {
                 let name = self.create_name.clone();
@@ -730,7 +785,7 @@ impl Organizer {
         let count = self.state.groups.get(&name).map_or(0, |group| group.len());
         ui.horizontal(|ui| {
             ui.label(RichText::new(name.as_str()).strong());
-            ui.weak(format!("{count} устройств"));
+            ui.weak(format!("Телефонов в группе — {count}"));
         });
 
         ui.horizontal(|ui| {
@@ -1307,4 +1362,25 @@ fn invalid_group_file_blocks_partial_import_and_allows_retry() {
     fs::write(&groups, r#"{"version":1,"groups":{"A":["A"]}}"#).unwrap();
     org.import_previous(tmp.path()).unwrap();
     assert_eq!(Organizer::new(Some(dest)).alias("A"), "Стол");
+}
+
+#[test]
+fn phone_names_distinguish_models_aliases_and_matching_suffixes() {
+    let mut org = Organizer::new(None);
+    org.set_alias("Tel01", Some("Работа")).unwrap();
+    let rows = [
+        serde_json::json!({"serial":"Tel01", "model":"Pixel"}),
+        serde_json::json!({"serial":"Tel02", "model":"Pixel"}),
+        serde_json::json!({"serial":"Tel03", "model":"Pixel"}),
+        serde_json::json!({"serial":"AB1234", "model":"Galaxy"}),
+        serde_json::json!({"serial":"CD1234", "model":"Galaxy"}),
+        serde_json::json!({"serial":"X"}),
+    ];
+    let names = org.phone_names(&rows);
+    assert_eq!(names["Tel01"], "Работа");
+    assert_eq!(names["Tel02"], "Pixel · el02");
+    assert_eq!(names["Tel03"], "Pixel · el03");
+    assert_eq!(names["AB1234"], "Galaxy · AB1234");
+    assert_eq!(names["CD1234"], "Galaxy · CD1234");
+    assert_eq!(names["X"], "Телефон · X");
 }

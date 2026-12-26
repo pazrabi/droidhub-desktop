@@ -100,6 +100,7 @@ impl TargetFilter {
 
 #[derive(Default)]
 pub struct History {
+    pub(super) return_tab: usize,
     demo_log: Vec<RunDetail>,
     demo_sequence: u64,
     backup: BackupUi,
@@ -304,9 +305,6 @@ impl Queue {
         alias: impl Fn(&str) -> String,
         scheduled: &[Activity],
     ) -> Option<String> {
-        if allowed {
-            self.poll(ui, scheduled);
-        }
         if let Some(e) = &self.error {
             ui.colored_label(crate::chrome::colors().error, e);
             return None;
@@ -333,14 +331,14 @@ impl Queue {
                 ui.vertical_centered(|ui| {
                     ui.label(
                         RichText::new(if self.pending.is_some() {
-                            "Загрузка сценариев…"
+                            "Загружаем скрипты…"
                         } else {
-                            "Активных сценариев нет"
+                            "Пока нет запущенных скриптов"
                         })
                         .font(super::chrome::bold(ui, 16.)),
                     );
                     ui.add_space(4.);
-                    ui.weak("Выберите сценарий в каталоге — здесь появится живое наблюдение по каждому телефону.");
+                    ui.weak("Нажмите «Новый запуск» и выберите, что сделать на телефоне.");
                 });
             });
             return None;
@@ -497,10 +495,6 @@ impl History {
         }
     }
 
-    pub(super) fn trigger_queue_refresh(&mut self) {
-        self.queue.next = None;
-    }
-
     pub(super) fn render_report(
         &mut self,
         ui: &mut egui::Ui,
@@ -524,7 +518,14 @@ impl History {
         let mut new_run = false;
         let mut back = false;
         super::chrome::toolbar(ui, |ui| {
-            if ui.button("← Каталог").clicked() {
+            if ui
+                .button(if self.return_tab == 2 {
+                    "← История"
+                } else {
+                    "← Мои скрипты"
+                })
+                .clicked()
+            {
                 back = true;
             }
             ui.add_space(4.);
@@ -540,6 +541,9 @@ impl History {
                 }
             });
         });
+        if new_run {
+            self.return_tab = 1;
+        }
         if new_run || back {
             return true;
         }
@@ -594,9 +598,13 @@ impl History {
                 if active {
                     if let Some(elapsed) = elapsed_label(detail.created_at) {
                         ui.label(
-                            RichText::new(format!("Идёт {elapsed}"))
-                                .font(egui::FontId::monospace(12.5))
-                                .color(crate::chrome::colors().text),
+                            RichText::new(if detail.status == "queued" {
+                                format!("Ожидает {elapsed}")
+                            } else {
+                                format!("С запуска {elapsed}")
+                            })
+                            .font(egui::FontId::monospace(12.5))
+                            .color(crate::chrome::colors().text),
                         );
                     }
                 }
@@ -664,55 +672,32 @@ impl History {
         alias: impl Fn(&str) -> String,
         tab: &mut usize,
         schedule: &super::schedule_ui::Panel,
+        plans: &super::warmup_plans_ui::WarmupPlansPanel,
     ) {
         let scheduled = if allowed {
             schedule.activity(&alias)
         } else {
             Vec::new()
         };
-        if allowed && (!self.queue.rows.is_empty() || !scheduled.is_empty()) {
-            let running = self
+        if allowed {
+            self.queue.poll(ui, &scheduled);
+            self.queue.rows.retain(|row| !plans.includes_run(&row.id));
+            if !self
                 .queue
                 .rows
                 .iter()
-                .filter(|r| r.status == "running")
-                .count();
-            let queued = self
-                .queue
-                .rows
-                .iter()
-                .filter(|r| r.status == "queued")
-                .count();
-            let cancelling = self.queue.rows.iter().filter(|r| r.cancelling).count();
-            super::chrome::surface()
-                .inner_margin(egui::Margin::symmetric(14, 9))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 12.;
-                        ui.label(
-                            RichText::new(format!("● В работе: {running}"))
-                                .font(super::chrome::bold(ui, 13.))
-                                .color(if running > 0 {
-                                    crate::chrome::colors().text
-                                } else {
-                                    crate::chrome::colors().muted
-                                }),
-                        );
-                        ui.separator();
-                        ui.weak(format!("В очереди: {queued}"));
-                        ui.separator();
-                        ui.weak(format!("По расписанию: {}", scheduled.len()));
-                        if cancelling > 0 {
-                            ui.separator();
-                            ui.colored_label(
-                                crate::chrome::colors().error,
-                                format!("× Отменяются: {cancelling}"),
-                            );
-                        }
-                    });
-                });
-            ui.add_space(6.);
+                .any(|r| self.queue.selected.as_ref() == Some(&r.id))
+            {
+                self.queue.selected = None;
+            }
+            if self.queue.rows.is_empty()
+                && scheduled.is_empty()
+                && plans.has_content()
+                && self.queue.error.is_none()
+            {
+                self.monitor = None;
+                return;
+            }
         }
         let has_active_items = allowed && (!self.queue.rows.is_empty() || !scheduled.is_empty());
         let split = has_active_items && ui.available_width() >= 900.;
@@ -788,7 +773,7 @@ impl History {
         let Some(detail) = monitor.detail.clone() else {
             super::chrome::surface().show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.weak("Загрузка телеметрии запуска…");
+                ui.weak("Загружаем ход запуска…");
             });
             return;
         };
@@ -809,9 +794,13 @@ impl History {
                 if active {
                     if let Some(elapsed) = elapsed_label(detail.created_at) {
                         ui.label(
-                            RichText::new(format!("Идёт {elapsed}"))
-                                .font(egui::FontId::monospace(12.))
-                                .color(crate::chrome::colors().muted),
+                            RichText::new(if detail.status == "queued" {
+                                format!("Ожидает {elapsed}")
+                            } else {
+                                format!("С запуска {elapsed}")
+                            })
+                            .font(egui::FontId::monospace(12.))
+                            .color(crate::chrome::colors().muted),
                         );
                     }
                 }
@@ -1024,7 +1013,7 @@ impl History {
         let mut load_clicked = false;
         if let Some(id) = self.archive {
             ui.heading(scenario_title(id));
-            ui.weak("Архив Desktop · только чтение. Открытие отчёта не запускает сценарий.");
+            ui.weak("Архив предыдущей версии");
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .button(if self.loaded {
@@ -1036,7 +1025,7 @@ impl History {
                 {
                     load_clicked = true;
                 }
-                if ui.button("Вся история Rust").clicked() {
+                if ui.button("Вся история").clicked() {
                     self.clear_journal();
                     self.archive = None;
                     self.search.clear();
@@ -1051,7 +1040,7 @@ impl History {
             |ui| {
                 ui.horizontal(|ui| {
                     for (title, p) in [
-                        ("Журнал Rust", super::runner::path()),
+                        ("Текущий журнал", super::runner::path()),
                         ("Журнал Desktop 1.0.60", default_journal_path()),
                     ] {
                         if ui.button(title).clicked() {
@@ -1166,6 +1155,7 @@ impl History {
                     return false;
                 }
                 let mut view = Self::following(&detail.run_id);
+                view.return_tab = 2;
                 view.path = self.path.clone();
                 actions.open_report(view);
                 return true;
@@ -2255,7 +2245,7 @@ pub(super) fn scenario_title(id: &str) -> &str {
     }
 }
 
-fn step_title(id: &str) -> &str {
+pub(super) fn step_title(id: &str) -> &str {
     match id {
         "account_lookup" => "Подбор аккаунта",
         "plan_check" => "Проверка плана",
@@ -2434,7 +2424,7 @@ fn summary(detail: &RunDetail) -> String {
     format!("{title} · успешно {ok} · сбоев {failed} · отменено {cancelled} · всего {total}")
 }
 
-fn explanation(code: &str) -> &'static str {
+pub(super) fn explanation(code: &str) -> &'static str {
     match code {
 "ACCOUNT_NOT_ASSIGNED"=>"Аккаунт не назначен.",
 "USB_INPUT_BUSY"=>"Управление телефоном было занято.",

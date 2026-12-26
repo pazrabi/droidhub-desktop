@@ -224,6 +224,8 @@ pub struct PlanRecord {
     pub tg_notify: bool,
     pub auto_continue: bool,
     pub paused: bool,
+    pub pause_after: bool,
+    pub daily_time: String,
     pub next_session_at: String,
     pub completed_days: u32,
     pub last_session_date: String,
@@ -235,7 +237,7 @@ pub struct PlanRecord {
 impl Serialize for PlanRecord {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut state = serializer.serialize_struct("PlanRecord", 15)?;
+        let mut state = serializer.serialize_struct("PlanRecord", 17)?;
         state.serialize_field("account_entry_id", &self.account_entry_id)?;
         state.serialize_field("region", &self.region)?;
         state.serialize_field("device_id", &self.device_id)?;
@@ -245,6 +247,8 @@ impl Serialize for PlanRecord {
         state.serialize_field("tg_notify", &self.tg_notify)?;
         state.serialize_field("auto_continue", &self.auto_continue)?;
         state.serialize_field("paused", &self.paused)?;
+        state.serialize_field("pause_after", &self.pause_after)?;
+        state.serialize_field("daily_time", &self.daily_time)?;
         state.serialize_field("next_session_at", &self.next_session_at)?;
         state.serialize_field("completed_days", &self.completed_days)?;
         state.serialize_field("last_session_date", &self.last_session_date)?;
@@ -282,6 +286,8 @@ impl<'de> Deserialize<'de> for PlanRecord {
             tg_notify: optional_bool::<D::Error>(object, "tg_notify", true)?,
             auto_continue: optional_bool::<D::Error>(object, "auto_continue", true)?,
             paused: optional_bool::<D::Error>(object, "paused", false)?,
+            pause_after: optional_bool::<D::Error>(object, "pause_after", false)?,
+            daily_time: optional_string::<D::Error>(object, "daily_time", "")?,
             next_session_at: optional_string::<D::Error>(object, "next_session_at", "")?,
             completed_days: optional_u32::<D::Error>(object, "completed_days", 0)?,
             last_session_date: optional_string::<D::Error>(object, "last_session_date", "")?,
@@ -312,6 +318,12 @@ impl std::fmt::Display for PlanError {
 }
 
 impl std::error::Error for PlanError {}
+
+pub enum PlanChange {
+    Pause { paused: bool, after_session: bool },
+    End,
+    DailyTime(chrono::NaiveTime),
+}
 
 pub struct PlanStore {
     path: PathBuf,
@@ -366,12 +378,36 @@ fn random_below(bound: u32) -> u32 {
     u32::from_le_bytes(bytes) % bound
 }
 
-fn compute_next_session_at(now_utc: DateTime<Utc>) -> String {
+fn next_fixed_time(time: chrono::NaiveTime, earliest: DateTime<Local>) -> Option<String> {
+    let mut date = earliest.date_naive();
+    // A clock change can skip the requested local time entirely.
+    for _ in 0..3 {
+        if let Some(at) = Local.from_local_datetime(&date.and_time(time)).earliest() {
+            if at >= earliest {
+                return Some(now_rfc3339(at.with_timezone(&Utc)));
+            }
+        }
+        date = date.succ_opt()?;
+    }
+    None
+}
+
+fn compute_next_session_at(now_utc: DateTime<Utc>, daily_time: &str) -> String {
     let local_now = now_utc.with_timezone(&Local);
     let tomorrow = local_now
         .date_naive()
         .succ_opt()
         .unwrap_or_else(|| local_now.date_naive());
+    if let Ok(time) = chrono::NaiveTime::parse_from_str(daily_time, "%H:%M") {
+        let minimum = local_now + Duration::hours(18);
+        let start = tomorrow
+            .and_hms_opt(0, 0, 0)
+            .and_then(|t| Local.from_local_datetime(&t).earliest())
+            .unwrap_or(minimum);
+        if let Some(at) = next_fixed_time(time, minimum.max(start)) {
+            return at;
+        }
+    }
     let hour = 10 + random_below(7);
     let minute = random_below(60);
     let target_local = tomorrow
@@ -536,6 +572,8 @@ impl PlanStore {
                         tg_notify,
                         auto_continue,
                         paused: false,
+                        pause_after: false,
+                        daily_time: String::new(),
                         next_session_at: String::new(),
                         completed_days: 0,
                         last_session_date: String::new(),
@@ -562,7 +600,7 @@ impl PlanStore {
                     false,
                 ));
             }
-            if !force_session && plan.paused {
+            if !force_session && (plan.paused || plan.status == "paused") {
                 return Err(PlanError::Probe("WARMUP_PLAN_PAUSED"));
             }
             if !force_session && plan.last_session_date == today_str {
@@ -607,6 +645,8 @@ impl PlanStore {
                     tg_notify: true,
                     auto_continue: true,
                     paused: false,
+                    pause_after: false,
+                    daily_time: String::new(),
                     next_session_at: String::new(),
                     completed_days: 0,
                     last_session_date: String::new(),
@@ -614,6 +654,9 @@ impl PlanStore {
                     status: "active".to_owned(),
                     history: Vec::new(),
                 });
+                if plan.status == "cancelled" {
+                    return Ok((plan, false));
+                }
                 plan.account_entry_id = account_entry_id.to_owned();
                 plan.region = region.to_owned();
                 plan.device_id = device_id.to_owned();
@@ -621,18 +664,20 @@ impl PlanStore {
                 plan.auth_route = auth_route.to_owned();
                 plan.strict_env = strict_env;
                 plan.tg_notify = tg_notify;
-                plan.paused = false;
+                plan.paused |= plan.pause_after || plan.status == "paused";
+                plan.pause_after = false;
                 if !already_completed {
                     plan.completed_days = plan.completed_days.max(day);
                 }
                 plan.last_session_date = today_str.clone();
                 plan.last_session_at = now_iso.clone();
                 let done = plan.completed_days >= plan.target_days;
+                plan.paused &= !done;
                 plan.status = if done { "completed" } else { "active" }.to_owned();
                 plan.next_session_at = if done {
                     String::new()
                 } else {
-                    compute_next_session_at(now_utc)
+                    compute_next_session_at(now_utc, &plan.daily_time)
                 };
                 plan.history.push(PlanHistoryEntry {
                     day,
@@ -664,6 +709,7 @@ impl PlanStore {
             if matches!(plan.status.as_str(), "completed" | "cancelled") {
                 return Ok((None, false));
             }
+            plan.pause_after = false;
             plan.paused = paused;
             if !paused && plan.status == "paused" {
                 plan.status = "active".to_owned();
@@ -678,11 +724,71 @@ impl PlanStore {
             let Some(plan) = plans.get_mut(account_entry_id) else {
                 return Ok((None, false));
             };
+            if matches!(plan.status.as_str(), "cancelled" | "completed") {
+                return Ok((None, false));
+            }
+            plan.pause_after = false;
             plan.status = "cancelled".to_owned();
             plan.auto_continue = false;
             plan.paused = false;
             plan.next_session_at.clear();
             Ok((Some(plan.clone()), true))
+        })
+        .map_err(|error| error.to_string())
+    }
+
+    /// Recheck the plan under the same lock used to record a completed day.
+    /// A confirmation opened before a session finished must never edit its successor.
+    pub fn apply_change(&self, expected: &PlanRecord, change: PlanChange) -> Result<(), String> {
+        self.with_edit(|plans| {
+            let stale =
+                || PlanError::Store("План изменился. Проверьте его и повторите действие.".into());
+            let plan = plans
+                .get_mut(&expected.account_entry_id)
+                .ok_or_else(stale)?;
+            plan.account_entry_id.clone_from(&expected.account_entry_id);
+            if plan != expected || matches!(plan.status.as_str(), "completed" | "cancelled") {
+                return Err(stale());
+            }
+            match change {
+                PlanChange::Pause {
+                    paused,
+                    after_session,
+                } => {
+                    plan.pause_after = paused && after_session;
+                    plan.paused = paused && !after_session;
+                    if plan.status == "paused" {
+                        plan.status = "active".into();
+                    }
+                }
+                PlanChange::End => {
+                    plan.status = "cancelled".into();
+                    plan.auto_continue = false;
+                    plan.paused = false;
+                    plan.pause_after = false;
+                    plan.next_session_at.clear();
+                }
+                PlanChange::DailyTime(time) => {
+                    let now = Local::now();
+                    let minimum = parse_rfc3339_utc(&plan.last_session_at)
+                        .map(|t| t.with_timezone(&Local) + Duration::hours(18))
+                        .unwrap_or(now);
+                    let mut earliest = now.max(minimum);
+                    if plan.last_session_date == now.date_naive().to_string()
+                        && earliest.date_naive() == now.date_naive()
+                    {
+                        earliest = now
+                            .date_naive()
+                            .succ_opt()
+                            .and_then(|date| date.and_hms_opt(0, 0, 0))
+                            .and_then(|t| Local.from_local_datetime(&t).earliest())
+                            .ok_or_else(stale)?;
+                    }
+                    plan.daily_time = time.format("%H:%M").to_string();
+                    plan.next_session_at = next_fixed_time(time, earliest).ok_or_else(stale)?;
+                }
+            }
+            Ok(((), true))
         })
         .map_err(|error| error.to_string())
     }
@@ -702,17 +808,17 @@ impl PlanStore {
         });
         let mut due = Vec::new();
         for plan in self.unfinished()? {
-            if plan.paused || !plan.auto_continue {
+            if plan.paused || plan.pause_after || plan.status == "paused" || !plan.auto_continue {
                 continue;
             }
             if plan.last_session_date == today_str {
                 continue;
             }
             if !plan.next_session_at.trim().is_empty() {
-                if let Some(next_at) = parse_rfc3339_utc(&plan.next_session_at) {
-                    if current < next_at {
-                        continue;
-                    }
+                let next_at = parse_rfc3339_utc(&plan.next_session_at)
+                    .ok_or_else(|| "Проверьте время следующего сеанса.".to_owned())?;
+                if current < next_at {
+                    continue;
                 }
             }
             due.push(plan);

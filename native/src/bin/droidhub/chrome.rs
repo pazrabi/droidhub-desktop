@@ -378,28 +378,49 @@ fn preference() -> std::path::PathBuf {
     droidhub_core::paths::storage_dir().join("appearance.txt")
 }
 
-fn save_mode(light: bool) -> std::io::Result<()> {
+fn save_mode(mode: &str) -> std::io::Result<()> {
     use std::io::Write;
     let path = preference();
     let dir = path.parent().unwrap();
     std::fs::create_dir_all(dir)?;
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
-    file.write_all(if light { b"light" } else { b"dark" })?;
+    file.write_all(mode.as_bytes())?;
     file.persist(path)?;
     Ok(())
 }
 
 pub(super) fn initial_theme(ctx: &egui::Context) {
     install_titles(ctx);
+    let mode = std::fs::read_to_string(preference()).unwrap_or_default();
+    let system = mode.trim() == "system";
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("follow-system"), system));
     apply_theme(
         ctx,
-        std::fs::read_to_string(preference()).is_ok_and(|s| s.trim() == "light"),
+        if system {
+            ctx.system_theme() == Some(egui::Theme::Light)
+        } else {
+            mode.trim() == "light"
+        },
     );
+}
+pub(super) fn sync_theme(ctx: &egui::Context) {
+    if follows_system(ctx) {
+        if let Some(theme) = ctx.system_theme() {
+            if ctx.style().visuals.dark_mode != (theme == egui::Theme::Dark) {
+                apply_theme(ctx, theme == egui::Theme::Light);
+            }
+        }
+    }
+}
+fn follows_system(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(egui::Id::new("follow-system")))
+        .unwrap_or_default()
 }
 
 // Use crisp native system faces (Regular, Medium, Bold, Mono), retaining egui fallbacks.
 fn install_titles(ctx: &egui::Context) {
     let mut defs = egui::FontDefinitions::default();
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut loaded_any = false;
 
     #[cfg(target_os = "macos")]
@@ -514,17 +535,30 @@ pub(super) fn theme(ctx: &egui::Context) {
 }
 
 pub(super) fn appearance(ui: &mut egui::Ui) {
-    let mut light = !ui.visuals().dark_mode;
+    let mut mode = if follows_system(ui.ctx()) {
+        "system"
+    } else if ui.visuals().dark_mode {
+        "dark"
+    } else {
+        "light"
+    };
     if segmented(
         ui,
-        &mut light,
+        &mut mode,
         &[
-            (true, "Светлая", Some("Светлая тема оформления")),
-            (false, "Тёмная", Some("Тёмная тема оформления")),
+            ("system", "Как в системе", None),
+            ("light", "Светлая", None),
+            ("dark", "Тёмная", None),
         ],
     ) {
+        ui.data_mut(|d| d.insert_temp(egui::Id::new("follow-system"), mode == "system"));
+        let light = if mode == "system" {
+            ui.ctx().system_theme() == Some(egui::Theme::Light)
+        } else {
+            mode == "light"
+        };
         apply_theme(ui.ctx(), light);
-        let failed = save_mode(light).is_err();
+        let failed = save_mode(mode).is_err();
         ui.data_mut(|d| d.insert_temp(egui::Id::new("appearance-write-error"), failed));
         ui.ctx().request_discard("appearance changed");
     }
@@ -704,14 +738,11 @@ pub(super) fn tile_status(
 pub(super) fn empty_grid(ui: &mut egui::Ui, empty: bool, height: f32) {
     let (heading, hint) = if empty {
         (
-            "Нет подключенных\nUSB-устройств",
-            "Подключите телефон по USB и разрешите\nотладку на его экране.",
+            "Телефонов пока нет",
+            "Вставьте кабель USB и разблокируйте телефон.\nОн появится здесь автоматически.",
         )
     } else {
-        (
-            "Нет устройств, соответствующих\nфильтру",
-            "Измените поиск, статус или группу.",
-        )
+        ("Телефоны не найдены", "Измените поиск, статус или группу.")
     };
     ui.add_space((height * 0.40 - 80.).max(0.));
     ui.vertical_centered(|ui| {
@@ -808,6 +839,12 @@ fn row(ui: &mut egui::Ui, id: usize, title: &str, active: bool, count: usize) ->
                 p.line_segment([at(8., 8.) + 4.5 * d, at(8., 8.) + 6.8 * d], stroke);
             }
         }
+        9 => {
+            box_at(1.5, 5., 13., 9.);
+            box_at(5., 2., 6., 3.);
+            p.line_segment([at(2., 8.5), at(14., 8.5)], stroke);
+            p.line_segment([at(8., 8.5), at(8., 10.5)], stroke);
+        }
         _ => {
             p.circle_stroke(at(8., 8.), 6., stroke);
             p.text(
@@ -859,6 +896,7 @@ fn row(ui: &mut egui::Ui, id: usize, title: &str, active: bool, count: usize) ->
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
 }
+#[cfg(test)]
 fn adb_summary(rows: &[serde_json::Value], running: usize, queued: usize) -> String {
     let (mut usb, mut network) = (0, 0);
     for row in rows {
@@ -940,75 +978,87 @@ fn navigation_screen_badge_uses_accent_color() {
     assert_eq!(found_park, Some(colors().muted));
     assert_eq!(found_screen, Some(colors().accent));
 }
+pub(super) const PAGES: [&str; 13] = [
+    "Телефоны",
+    "Скрипты",
+    "Сеть",
+    "Хранилище",
+    "Экраны",
+    "Сервер DroidHub",
+    "Диагностика",
+    "Список устройств",
+    "Привязки телефонов",
+    "Инструменты",
+    "Настройки",
+    "Резервные копии",
+    "Сервер и стенд",
+];
+pub(super) const PRIMARY: [usize; 4] = [0, 1, 4, 2];
 impl Park {
     pub(super) fn footer_summary(&self) -> String {
-        if self.demo {
-            return format!("Демо · {}", adb_summary(&self.rows, 0, 0));
-        }
         if self.snapshot.is_some() {
-            return "Фоновый монитор".into();
+            return "Снимок · Только просмотр".into();
         }
         if self.error.is_some() {
-            return if self.tools.paths.adb.is_some() {
-                "USB · Ошибка чтения списка ADB"
-            } else {
-                "USB · ADB не найден"
-            }
-            .into();
+            return "Не удалось проверить телефоны".into();
         }
-        if self.updated.is_none() {
-            return "Поиск устройств…".into();
+        if self.updated.is_none() && !self.demo {
+            return "Ищем телефоны…".into();
         }
-        adb_summary(
-            &self.rows,
-            self.screens.running_count(),
-            self.screens.queued_count(),
-        )
+        let ready = self.rows.iter().filter(|r| r["status"] == "ready").count();
+        let demo = if self.demo { "Демо · " } else { "" };
+        if self.rows.is_empty() {
+            format!("{demo}Нет телефонов")
+        } else {
+            format!("{demo}На связи {ready} из {}", self.rows.len())
+        }
     }
-
-    pub(super) fn navigation(&mut self, ctx: &egui::Context, pages: &[&str], allowed: bool) {
-        if (matches!(self.page, 4..=8) || (self.page == 0 && self.card.is_some()))
-            && !self.settings.open
-            && !self.settings.paths
-            && self.wizard.is_none()
-            && !self.settings.help
-            && !self.settings.lab_open()
-            && !self.passport
-            && !ctx.wants_keyboard_input()
-            && !egui::Popup::is_any_open(ctx)
-            && ctx.input(|i| i.key_pressed(egui::Key::Escape))
-        {
-            self.page = 0;
-            self.card = None;
+    pub(super) fn go_back(&mut self) {
+        if self.page == 6 && self.setup.in_report() {
+            self.setup.overview();
+            return;
         }
-        if !self.settings.open
-            && !self.settings.paths
-            && self.wizard.is_none()
+        self.page = match self.page {
+            3 | 6 | 7 | 11 | 12 => 9,
+            5 | 8 => 12,
+            9 | 10 => self.settings.preferences.last(),
+            _ => 0,
+        };
+        self.card = None;
+    }
+    pub(super) fn navigation(&mut self, ctx: &egui::Context, pages: &[&str], _allowed: bool) {
+        let free = self.wizard.is_none()
             && !self.settings.help
             && !self.settings.lab_open()
             && !self.passport
             && !ctx.wants_keyboard_input()
             && !egui::Popup::is_any_open(ctx)
+            && ctx.memory(|m| m.top_modal_layer().is_none());
+        if free
+            && (self.page >= 4 || (self.page == 0 && self.card.is_some()))
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
-            let nav_key = ctx.input_mut(|i| {
-                let mods = egui::Modifiers::COMMAND;
+            self.go_back();
+        }
+        if free && self.settings.preferences.shortcuts() {
+            if let Some(idx) = ctx.input_mut(|i| {
                 [
                     (egui::Key::Num1, 0),
                     (egui::Key::Num2, 1),
-                    (egui::Key::Num3, 2),
-                    (egui::Key::Num4, 3),
-                    (egui::Key::Num5, 4),
+                    (egui::Key::Num3, 4),
+                    (egui::Key::Num4, 2),
+                    (egui::Key::Num5, 9),
+                    (egui::Key::Comma, 10),
                 ]
                 .into_iter()
-                .find(|(k, _)| i.consume_key(mods, *k))
+                .find(|(k, _)| i.consume_key(egui::Modifiers::COMMAND, *k))
                 .map(|(_, idx)| idx)
-            });
-            if let Some(idx) = nav_key {
+            }) {
                 self.page = idx;
             }
         }
         let panel_resp = egui::SidePanel::left("navigation")
-            .exact_width(204.)
+            .exact_width(180.)
             .resizable(false)
             .show_separator_line(false)
             .frame(
@@ -1038,7 +1088,7 @@ impl Park {
                     ui.label(RichText::new("DroidHub").font(bold(ui, 17.5)));
                 });
                 ui.add_space(12.);
-                for (id, title) in pages.iter().take(5).enumerate() {
+                for id in PRIMARY {
                     let count = match id {
                         0 => self.rows.iter().filter(|r| r["status"] == "ready").count(),
                         4 => {
@@ -1049,24 +1099,26 @@ impl Park {
                         }
                         _ => 0,
                     };
-                    if row(
-                        ui,
-                        id,
-                        if id == 4 { "Просмотр" } else { title },
-                        self.page == id,
-                        count,
-                    ) {
+                    if row(ui, id, pages[id], self.page == id, count) {
                         self.page = id;
                     }
                 }
-                let _ = allowed;
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                     ui.spacing_mut().item_spacing.y = 4.;
                     if row(ui, 6, "Справка", self.settings.help, 0) {
                         self.settings.help = true;
                     }
-                    if row(ui, 5, "Настройки", self.settings.open, 0) {
-                        self.settings.open = true;
+                    if row(ui, 5, "Настройки", self.page == 10, 0) {
+                        self.page = 10;
+                    }
+                    if row(
+                        ui,
+                        9,
+                        "Инструменты",
+                        matches!(self.page, 3 | 5..=9 | 11 | 12),
+                        0,
+                    ) {
+                        self.page = 9;
                     }
                     ui.separator();
                 });
@@ -1083,17 +1135,6 @@ impl Park {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const PAGES: [&str; 9] = [
-        "Парк",
-        "Скрипты",
-        "Сеть",
-        "Хранилище",
-        "Экран телефона",
-        "Hub",
-        "Диагностика USB",
-        "Список устройств (USB)",
-        "Привязки USB и Hub",
-    ];
     #[test]
     fn marking_a_phone_keeps_grid_stationary_and_editor_closed() {
         for width in [940., 1040.] {
@@ -1139,11 +1180,12 @@ mod tests {
             assert!(before.iter().any(|(t, _)| t == "Таблица"));
             assert!(!before
                 .iter()
-                .any(|(t, _)| t == "Запустить сценарий…" || t == "Экран телефона"));
+                .any(|(t, _)| t == "Выбрать скрипт…" || t == "Открыть экраны"));
             let name = before.iter().find(|(t, _)| t == "Alpha").unwrap().1;
-            let usb = before.iter().find(|(t, _)| t.trim() == "USB").unwrap().1;
-            assert!(usb.x > name.x + 100.);
-            let pos = egui::pos2(name.x + 9., usb.y + 5.);
+            let status = before.iter().find(|(t, _)| t.trim() == "Готов").unwrap().1;
+            assert!(!before.iter().any(|(t, _)| t.trim() == "USB"));
+            assert!(status.x > name.x + 80.);
+            let pos = egui::pos2(name.x + 9., status.y + 5.);
             for pressed in [true, false] {
                 render(
                     &mut park,
@@ -1161,7 +1203,7 @@ mod tests {
             assert!(park.selected.contains_key("A"));
             assert!(park.card.is_none());
             let marked = render(&mut park, vec![]);
-            for label in ["Запустить сценарий…", "Открыть экраны", "Прокси…"]
+            for label in ["Выбрать скрипт…", "Открыть 1 экран", "Сеть…"]
             {
                 assert!(marked.iter().any(|(t, _)| t == label), "{label}");
             }
@@ -1208,7 +1250,7 @@ mod tests {
             for _ in 0..15 {
                 render(&mut park, vec![]);
             }
-            let status = before.iter().find(|(t, _)| t == "Ожидание").unwrap().1 + vec2(4., 5.);
+            let status = before.iter().find(|(t, _)| t == "Готов").unwrap().1 + vec2(4., 5.);
             let pointer = |pos, pressed| {
                 vec![
                     egui::Event::PointerMoved(pos),
@@ -1297,9 +1339,9 @@ mod tests {
     fn escape_returns_to_park_without_dismissing_an_open_dialog_first() {
         for (page, help, expected) in [
             (4, false, 0),
-            (5, false, 0),
-            (6, false, 0),
-            (7, false, 0),
+            (5, false, 12),
+            (6, false, 9),
+            (7, false, 9),
             (7, true, 7),
             (4, true, 4),
             (1, false, 1),
@@ -1428,7 +1470,7 @@ pub(super) fn preview_hint(ui: &egui::Ui, rect: Rect, state: &str, missing: bool
     }
     let (message, color) = match state {
         _ if missing => ("Нет связи", colors().muted),
-        "ready" => ("Нет кадра", colors().accent),
+        "ready" => ("Ждём изображение", colors().accent),
         "unauthorized" => (
             "Разблокируйте\nтелефон и разрешите\nотладку по USB",
             colors().warning,

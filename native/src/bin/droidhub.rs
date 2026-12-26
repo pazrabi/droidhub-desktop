@@ -148,6 +148,7 @@ struct Park {
     setup: setup::Setup,
     wizard: Option<setup::Wizard>,
     tools: tools::Tools,
+    startup_adb: Option<tools::StartupAdb>,
     network: network::Network,
     binding_editor: bindings::Bindings,
     network_selected: BTreeMap<String, String>,
@@ -161,6 +162,9 @@ struct Park {
     search: String,
     filter: ParkFilter,
     table_view: bool,
+    park_controls: bool,
+    advanced_screens: bool,
+    phone_launch_pending: bool,
     current_row: Option<egui::Id>,
     thumbnails: viewer::Thumbnails,
     pending: Option<mpsc::Receiver<io::Result<Vec<Value>>>>,
@@ -220,9 +224,12 @@ impl Park {
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
         let (path, demo, ctx) = (self.snapshot.clone(), self.demo, ctx.clone());
+        // Consume once, even if a sleep/wake cycle discards this worker's reply.
+        let startup_adb = self.startup_adb.take();
         thread::spawn(move || {
             let result = match path {
-                None => scan(demo),
+                None if demo => scan(true),
+                None => tools::scan_local(startup_adb),
                 Some(p) => monitor::read(&p, demo)
                     .and_then(|v| serde_json::from_value(v).map_err(Into::into)),
             };
@@ -282,9 +289,7 @@ impl Park {
                 Ok((err, blockers)) => {
                     self.warmup_auto_pending = None;
                     self.warmup_plans.set_auto_blockers(blockers);
-                    if let Some(msg) = err {
-                        self.warmup_plans.set_error(msg);
-                    }
+                    self.warmup_plans.set_auto_error(err);
                     self.warmup_plans.refresh();
                 }
                 Err(mpsc::TryRecvError::Empty) => return,
@@ -305,7 +310,8 @@ impl Park {
         self.warmup_auto_poll = Some(Instant::now());
 
         let plans_path = droidhub_core::google_warmup_store::PlanStore::default_path();
-        if !plans_path.exists() {
+        if matches!(plans_path.try_exists(), Ok(false)) {
+            self.warmup_plans.set_auto_error(None);
             self.warmup_plans.set_auto_blockers(BTreeMap::new());
             return;
         }
@@ -351,90 +357,44 @@ fn dispatch_due_warmup_plans(
         return (None, BTreeMap::new());
     }
 
-    let today_prefix = chrono::Local::now().format("%Y-%m-%d").to_string();
-    let mut active_runs = BTreeSet::new();
-    let mut today_failed_keys = BTreeSet::new();
-    if journal_path.exists() {
-        if let Ok(conn) = rusqlite::Connection::open_with_flags(
-            journal_path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        ) {
-            let _ = conn.busy_timeout(Duration::from_millis(200));
-            if let Ok(mut stmt) = conn.prepare(
-                "SELECT json_extract(r.params, '$.account_entry_id'), rt.device_id,
-                        r.status, r.created_at
-                   FROM runs r
-                   JOIN run_targets rt ON rt.run_id = r.run_id
-                  WHERE r.scenario = 'google_warmup' AND json_valid(r.params)",
-            ) {
-                if let Ok(rows) = stmt.query_map([], |row| {
-                    Ok((
-                        row.get::<_, Option<String>>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, i64>(3)?,
-                    ))
-                }) {
-                    for row in rows.flatten() {
-                        if let Some(entry_id) = row.0 {
-                            if matches!(row.2.as_str(), "queued" | "running") {
-                                active_runs.insert((entry_id, row.1));
-                            } else if row.2 == "failed" {
-                                let created_date = chrono::DateTime::from_timestamp(row.3, 0)
-                                    .map(|dt| {
-                                        dt.with_timezone(&chrono::Local)
-                                            .format("%Y-%m-%d")
-                                            .to_string()
-                                    })
-                                    .unwrap_or_default();
-                                if created_date == today_prefix {
-                                    today_failed_keys.insert((entry_id, row.1));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
+    let statuses =
+        match warmup_plans_ui::read_statuses(journal_path, &due) {
+            Ok(statuses) => statuses,
+            Err(_) => return (
+                Some(
+                    "Не удалось проверить журнал. Автозапуск приостановлен до повторной проверки."
+                        .into(),
+                ),
+                BTreeMap::new(),
+            ),
+        };
     let mut blockers = BTreeMap::new();
     let mut chosen: Option<(&droidhub_core::google_warmup_store::PlanRecord, &String)> = None;
-    for plan in &due {
-        let key = (plan.account_entry_id.clone(), plan.device_id.clone());
-        if active_runs.contains(&key) {
+    for (plan, status) in due.iter().zip(statuses) {
+        if status.is_live() {
             continue;
         }
-        if today_failed_keys.contains(&key) {
+        if status.failed_today(chrono::Local::now().date_naive()) {
             blockers.insert(
                 plan.account_entry_id.clone(),
-                format!(
-                    "{}: автозапуск приостановлен после сегодняшней ошибки",
-                    plan.device_id
-                ),
+                "После ошибки сегодня повтор возможен только вручную".into(),
             );
             continue;
         }
         let Some(transport) = ready_devices.get(&plan.device_id) else {
             blockers.insert(
                 plan.account_entry_id.clone(),
-                format!(
-                    "{}: телефон не подключён или не готов по USB",
-                    plan.device_id
-                ),
+                "Проверьте кабель и разрешите отладку на телефоне".into(),
             );
             continue;
         };
-        if matches!(
+        if !matches!(
             droidhub_core::input::pending(input_dir, &plan.device_id),
-            Ok(Some(_))
+            Ok(None)
         ) {
             blockers.insert(
                 plan.account_entry_id.clone(),
-                format!(
-                    "{}: ожидается сверка USB-ввода перед автозапуском",
-                    plan.device_id
-                ),
+                "Проверьте незавершённое действие на телефоне".into(),
             );
             continue;
         }
@@ -477,6 +437,9 @@ fn dispatch_due_warmup_plans(
                     .unwrap_or_default()
                     .as_nanos()
             ));
+            if !matches!(store.due_plans(None, None), Ok(fresh) if fresh.contains(plan)) {
+                return (None, blockers);
+            }
             match runner::handle(&start_req) {
                 Ok(ans) if ans["error"].as_str().is_some() => (
                     Some(ans["error"].as_str().unwrap_or_default().to_owned()),
@@ -573,25 +536,18 @@ impl eframe::App for Park {
                                 "оптимизированная сборка"
                             }
                         ));
-                        ui.weak("Rust · egui · SQLite");
-                        ui.weak("Локальный ADB · 127.0.0.1:5037");
+                        ui.collapsing("Технические сведения", |ui| {
+                            ui.label("Rust · egui · SQLite");
+                            ui.label("Локальный ADB · 127.0.0.1:5037");
+                        });
                     });
             });
             if close || modal.should_close() {
                 self.passport = false;
             }
         }
-        let pages = [
-            "Парк",
-            "Скрипты",
-            "Сеть",
-            "Хранилище",
-            "Экран телефона",
-            "Hub",
-            "Диагностика USB",
-            "Список устройств (USB)",
-            "Привязки USB и Hub",
-        ];
+        let pages = chrome::PAGES;
+        self.settings.preferences.apply(ctx);
         self.history.report_window(ctx);
         if self
             .history
@@ -630,16 +586,21 @@ impl eframe::App for Park {
                         ));
                     }
                     let summary = self.footer_summary();
-                    let width = (ui.available_width() - if allowed { 325. } else { 80. }).max(60.);
+                    let width = (ui.available_width() - 115.).clamp(60., 250.);
                     ui.allocate_ui_with_layout(
-                        egui::vec2(width.min(545.), 22.),
+                        egui::vec2(width, 22.),
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
-                            ui.add(
-                                egui::Label::new(RichText::new(&summary).size(12.5).weak())
-                                    .truncate(),
-                            )
-                            .on_hover_text(&summary);
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new(&summary).size(12.5).weak())
+                                        .frame(false),
+                                )
+                                .on_hover_text("Состояние телефонов")
+                                .clicked()
+                            {
+                                self.page = if self.error.is_some() { 6 } else { 7 };
+                            }
                         },
                     );
                     if allowed && self.schedule.badge(ui) {
@@ -665,38 +626,6 @@ impl eframe::App for Park {
                         {
                             self.passport = true;
                         }
-                        if allowed {
-                            ui.separator();
-                            for (name, available) in [
-                                ("scrcpy", self.tools.paths.scrcpy.is_some()),
-                                ("ADB", self.tools.paths.adb.is_some()),
-                            ] {
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new(if available {
-                                                format!("● {name}")
-                                            } else {
-                                                format!("○ {name} не найден")
-                                            })
-                                            .small()
-                                            .color(
-                                                if available {
-                                                    crate::chrome::colors().muted
-                                                } else {
-                                                    crate::chrome::colors().error
-                                                },
-                                            ),
-                                        )
-                                        .frame(false),
-                                    )
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .clicked()
-                                {
-                                    self.settings.paths = true;
-                                }
-                            }
-                        }
                     });
                 });
             });
@@ -709,14 +638,13 @@ impl eframe::App for Park {
         if let Some(editor) = &mut self.vault {
             editor.guard_navigation(ctx, &mut self.page);
         }
-        let mut panel = egui::CentralPanel::default();
-        if self.page <= 4 {
-            panel = panel.frame(
+        self.settings.preferences.remember(self.page, allowed);
+        egui::CentralPanel::default()
+            .frame(
                 egui::Frame::central_panel(&ctx.style())
                     .inner_margin(egui::Margin::symmetric(18, 14)),
-            );
-        }
-        panel.show(ctx, |ui| self.content(ui, pages[self.page], allowed));
+            )
+            .show(ctx, |ui| self.content(ui, pages[self.page], allowed));
         self.screen_dialog(ctx, allowed);
         if let Some(mut wizard) = self.wizard.take() {
             if wizard.show(ctx, self, allowed) {
@@ -737,6 +665,8 @@ impl Park {
         let ctx = ui.ctx().clone();
         if self.page != 1 {
             self.displayed_scripts_tab = None;
+            self.phone_launch_pending = false;
+            self.warmup_plans.leave();
         }
         if self.page != 1 || self.scripts_tab != 3 || self.actions.report.is_some() {
             self.picker = None;
@@ -752,10 +682,7 @@ impl Park {
             }
         }
         let bindings = json!(self.selected);
-        if self.page > 4 {
-            ui.add_space(12.);
-        }
-        if !self.actions.message.is_empty() {
+        if self.page == 1 && !self.actions.message.is_empty() {
             ui.label(&self.actions.message);
         }
         if self.page != 2 {
@@ -763,7 +690,8 @@ impl Park {
         }
         if self.page != 2 || !allowed {
             self.binding_editor = Default::default();
-            self.connectivity = Default::default();
+            self.connectivity.leave_page(allowed);
+            self.network.leave_page();
         }
         if self.page != 3 {
             self.vault = None;
@@ -772,6 +700,7 @@ impl Park {
             self.opening.notice(ui);
         }
         if self.page != 4 || !allowed {
+            self.advanced_screens = false;
             if allowed {
                 self.opening.away();
             } else {
@@ -790,22 +719,38 @@ impl Park {
             self.thumbnails = Default::default();
         }
         if self.page != 0 {
-            if matches!(self.page, 5..=8) && ui.button("В Парк").clicked() {
-                self.page = 0;
-                return;
-            }
-            if self.page > 4 {
-                ui.heading(title);
-            }
-            if !allowed && self.page > 4 {
-                ui.weak("Режим просмотра. Управление доступно при прямом подключении ADB.");
-            }
-            if self.page > 4 {
+            if matches!(self.page, 3 | 5..=8 | 11..=12) {
+                let report = self.page == 6 && self.setup.in_report();
+                let mut back = false;
+                chrome::toolbar(ui, |ui| {
+                    back = ui.button("← Назад").clicked();
+                    if self.page != 3 {
+                        ui.label(
+                            RichText::new(if report {
+                                "Отчёт для поддержки"
+                            } else {
+                                title
+                            })
+                            .font(chrome::bold(ui, 19.)),
+                        );
+                    }
+                });
+                if back {
+                    self.go_back();
+                    return;
+                }
                 ui.add_space(8.);
             }
             match self.page {
+                9..=12 => {
+                    let mut dialogs = std::mem::take(&mut self.settings);
+                    dialogs.page(ui, self, allowed);
+                    self.settings = dialogs;
+                }
                 8 => {
-                    if allowed && self.hub.show_links(ui, &self.rows) {
+                    if !allowed {
+                        ui.label("Привязки доступны в обычном режиме.");
+                    } else if self.hub.show_links(ui, &self.rows) {
                         self.page = 5;
                     }
                 }
@@ -814,41 +759,12 @@ impl Park {
                     table.show(ui, self, allowed);
                     self.usb_table = table;
                 }
-                6 => {
-                    if ui
-                        .add_enabled(self.pending.is_none(), egui::Button::new("Обновить список"))
-                        .clicked()
-                    {
-                        self.refresh(&ctx);
-                    }
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        if allowed {
-                            self.tools.show(ui);
-                            self.login.show(ui);
-                            self.background.show(ui);
-                            self.preflight.show(ui, &self.selected);
-                            self.health.show(ui, &self.selected);
-                        }
-                        self.hotplug.show(ui, allowed);
-                        if self.pilot_end.is_none() {
-                            self.live.show(ui, &self.selected, allowed)
-                        }
-                        self.pilot.show(ui);
-                        self.setup.show(
-                            ui,
-                            &self.rows,
-                            self.error.is_some(),
-                            self.updated.is_some(),
-                            &self.history,
-                            allowed.then_some(&self.tools),
-                        )
-                    });
-                }
+                6 => self.diagnostics(ui, allowed),
                 5 => {
                     if allowed {
                         self.hub.show(ui, &self.selected)
                     } else {
-                        ui.label("Подключение Hub отключено в режиме просмотра.");
+                        ui.label("Сервер доступен в обычном режиме.");
                     }
                 }
                 1 => {
@@ -862,8 +778,7 @@ impl Park {
                             ui,
                             &mut core_tab,
                             &[
-                                (0, "Активные", Some("Запущенные сценарии и наблюдение")),
-                                (1, "Каталог", Some("Выбор и запуск сценария")),
+                                (0, "Мои скрипты", Some("Текущие запуски и планы")),
                                 (2, "История", Some("Завершённые запуски и отчёты")),
                             ],
                         ) {
@@ -925,38 +840,28 @@ impl Park {
                                 self.scripts_tab = 3;
                             }
                         }
-                        chrome::trailing(ui, |ui| {
-                            if self.scripts_tab == 0 {
-                                if ui
+                        if self.scripts_tab != 3 {
+                            chrome::trailing(ui, |ui| {
+                                if self.scripts_tab == 1 {
+                                    ui.label(RichText::new("Новый запуск").strong());
+                                } else if ui
                                     .add(
-                                        chrome::primary("Выбрать сценарий")
-                                            .min_size(egui::vec2(144., 28.)),
+                                        chrome::primary("Новый запуск")
+                                            .min_size(egui::vec2(128., 28.)),
                                     )
                                     .clicked()
                                 {
                                     self.scripts_tab = 1;
                                 }
-                                if ui
-                                    .add_enabled(allowed, egui::Button::new("Обновить"))
-                                    .clicked()
-                                {
-                                    self.history.trigger_queue_refresh();
-                                }
-                            } else if self.scripts_tab == 1 {
-                                let ready_usb =
-                                    self.rows.iter().filter(|r| r["status"] == "ready").count();
-                                chrome::status_pill(
-                                    ui,
-                                    &format!("Готово USB: {ready_usb}"),
-                                    if ready_usb > 0 {
-                                        chrome::StatusKind::Good
-                                    } else {
-                                        chrome::StatusKind::Muted
-                                    },
-                                );
-                            }
-                        });
+                            });
+                        }
                     });
+                    if self.scripts_tab != 0 {
+                        self.warmup_plans.leave();
+                    }
+                    if self.scripts_tab != 1 {
+                        self.phone_launch_pending = false;
+                    }
                     ui.add_space(8.);
                     let entering = self.displayed_scripts_tab.replace(self.scripts_tab)
                         != Some(self.scripts_tab);
@@ -978,25 +883,18 @@ impl Park {
                                     return;
                                 }
                                 let org = self.organizer.as_ref();
-                                self.history.active(
-                                    ui,
-                                    &mut self.actions,
-                                    allowed,
-                                    &self.rows,
-                                    |serial| org.map(|o| o.alias(serial)).unwrap_or_default(),
-                                    &mut self.scripts_tab,
-                                    &self.schedule,
-                                );
                                 if allowed {
-                                    self.schedule.show(ui);
-                                    ui.add_space(8.);
                                     let plan_action = self.warmup_plans.show(
                                         ui,
                                         allowed,
-                                        self.actions.busy(),
+                                        self.actions.busy() || self.warmup_auto_pending.is_some(),
+                                        &self.rows,
                                         |serial| org.map(|o| o.alias(serial)).unwrap_or_default(),
                                     );
                                     match plan_action {
+                                        Some(warmup_plans_ui::PlanAction::StopRun(run_id)) => {
+                                            self.actions.submit(ui, json!({"op":"cancel","run_id":run_id}));
+                                        }
                                         Some(warmup_plans_ui::PlanAction::OpenRun(run_id)) => {
                                             self.actions.open_report(
                                                 history::History::following(&run_id),
@@ -1032,6 +930,20 @@ impl Park {
                                         None => {}
                                     }
                                 }
+                                self.history.active(
+                                    ui,
+                                    &mut self.actions,
+                                    allowed,
+                                    &self.rows,
+                                    |serial| org.map(|o| o.alias(serial)).unwrap_or_default(),
+                                    &mut self.scripts_tab,
+                                    &self.schedule,
+                                    &self.warmup_plans,
+                                );
+                                if allowed {
+                                    ui.add_space(8.);
+                                    self.schedule.show(ui);
+                                }
                             }
                             1 => {
                                 let existing = self.actions.workspace_title().is_some();
@@ -1046,7 +958,7 @@ impl Park {
                                         self.scripts_tab = 2;
                                         return;
                                     }
-                                    if !existing {
+                                    if !std::mem::take(&mut self.phone_launch_pending) && !existing {
                                         self.marks.launch(
                                             &mut self.workspace,
                                             &self.rows,
@@ -1068,7 +980,7 @@ impl Park {
                                 self.history.transfer_report_requests(&mut report);
                                 if close {
                                     self.actions.message.clear();
-                                    self.scripts_tab = 1;
+                                    self.scripts_tab = report.return_tab;
                                 } else {
                                     self.actions.report = Some(report);
                                 }
@@ -1086,7 +998,9 @@ impl Park {
                                         .font(chrome::bold(ui, 19.)),
                                     );
                                 });
-                                ui.weak(self.actions.description());
+                                if !self.actions.description().is_empty() {
+                                    ui.weak(self.actions.description());
+                                }
                                 ui.add_space(8.);
                                 chrome::surface().show(ui, |ui| {
                                     ui.set_width(ui.available_width());
@@ -1100,7 +1014,7 @@ impl Park {
                                     };
                                     ui.horizontal(|ui| {
                                         ui.label(
-                                            RichText::new("Устройства запуска")
+                                            RichText::new("Телефоны")
                                                 .font(chrome::bold(ui, 14.5)),
                                         );
                                         chrome::pill(
@@ -1122,7 +1036,7 @@ impl Park {
                                                     &self.rows,
                                                     &self.workspace.targets,
                                                     alias,
-                                                ));
+                                                ).single_phone(self.actions.single_phone()));
                                             }
                                         });
                                     });
@@ -1137,9 +1051,10 @@ impl Park {
                                     ui.spacing_mut().interact_size.y = 28.;
                                     ui.spacing_mut().item_spacing.y = 8.;
                                     ui.label(
-                                        RichText::new("Параметры и запуск")
+                                        RichText::new("Настройка запуска")
                                             .font(chrome::bold(ui, 14.5)),
                                     );
+                                    self.actions.set_phone_names(self.workspace.names(&self.rows, |serial| self.organizer.as_ref().map(|org| org.alias(serial)).unwrap_or_default()));
                                     self.actions.scripts(
                                         ui,
                                         &json!(self.workspace.targets),
@@ -1158,6 +1073,8 @@ impl Park {
                                     }
                                     if !self.history.demo_archive(ui) {
                                         if let Some(view) = self.history.preview_history(ui) {
+                                            let mut view = view;
+                                            view.return_tab = 2;
                                             self.actions.open_report(view);
                                             self.scripts_tab = 3;
                                             ui.ctx().request_repaint();
@@ -1188,46 +1105,7 @@ impl Park {
                             }
                         });
                 }
-                2 => {
-                    let devices = self.network_targets();
-                    if self.network.header(
-                        ui,
-                        allowed,
-                        !devices.is_empty() && !self.connectivity.busy(),
-                        self.profiles.demo_active(),
-                    ) && allowed
-                    {
-                        self.connectivity
-                            .check_all(&devices, &self.network_selected);
-                    }
-                    let height = ui.available_height();
-                    egui::ScrollArea::vertical()
-                        .id_salt(("network", self.network.cascades_tab))
-                        .show(ui, |ui| {
-                            let path = history::storage_dir().join("network-module.sqlite3");
-                            if self.network.cascades_tab {
-                                if allowed {
-                                    self.profiles.show(ui, &path);
-                                    if std::mem::take(&mut self.profiles.changed) {
-                                        self.network.refresh_main();
-                                        ui.ctx().request_repaint();
-                                    }
-                                } else if self.demo
-                                    && self.snapshot.is_none()
-                                    && self.pilot_end.is_none()
-                                {
-                                    self.profiles.show_demo(ui);
-                                } else {
-                                    profiles::Profiles::preview(ui);
-                                }
-                            } else if allowed {
-                                self.network_phones(ui, &path, &devices, height);
-                            } else {
-                                network::empty_phones(ui, height);
-                            }
-                            self.network.show(ui, allowed);
-                        });
-                }
+                2 => self.network_page(ui, allowed),
                 3 => {
                     let editor = self.vault.get_or_insert_with(Default::default);
                     egui::ScrollArea::vertical().show(ui, |ui| {
@@ -1242,23 +1120,34 @@ impl Park {
                             editor.preview(ui);
                         }
                     });
+                    if let Some(account) = editor.take_open_plan() {
+                        self.warmup_plans.select_account(account);
+                        self.scripts_tab = 0;
+                        self.page = 1;
+                    }
                 }
                 _ => {
                     if !allowed
-                        || (self.selected.is_empty()
+                        || ((!self.advanced_screens || self.selected.is_empty())
                             && !self.screens.has_windows()
                             && !self.opening.has_slots())
                     {
                         self.opening.leave();
                         self.wall = Default::default();
                         self.viewer = None;
-                        if viewer::Inspector::empty(ui) {
-                            self.page = 0;
-                        }
+                        self.choose_screens(ui, allowed);
                         return;
                     }
                     if !self.opening.has_slots() {
-                        ui.heading(title);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.heading(title);
+                            if self.advanced_screens
+                                && !self.screens.has_windows()
+                                && ui.button("К выбору телефона").clicked()
+                            {
+                                self.advanced_screens = false;
+                            }
+                        });
                     }
                     if allowed {
                         if self.show_embedded(ui) {
@@ -1317,158 +1206,141 @@ impl Park {
         let inventory = self.hub.inventory(self.rows.iter().chain(&missing));
         let (extra, attention) = inventory.extra_counts();
         let mut refresh = false;
-        let narrow = ui.available_width() < 780.;
-        let compact = ui.available_width() < 520.;
-        chrome::toolbar(ui, |ui| {
-            ui.label(
-                RichText::new(if ui.available_width() < 600. {
-                    "Парк"
-                } else {
-                    "Парк устройств"
-                })
-                .font(chrome::bold(ui, 19.)),
-            );
-            ui.add_space(if compact {
-                4.
-            } else if narrow {
-                6.
-            } else {
-                12.
+        let find = self.wizard.is_none()
+            && ui.input_mut(|i| {
+                i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)
+                    || i.consume_key(egui::Modifiers::CTRL, egui::Key::F)
             });
-            ui.spacing_mut().item_spacing.x = 4.;
-            for (filter, label, count) in [
-                (
-                    ParkFilter::All,
-                    "Все",
-                    self.rows.len() + missing.len() + extra,
-                ),
-                (ParkFilter::Ready, "Готовы", ready),
-                (
-                    ParkFilter::Attention,
-                    "Внимание",
-                    self.rows.len() + missing.len() - ready + attention,
-                ),
-            ] {
-                let selected = self.filter == filter;
-                let text =
-                    RichText::new(format!("{label}  {count}"))
-                        .size(13.)
-                        .color(if selected {
-                            crate::chrome::colors().text
-                        } else {
-                            crate::chrome::colors().muted
-                        });
-                let tab = ui
-                    .add(
-                        egui::Button::new(text)
-                            .fill(if selected {
-                                crate::chrome::colors().control
-                            } else {
-                                egui::Color32::TRANSPARENT
-                            })
-                            .stroke(egui::Stroke::NONE)
-                            .corner_radius(6)
-                            .min_size(egui::vec2(0., 28.)),
-                    )
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                if tab.clicked() {
-                    self.filter = filter;
-                }
-            }
-            chrome::trailing(ui, |ui| {
-                ui.spacing_mut().item_spacing.x = 6.;
-                if ui
-                    .add(chrome::primary(if compact {
-                        "Подключить"
-                    } else {
-                        "Подключить USB"
-                    }))
-                    .on_hover_text("Открыть мастер подключения USB")
-                    .clicked()
-                {
-                    self.wizard = Some(setup::Wizard::default());
-                }
-                refresh = ui
-                    .add_enabled(self.pending.is_none(), egui::Button::new("Обновить"))
-                    .clicked();
-            });
-        });
-        ui.add_space(4.);
+        self.park_controls |= find;
+        let filtered = self.filter != ParkFilter::All || !self.search.is_empty() || org.filtered();
+        let total = self.rows.len() + missing.len() + extra;
         let mut focus_list = false;
         chrome::toolbar(ui, |ui| {
-            let controls_width = (ui.available_width() - 146.).max(220.);
-            ui.allocate_ui_with_layout(
-                egui::vec2(controls_width, 30.),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    let find = self.wizard.is_none()
-                        && ui.input_mut(|i| {
-                            i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)
-                                || i.consume_key(egui::Modifiers::CTRL, egui::Key::F)
-                        });
-                    let mut field = egui::TextEdit::singleline(&mut self.search)
-                        .hint_text("Поиск")
-                        .margin(egui::Margin::symmetric(8, 5))
-                        .desired_width(if compact {
-                            68.
-                        } else if narrow {
-                            126.
-                        } else {
-                            210.
-                        })
-                        .show(ui);
-                    field
-                        .response
-                        .clone()
-                        .on_hover_text(if cfg!(target_os = "macos") {
-                            "Поиск по имени, модели, серийному номеру или статусу · ⌘F"
-                        } else {
-                            "Поиск по имени, модели, серийному номеру или статусу · Ctrl+F"
-                        });
-                    if find {
-                        field.response.request_focus();
-                        let mut range = egui::text::CCursorRange::default();
-                        range.primary.index = self.search.chars().count();
-                        field.state.cursor.set_char_range(Some(range));
-                        field.state.store(ui.ctx(), field.response.id);
-                    }
-                    if self.wizard.is_none()
-                        && (field.response.has_focus() || field.response.lost_focus())
-                        && ui.input(|i| i.key_pressed(egui::Key::Escape))
-                    {
-                        self.search.clear();
-                        field.response.surrender_focus();
-                        focus_list = true;
-                    }
-                    if !self.search.is_empty()
-                        && ui
-                            .small_button("×")
-                            .on_hover_text("Очистить поиск · Esc")
-                            .clicked()
-                    {
-                        self.search.clear();
-                        field.response.request_focus();
-                    }
-                    org.toolbar(ui, &self.marks.all(&self.selected), &self.marks);
-                },
-            );
+            ui.label(RichText::new("Телефоны").font(chrome::bold(ui, 19.)));
+            if total > 0 && ui.available_width() > 385. {
+                ui.weak(format!("Готовы {ready} из {total}"));
+            }
             chrome::trailing(ui, |ui| {
                 let mut view = self.table_view;
                 if chrome::segmented(
                     ui,
                     &mut view,
                     &[
-                        (false, "Сетка", Some("Превью и инспектор телефона")),
-                        (true, "Таблица", Some("Массовое управление устройствами")),
+                        (false, "Сетка", Some("Карточки телефонов")),
+                        (true, "Таблица", Some("Список и групповые действия")),
                     ],
                 ) {
                     self.table_view = view;
                     self.card = None;
                     ctx.request_discard("park view changed");
                 }
+                ui.toggle_value(&mut self.park_controls, "Фильтры и группы")
+                    .on_hover_text("Поиск, группы и помощь с USB");
             });
         });
+        if self.park_controls || filtered || total > 4 || org.managing() {
+            ui.horizontal_wrapped(|ui| {
+                for (filter, name, count) in [
+                    (ParkFilter::All, "Все", total),
+                    (ParkFilter::Ready, "Готовы", ready),
+                    (
+                        ParkFilter::Attention,
+                        "Нужна помощь",
+                        self.rows.len() + missing.len() - ready + attention,
+                    ),
+                ] {
+                    ui.selectable_value(&mut self.filter, filter, format!("{name}  {count}"));
+                }
+                if filtered && ui.button("Сбросить фильтры").clicked() {
+                    self.filter = ParkFilter::All;
+                    self.search.clear();
+                    org.clear_filter();
+                }
+                if ui.button("Помощь с USB").clicked() {
+                    self.wizard = Some(setup::Wizard::default());
+                }
+                refresh = ui
+                    .add_enabled(self.pending.is_none(), egui::Button::new("Обновить"))
+                    .clicked();
+            });
+            ui.horizontal_wrapped(|ui| {
+                let mut field = egui::TextEdit::singleline(&mut self.search)
+                    .hint_text("Поиск")
+                    .margin(egui::Margin::symmetric(8, 5))
+                    .desired_width((ui.available_width() - 300.).clamp(110., 220.))
+                    .show(ui);
+                field
+                    .response
+                    .clone()
+                    .on_hover_text(if cfg!(target_os = "macos") {
+                        "Поиск по имени, модели, серийному номеру или статусу · ⌘F"
+                    } else {
+                        "Поиск по имени, модели, серийному номеру или статусу · Ctrl+F"
+                    });
+                if find {
+                    field.response.request_focus();
+                    let mut range = egui::text::CCursorRange::default();
+                    range.primary.index = self.search.chars().count();
+                    field.state.cursor.set_char_range(Some(range));
+                    field.state.store(ui.ctx(), field.response.id);
+                }
+                if self.wizard.is_none()
+                    && (field.response.has_focus() || field.response.lost_focus())
+                    && ui.input(|i| i.key_pressed(egui::Key::Escape))
+                {
+                    self.search.clear();
+                    field.response.surrender_focus();
+                    focus_list = true;
+                }
+                if !self.search.is_empty()
+                    && ui
+                        .small_button("×")
+                        .on_hover_text("Очистить поиск · Esc")
+                        .clicked()
+                {
+                    self.search.clear();
+                    field.response.request_focus();
+                }
+                org.toolbar(ui, &self.marks.all(&self.selected), &self.marks);
+            });
+        }
         ui.add_space(10.);
+        if let Some(error) = &self.error {
+            self.thumbnails = Default::default();
+            ui.colored_label(
+                chrome::colors().error,
+                if self.snapshot.is_some() {
+                    "Нет актуальных данных монитора"
+                } else {
+                    "Не удалось получить список телефонов через ADB"
+                },
+            );
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Открыть диагностику").clicked() {
+                    self.page = 6;
+                }
+                refresh |= ui
+                    .add_enabled(self.pending.is_none(), egui::Button::new("Повторить"))
+                    .clicked();
+            });
+            ui.collapsing("Подробности ошибки", |ui| {
+                ui.label(error);
+            });
+            if refresh {
+                self.refresh(&ctx);
+            }
+            return;
+        }
+        if self.updated.is_none() && missing.is_empty() && !inventory.has_extra() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Ищем телефоны…");
+            });
+            if refresh {
+                self.refresh(&ctx);
+            }
+            return;
+        }
         let query = self.search.trim().to_lowercase();
         let visible = |row: &Value| {
             let Some(serial) = row["serial"].as_str() else {
@@ -1492,6 +1364,7 @@ impl Park {
             .chain(&missing)
             .filter(|row| visible(row))
             .collect();
+        let phone_names = org.phone_names(self.rows.iter().chain(&missing));
         let visible_ids: BTreeSet<_> = visible_rows
             .iter()
             .filter_map(|row| row["serial"].as_str())
@@ -1609,9 +1482,16 @@ impl Park {
                                 .push_id(("open-current", self.current_row), |ui| {
                                     ui.add_enabled(
                                         current_target.is_some(),
-                                        egui::Button::new("Экран телефона"),
+                                        egui::Button::new(
+                                            current_index
+                                                .and_then(|i| visible_rows[i]["serial"].as_str())
+                                                .and_then(|s| phone_names.get(s))
+                                                .map(|name| format!("Экран · {name}"))
+                                                .unwrap_or_else(|| "Экран телефона".to_owned()),
+                                        )
+                                        .truncate(),
                                     )
-                                    .on_hover_text("Открыть текущую строку без изменения отметок")
+                                    .on_hover_text("Открыть экран этого телефона, сохранив отметки")
                                     .clicked()
                                 })
                                 .inner;
@@ -1628,14 +1508,18 @@ impl Park {
                             ui.end_row();
                         }
                         let enabled = fresh && !self.selected.is_empty();
-                        let open_enabled = fresh && self.marks.visible_count(&self.selected) > 0;
+                        let open_count = self.selected.len();
+                        let open_enabled = enabled;
                         let layout =
                             egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true);
                         ui.with_layout(layout, |ui| {
                             if ui
                                 .add_enabled(
                                     open_enabled,
-                                    crate::chrome::primary_if(open_enabled, "Открыть экраны"),
+                                    crate::chrome::primary_if(
+                                        open_enabled,
+                                        screen_open::open_label(open_count),
+                                    ),
                                 )
                                 .clicked()
                             {
@@ -1643,26 +1527,24 @@ impl Park {
                                     &visible_rows,
                                     &self.selected,
                                     &self.marks,
-                                    |s| org.alias(s),
+                                    |s| phone_names.get(s).cloned().unwrap_or_else(|| org.alias(s)),
                                 ) {
                                     self.page = 4;
                                 }
                             }
                             if ui
-                                .add_enabled(
-                                    self.marks.visible_count(&self.selected) > 0,
-                                    egui::Button::new("Запустить сценарий…"),
-                                )
+                                .add_enabled(enabled, egui::Button::new("Выбрать скрипт…"))
                                 .clicked()
                             {
-                                self.actions.choose_phone_diagnostics();
+                                self.actions.invalidate_plan();
                                 self.marks
                                     .launch(&mut self.workspace, &self.rows, &self.selected);
-                                self.scripts_tab = 3;
+                                self.phone_launch_pending = true;
+                                self.scripts_tab = 1;
                                 self.page = 1;
                             }
                             if ui
-                                .add_enabled(enabled, egui::Button::new("Прокси…"))
+                                .add_enabled(enabled, egui::Button::new("Сеть…"))
                                 .clicked()
                             {
                                 self.page = 2;
@@ -1679,23 +1561,6 @@ impl Park {
                 });
         }
 
-        if let Some(error) = &self.error {
-            ui.colored_label(
-                crate::chrome::colors().error,
-                if self.snapshot.is_some() {
-                    "Нет актуальных данных монитора"
-                } else {
-                    "Не удалось получить список ADB"
-                },
-            );
-            ui.weak(error);
-        }
-        if self.updated.is_none() && missing.is_empty() && !inventory.has_extra() {
-            if refresh {
-                self.refresh(&ctx);
-            }
-            return;
-        }
         let table = self.table_view;
         let columns = if table {
             1
@@ -1705,13 +1570,13 @@ impl Park {
         let width = if table {
             ui.available_width().max(461.)
         } else {
-            let max_col = if columns >= 3 { 234. } else { 222. };
+            let max_col = if columns >= 3 { 234. } else { 430. };
             (ui.available_width() / columns as f32 - 8.)
                 .clamp(164., max_col)
                 .floor()
         };
         let preview_width = width - 18.;
-        let preview_height = (preview_width * 2.).min((ui.available_height() - 88.).max(176.));
+        let preview_height = (preview_width * 2.).min((ui.available_height() - 124.).max(176.));
         let page_rows = ((ui.available_height() - park_table::HEIGHT) / (park_table::HEIGHT + 2.))
             .floor()
             .max(1.) as usize;
@@ -1778,23 +1643,12 @@ impl Park {
                                 let local = droidhub_core::pilot_usb::local(serial);
                                 let ready =
                                     allowed && ready_rows.get(serial).is_some_and(|t| t == tid);
-                                let alias = org.alias(serial);
-                                let model = field("model");
-                                let name = if alias.is_empty() && model == "—" {
-                                    serial.to_owned()
-                                } else if alias.is_empty() {
-                                    model.into()
-                                } else if !table || alias == model || model == "—" {
-                                    alias
-                                } else {
-                                    format!("{alias} ({model})")
-                                };
+                                let name = phone_names
+                                    .get(serial)
+                                    .map(String::as_str)
+                                    .unwrap_or(serial);
                                 count += 1;
                                 let (status, color) = label(row);
-                                let status = match field("status") {
-                                    "unauthorized" => "Нет допуска",
-                                    _ => status,
-                                };
                                 let mut checked = self.selected.contains_key(serial)
                                     || self.marks.checked(serial);
                                 if table {
@@ -1809,7 +1663,7 @@ impl Park {
                                         _ => status.to_owned(),
                                     };
                                     let (response, check) = park_table::Row {
-                                        name: &name,
+                                        name,
                                         serial,
                                         status: &state,
                                         color,
@@ -1897,56 +1751,27 @@ impl Park {
                                                 } else {
                                                     None
                                                 };
-                                                let state = tile
-                                                    .as_ref()
-                                                    .map(|t| t.status())
-                                                    .unwrap_or_else(|| {
-                                                        if self.demo && field("status") == "ready" {
-                                                            "Ожидание"
-                                                        } else {
-                                                            status
-                                                        }
-                                                    });
+                                                let mode = tile.as_ref().map(|t| t.status());
                                                 let title = chrome::tile_title(
                                                     ui,
-                                                    &name,
+                                                    name,
                                                     serial,
                                                     field("status") == "ready",
                                                     battery,
                                                     || self.marks.charge(serial, tid, hub),
                                                 );
-                                                let usb = row["usb"].is_string()
-                                                    && row["missing"] != true;
-                                                let was_checked = checked;
                                                 let (check_changed, header) = chrome::tile_status(
                                                     ui,
                                                     local,
                                                     &mut checked,
-                                                    state,
+                                                    status,
                                                     color,
                                                     |ui| {
                                                         inventory.linked(ui, serial);
-                                                        if usb {
-                                                            chrome::pill(
-                                                                ui,
-                                                                "USB",
-                                                                if was_checked {
-                                                                    chrome::colors().text
-                                                                } else {
-                                                                    chrome::colors().muted
-                                                                },
-                                                                if was_checked {
-                                                                    chrome::colors().surface
-                                                                } else {
-                                                                    chrome::colors().control
-                                                                },
-                                                                chrome::colors().line,
-                                                            );
-                                                        }
                                                     },
                                                 );
                                                 let header = header.on_hover_text(format!(
-                                                    "{state} · {}",
+                                                    "{status} · {}",
                                                     self.marks.seen_at(serial)
                                                 ));
                                                 if local && (check_changed || toggle == Some(i)) {
@@ -2019,10 +1844,14 @@ impl Park {
                                                 let response = ui
                                                     .interact(rect, keys[i], egui::Sense::click())
                                                     .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                                    .on_hover_text(format!(
-                                                        "{name} · {serial}\nUSB {} · ID {tid}",
-                                                        field("usb")
-                                                    ));
+                                                    .on_hover_text(match mode {
+                                                        Some(mode) => format!(
+                                                            "{mode} · Нажмите для подробностей"
+                                                        ),
+                                                        None => {
+                                                            "Открыть карточку телефона".to_owned()
+                                                        }
+                                                    });
                                                 if check_changed || toggle == Some(i) {
                                                     response.request_focus();
                                                 }
@@ -2056,7 +1885,52 @@ impl Park {
                                                         )
                                                     });
                                                 }
-                                                let screen = response.double_clicked()
+                                                let mut quick_screen = false;
+                                                if ready {
+                                                    ui.horizontal(|ui| {
+                                                        ui.spacing_mut().button_padding =
+                                                            egui::vec2(6., 5.);
+                                                        let wide = preview_width >= 234.;
+                                                        quick_screen = ui
+                                                            .add_enabled(
+                                                                fresh,
+                                                                chrome::primary_if(
+                                                                    fresh,
+                                                                    if wide {
+                                                                        "Открыть экран"
+                                                                    } else {
+                                                                        "Экран"
+                                                                    },
+                                                                ),
+                                                            )
+                                                            .clicked();
+                                                        if ui
+                                                            .add_enabled(
+                                                                fresh,
+                                                                egui::Button::new(if wide {
+                                                                    "Выбрать скрипт"
+                                                                } else {
+                                                                    "Скрипты"
+                                                                }),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            self.actions.invalidate_plan();
+                                                            self.workspace.reset(
+                                                                &self.rows,
+                                                                &BTreeMap::from([(
+                                                                    serial.to_owned(),
+                                                                    tid.to_owned(),
+                                                                )]),
+                                                            );
+                                                            self.phone_launch_pending = true;
+                                                            self.scripts_tab = 1;
+                                                            self.page = 1;
+                                                        }
+                                                    });
+                                                }
+                                                let screen = quick_screen
+                                                    || response.double_clicked()
                                                     || title.double_clicked()
                                                     || header.double_clicked()
                                                     || open == Some(i);
@@ -2229,6 +2103,9 @@ fn main() -> eframe::Result {
     }
     let mut _window_lock = None;
     if !park.demo && park.snapshot.is_none() && park.pilot_end.is_none() {
+        if !cfg!(feature = "mac-lab") {
+            park.startup_adb = park.tools.bundled_adb();
+        }
         let dir = history::storage_dir();
         if std::fs::create_dir_all(&dir).is_ok() {
             if let Ok(file) = std::fs::File::options()
@@ -2276,6 +2153,10 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             chrome::initial_theme(&cc.egui_ctx);
+            if !park.demo && park.snapshot.is_none() && park.pilot_end.is_none() {
+                park.settings.preferences = settings::Preferences::load();
+                park.page = park.settings.preferences.initial_page();
+            }
             Ok(Box::new(park))
         }),
     )

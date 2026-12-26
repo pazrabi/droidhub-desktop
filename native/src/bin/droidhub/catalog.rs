@@ -1,13 +1,53 @@
 use eframe::egui;
 use serde_json::Value;
 
-pub(super) const MAIN: [(&str,&str);5] = [
-("google_warmup","Многодневный прогрев Google-аккаунта с автоматическим дневным графиком, 2FA, контролем IP, активного аккаунта и алертами в Telegram."),
-("account_warmup","Прогрев выбранного аккаунта на одном USB-телефоне с привязкой к записи из Хранилища."),
-("full_diagnostics","USB, Android, экран, батарея, память, хранилище, сеть и проба управления."),
-("package_check","Проверяет по имени пакета, установлено ли нужное приложение в основном профиле Android."),
-("phone_geo_setup","Автоматически настраивает часовой пояс, локаль и формат времени телефона под выбранное гео."),
+pub(super) const MAIN: [(&str, &str); 5] = [
+    (
+        "google_warmup",
+        "Один сеанс в день на одном телефоне. Выберите аккаунт и срок.",
+    ),
+    (
+        "full_diagnostics",
+        "Разовая проверка подключения, экрана, батареи, памяти и сети.",
+    ),
+    (
+        "account_warmup",
+        "Разовый сеанс в браузере или приложении на одном телефоне.",
+    ),
+    (
+        "package_check",
+        "Проверить, установлено ли приложение на телефоне.",
+    ),
+    (
+        "phone_geo_setup",
+        "Изменить язык, часовой пояс и формат времени для выбранной страны.",
+    ),
 ];
+
+pub(super) fn title(scenario: &Value) -> &str {
+    match scenario["id"].as_str() {
+        Some("google_warmup") => "Прогрев Google",
+        Some("account_warmup") => "Разовый прогрев аккаунта",
+        Some("phone_geo_setup") => "Язык и время телефона",
+        Some("phone_diagnostics") => "Диагностика без настройки заряда",
+        Some("usb_diagnostics") => "Проверка подключения по USB",
+        _ => scenario["title"].as_str().unwrap_or("Скрипт"),
+    }
+}
+
+pub(super) fn description(scenario: &Value) -> &str {
+    match scenario["id"].as_str() {
+        Some("readiness") => "Проверить, запустился ли Android и достаточно ли заряда.",
+        Some("usb_diagnostics") => "Проверить связь с телефоном по кабелю.",
+        Some("phone_diagnostics") => "Разовая проверка состояния телефона без управления им.",
+        Some("settings_check") => "Проверить, открываются ли настройки телефона.",
+        _ => MAIN
+            .iter()
+            .find(|(key, _)| scenario["id"] == *key)
+            .map(|(_, text)| *text)
+            .unwrap_or_else(|| title(scenario)),
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Card {
@@ -118,200 +158,99 @@ pub(super) fn show(
     restore: Option<Card>,
     demo: bool,
 ) -> Option<Card> {
-    ui.add_space(2.);
-    ui.label(egui::RichText::new("Каталог сценариев").font(super::chrome::bold(ui, 19.)));
-    ui.add_space(2.);
-    ui.weak("Выберите сценарий для настройки устройств и параметров запуска.");
-    ui.add_space(12.);
-    ui.spacing_mut().item_spacing = egui::vec2(12., 10.);
-    let avail = ui.available_width();
+    ui.label(egui::RichText::new("Новый запуск").font(super::chrome::bold(ui, 19.)));
+    ui.weak("Выберите скрипт. Перед запуском можно будет проверить телефоны и настройки.");
+    ui.add_space(6.);
     let mut opened = None;
     let mut focus = None;
     let mut ids = Vec::new();
 
-    let sections: [(&str, &[(&str, &str)], usize, f32); 2] = [
-        (
-            "Прогрев и аккаунты",
-            &MAIN[0..2],
-            if avail >= 600. { 2 } else { 1 },
-            58.,
-        ),
-        (
-            "Диагностика и система",
-            &MAIN[2..5],
-            if avail >= 760. {
-                3
-            } else if avail >= 520. {
-                2
-            } else {
-                1
-            },
-            56.,
-        ),
-    ];
-
-    for (sec_idx, (heading, entries, columns, desc_h)) in sections.into_iter().enumerate() {
-        if sec_idx > 0 {
-            ui.add_space(6.);
+    for (pos, (key, description)) in MAIN.into_iter().enumerate() {
+        if pos == 2 {
+            ui.add_space(4.);
+            ui.strong("Другие скрипты");
         }
-        ui.label(
-            egui::RichText::new(heading)
-                .font(super::chrome::bold(ui, 12.5))
-                .color(crate::chrome::colors().muted),
-        );
-        for row in entries.chunks(columns) {
-            ui.columns(columns, |cols| {
-                for (col, (key, description)) in cols.iter_mut().zip(row) {
-                    let index = card(scenarios, key);
-                    let (title, label) = match index {
-                        Card::Run(i) => (scenarios[i]["title"].as_str().unwrap(), "Настроить"),
-                        Card::Archive(id) if demo => {
-                            (super::history::scenario_title(id), "Открыть демо")
-                        }
-                        Card::Archive(id) => (super::history::scenario_title(id), "Открыть архив"),
-                    };
-                    let (tag, scope) = match (key, index) {
-                        (_, Card::Archive(_)) => ("Архив", "Только просмотр"),
-                        (&"full_diagnostics", Card::Run(i)) => {
-                            let max = scenarios[i]["max_targets"].as_u64().unwrap_or(20);
-                            (
-                                "Диагностика",
-                                if max > 1 {
-                                    "До 20 устройств"
-                                } else {
-                                    "1 устройство"
-                                },
-                            )
-                        }
-                        (&"package_check", _) => ("Проверка", "До 20 устройств"),
-                        (&"account_warmup", _) => ("Прогрев", "1 телефон · Хранилище"),
-                        (&"google_warmup", _) => ("Многодневный", "1 телефон · Автоплан"),
-                        (&"phone_geo_setup", _) => ("Система", "Гео, время и язык"),
-                        _ => ("Сценарий", "Устройства USB"),
-                    };
-                    let description = match index {
-                        Card::Archive(_) if demo => {
-                            "Демо · выбор площадки, циклы и отчёт на вымышленных данных."
-                        }
-                        _ => *description,
-                    };
-                    let featured = sec_idx == 0;
-                    let card_out = super::chrome::surface()
-                        .inner_margin(if columns >= 3 {
-                            egui::Margin::symmetric(14, 13)
+        let index = card(scenarios, key);
+        let (name, label) = match index {
+            Card::Run(i) => (title(&scenarios[i]), "Выбрать"),
+            Card::Archive(id) if demo => (super::history::scenario_title(id), "Открыть демо"),
+            Card::Archive(id) => (super::history::scenario_title(id), "Открыть архив"),
+        };
+        let row = super::chrome::surface()
+            .inner_margin(egui::Margin::symmetric(12, 9))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let featured = pos < 2;
+                    paint_scenario_icon(
+                        ui,
+                        key,
+                        if featured {
+                            crate::chrome::colors().text
                         } else {
-                            egui::Margin::symmetric(16, 14)
-                        })
-                        .show(col, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.spacing_mut().item_spacing.y = 8.;
-                            ui.spacing_mut().interact_size.y = 28.;
-                            ui.horizontal(|ui| {
-                                paint_scenario_icon(
-                                    ui,
-                                    key,
-                                    if featured {
-                                        crate::chrome::colors().text
-                                    } else {
-                                        crate::chrome::colors().muted
-                                    },
-                                );
-                                ui.add_space(2.);
-                                super::chrome::trailing(ui, |ui| {
-                                    super::chrome::pill(
-                                        ui,
-                                        tag,
-                                        crate::chrome::colors().muted,
-                                        crate::chrome::colors().control,
-                                        crate::chrome::colors().line,
-                                    );
-                                    ui.add_space(4.);
-                                    ui.with_layout(
-                                        egui::Layout::left_to_right(egui::Align::Center),
-                                        |ui| {
-                                            ui.add(
-                                                egui::Label::new(egui::RichText::new(title).font(
-                                                    super::chrome::bold(
-                                                        ui,
-                                                        if columns >= 3 { 14. } else { 15. },
-                                                    ),
-                                                ))
-                                                .truncate()
-                                                .selectable(false),
-                                            );
-                                        },
-                                    );
-                                });
-                            });
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(ui.available_width(), desc_h),
-                                egui::Layout::left_to_right(egui::Align::Min),
-                                |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(description)
-                                                .size(13.)
-                                                .color(crate::chrome::colors().muted),
-                                        )
-                                        .wrap(),
-                                    );
-                                },
-                            );
-                            ui.separator();
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    egui::RichText::new(scope)
-                                        .size(12.)
-                                        .color(crate::chrome::colors().muted),
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        let btn = if featured {
-                                            crate::chrome::primary(
-                                                egui::RichText::new(label).size(13.),
-                                            )
-                                            .min_size(egui::vec2(96., 28.))
-                                        } else {
-                                            egui::Button::new(egui::RichText::new(label).size(13.))
-                                                .min_size(egui::vec2(92., 28.))
-                                        };
-                                        ui.add(btn)
-                                    },
+                            crate::chrome::colors().muted
+                        },
+                    );
+                    let button = if featured {
+                        super::chrome::primary(label)
+                    } else {
+                        egui::Button::new(label)
+                    }
+                    .min_size(egui::vec2(90., 28.));
+                    let width = ui.available_width() - 90. - ui.spacing().item_spacing.x;
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(width.max(1.), 0.),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.y = 3.;
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(name).font(super::chrome::bold(ui, 14.5)),
                                 )
-                                .inner
-                            })
-                            .inner
-                        });
-                    let click = card_out
-                        .response
-                        .interact(egui::Sense::click())
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    let button = card_out.inner;
-                    if restore == Some(index) {
-                        button.request_focus();
-                        button.scroll_to_me(None);
-                        button.ctx.request_repaint();
-                    }
-                    if button.has_focus() {
-                        button.ctx.memory_mut(|m| {
-                            m.set_focus_lock_filter(
-                                button.id,
-                                egui::EventFilter {
-                                    vertical_arrows: true,
-                                    horizontal_arrows: true,
-                                    ..Default::default()
-                                },
-                            )
-                        });
-                        focus = Some(ids.len());
-                    }
-                    ids.push(button.id);
-                    if button.clicked() || click.clicked() {
-                        opened = Some(index);
-                    }
-                }
+                                .wrap()
+                                .selectable(false),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(description)
+                                        .size(13.)
+                                        .color(crate::chrome::colors().muted),
+                                )
+                                .wrap()
+                                .selectable(false),
+                            );
+                        },
+                    );
+                    ui.add(button)
+                })
+                .inner
             });
+        let click = row
+            .response
+            .interact(egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let button = row.inner;
+        if restore == Some(index) {
+            button.request_focus();
+            button.scroll_to_me(None);
+            button.ctx.request_repaint();
+        }
+        if button.has_focus() {
+            button.ctx.memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    button.id,
+                    egui::EventFilter {
+                        vertical_arrows: true,
+                        horizontal_arrows: true,
+                        ..Default::default()
+                    },
+                )
+            });
+            focus = Some(ids.len());
+        }
+        ids.push(button.id);
+        if button.clicked() || click.clicked() {
+            opened = Some(index);
         }
     }
     if let Some(i) = focus {
@@ -335,23 +274,20 @@ pub(super) fn show(
     ui.add_space(6.);
     super::chrome::surface().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.collapsing(
-            "Дополнительные проверки и диагностика",
-            |ui| {
-                ui.add_space(4.);
-                ui.horizontal_wrapped(|ui| {
-                    for (i, s) in scenarios
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, s)| !MAIN.iter().any(|(key, _)| s["id"] == *key))
-                    {
-                        if ui.button(s["title"].as_str().unwrap()).clicked() {
-                            opened = Some(Card::Run(i));
-                        }
+        ui.collapsing("Другие проверки", |ui| {
+            ui.add_space(4.);
+            ui.horizontal_wrapped(|ui| {
+                for (i, s) in scenarios
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| !MAIN.iter().any(|(key, _)| s["id"] == *key))
+                {
+                    if ui.button(title(s)).clicked() {
+                        opened = Some(Card::Run(i));
                     }
-                });
-            },
-        );
+                }
+            });
+        });
     });
     opened
 }

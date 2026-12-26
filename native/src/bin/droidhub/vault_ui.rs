@@ -5,18 +5,35 @@
 //! маскированном виде, а все поля очищаются через `zeroize` при
 //! сохранении, удалении и закрытии раздела.
 
+use super::chrome;
+use droidhub_core::google_warmup_store::PlanStore;
 use droidhub_core::vault::{self, DemoVault};
 use eframe::egui::{self, RichText};
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::path::Path;
+use zeroize::{Zeroize, Zeroizing};
 
 #[derive(Clone, Copy)]
 pub(super) enum Store<'a> {
     Disk(&'a Path),
     Demo(&'a RefCell<DemoVault>),
 }
-use zeroize::{Zeroize, Zeroizing};
+
+impl Store<'_> {
+    // Проверяем только выбранный аккаунт. Демо не читает планы из профиля.
+    fn has_plan(self, id: &str) -> Result<bool, String> {
+        let Self::Disk(path) = self else {
+            return Ok(false);
+        };
+        Ok(
+            PlanStore::new(path.with_file_name("google_warmup_plans.json"))
+                .unfinished()?
+                .iter()
+                .any(|plan| plan.account_entry_id == id),
+        )
+    }
+}
 
 /// Папки хранилища: ключ в файле и подпись в интерфейсе.
 const FOLDERS: [(&str, &str); 5] = [
@@ -27,7 +44,9 @@ const FOLDERS: [(&str, &str); 5] = [
     ("proxy", "Прокси"),
 ];
 
-const MAX_LIST_HEIGHT: f32 = 360.0;
+const PROXY: usize = FOLDERS.len() - 1;
+const GOOGLE: usize = 3;
+const ROW_HEIGHT: f32 = 48.;
 
 struct Entry {
     id: String,
@@ -45,8 +64,9 @@ impl Drop for Entry {
 
 #[derive(Default, Copy, Clone, PartialEq, Eq)]
 enum Filter {
-    #[default]
+    #[cfg(test)]
     All,
+    #[default]
     Accounts,
     Folder(usize),
 }
@@ -54,13 +74,14 @@ impl Filter {
     fn default_folder(self) -> usize {
         match self {
             Self::Folder(i) => i,
-            _ => 0,
+            _ => GOOGLE,
         }
     }
     fn matches(self, entry: &Entry, query: &str) -> bool {
         let included = match self {
+            #[cfg(test)]
             Self::All => true,
-            Self::Accounts => FOLDERS[entry.folder].0 != "proxy",
+            Self::Accounts => entry.folder != PROXY,
             Self::Folder(i) => entry.folder == i,
         };
         included && (query.is_empty() || entry.search_title.contains(query))
@@ -92,6 +113,7 @@ fn folder_counts(entries: &[Entry]) -> [usize; FOLDERS.len()] {
 struct Current {
     id: String,
     revision: u64,
+    plan: Result<bool, String>,
 }
 
 enum Action {
@@ -102,10 +124,12 @@ enum Action {
     New,
     Folder(usize),
     Save,
+    RequestDelete,
     Delete,
     CancelDelete,
     Clear,
-    CopyId(String),
+    CopyId,
+    OpenPlan,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -117,7 +141,8 @@ enum Leave {
 #[derive(Default)]
 pub struct Editor {
     initialized: bool,
-    accounts_collapsed: bool,
+    show_search: bool,
+    open_plan: Option<String>,
     focus_title: bool,
     scroll_to_current: bool,
     focus_row: bool,
@@ -210,6 +235,35 @@ impl Editor {
         }
     }
 
+    pub(super) fn take_open_plan(&mut self) -> Option<String> {
+        self.open_plan.take()
+    }
+
+    fn discard_dialog(ctx: &egui::Context) -> Option<bool> {
+        let modal = chrome::modal("vault-discard").show(ctx, |ui| {
+            ui.set_width(410.);
+            ui.label(RichText::new("Выйти без сохранения?").font(chrome::bold(ui, 17.)));
+            ui.label("Изменения записи будут потеряны.");
+            ui.add_space(8.);
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add(chrome::primary("Вернуться к редактированию"))
+                    .clicked()
+                {
+                    return Some(false);
+                }
+                if ui.add(chrome::destructive("Не сохранять")).clicked() {
+                    return Some(true);
+                }
+                None
+            })
+            .inner
+        });
+        modal
+            .inner
+            .or_else(|| modal.should_close().then_some(false))
+    }
+
     pub(super) fn guard_navigation(&mut self, ctx: &egui::Context, page: &mut usize) {
         if !ctx.input(|i| i.focused) {
             self.mask();
@@ -219,742 +273,639 @@ impl Editor {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         self.request_leave(page, close);
-        if self.leave.is_none() {
-            return;
-        }
-        let modal = crate::chrome::modal("vault-leave").show(ctx, |ui| {
-            ui.set_width(380.);
-            ui.label(
-                RichText::new("В Хранилище есть несохранённые изменения")
-                    .font(crate::chrome::bold(ui, 16.5)),
-            );
-            ui.add_space(6.);
-            ui.label("Если продолжить, изменения записи будут потеряны.");
-            ui.add_space(10.);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add(crate::chrome::destructive("Отменить изменения"))
-                    .clicked()
-                {
-                    return Some(true);
+        if self.leave.is_some() {
+            if let Some(discard) = Self::discard_dialog(ctx) {
+                if self.finish_leave(page, discard) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
-                if ui
-                    .add(crate::chrome::primary("Вернуться к редактированию"))
-                    .clicked()
-                {
-                    return Some(false);
-                }
-                None
-            })
-            .inner
-        });
-        if let Some(discard) = modal
-            .inner
-            .or_else(|| modal.should_close().then_some(false))
-        {
-            if self.finish_leave(page, discard) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                ctx.request_repaint();
             }
-            ctx.request_repaint();
         }
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, store: Store<'_>) {
-        if self.leave.is_some() {
-            return;
-        }
-        let escape =
-            ui.input(|i| i.key_pressed(egui::Key::Escape)) && !egui::Popup::is_any_open(ui.ctx());
-        if escape && self.pending.is_some() {
-            self.pending = None;
-            return;
-        }
-        if escape && self.confirm_delete {
-            self.confirm_delete = false;
-            return;
-        }
-        if escape && self.editing {
-            let action = self.cancel_action();
-            self.apply(action, store, ui.ctx());
-            return;
-        }
-        if self.pending.is_some() {
-            crate::chrome::modal("vault-discard").show(ui.ctx(), |ui| {
-                ui.set_width(380.);
-                ui.label(
-                    RichText::new("Отменить несохранённые изменения?")
-                        .font(crate::chrome::bold(ui, 16.5)),
-                );
-                ui.add_space(10.);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add(crate::chrome::destructive("Отменить изменения"))
-                        .clicked()
-                    {
-                        let action = self.pending.take().unwrap();
-                        self.clear_form();
-                        self.apply(action, store, ui.ctx());
-                    } else if ui
-                        .add(crate::chrome::primary("Вернуться к редактированию"))
-                        .clicked()
-                    {
-                        self.pending = None;
-                    }
-                });
-            });
-            return;
-        }
         if !self.initialized {
             self.initialized = true;
             if !self.loaded {
-                self.filter = Filter::Folder(FOLDERS.len() - 1);
-                self.folder = self.filter.default_folder();
                 if let Err(e) = self.reload(store) {
                     self.message = Some((true, e));
                 }
             }
         }
-        self.browser(ui, Some(store));
-    }
-    pub(super) fn preview(&mut self, ui: &mut egui::Ui) {
-        if !self.initialized {
-            self.initialized = true;
-            self.filter = Filter::Folder(FOLDERS.len() - 1);
-        }
-        self.browser(ui, None);
-    }
-    fn browser(&mut self, ui: &mut egui::Ui, store: Option<Store<'_>>) {
-        let mut action = None;
-        super::chrome::toolbar(ui, |ui| {
-            ui.label(RichText::new("Хранилище").font(super::chrome::bold(ui, 19.)));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let can_create =
-                    store.is_some() && self.loaded && matches!(self.filter, Filter::Folder(_));
-                if ui
-                    .add_enabled(
-                        can_create,
-                        crate::chrome::primary_if(can_create, "Новая запись"),
-                    )
-                    .clicked()
-                {
-                    action = Some(Action::New);
+        if self.leave.is_some() || self.pending.is_some() {
+            ui.add_enabled_ui(false, |ui| self.form(ui, &mut None, store));
+            if self.pending.is_some() {
+                if let Some(discard) = Self::discard_dialog(ui.ctx()) {
+                    if let Some(action) = self.pending.take().filter(|_| discard) {
+                        self.clear_form();
+                        self.apply(action, store, ui.ctx());
+                    }
+                    ui.ctx().request_repaint();
                 }
-                if store.is_some()
-                    && ui
-                        .button(if self.loaded {
-                            "Обновить"
-                        } else {
-                            "Повторить загрузку"
-                        })
-                        .clicked()
-                {
-                    action = Some(Action::Reload);
-                }
-            });
-        });
-        if matches!(store, Some(Store::Demo(_))) {
-            ui.weak("Демо · используйте только вымышленные данные. Записи исчезнут при закрытии приложения.");
-        }
-        ui.add_space(10.);
-        ui.spacing_mut().item_spacing.x = 10.;
-        let width = ui.available_width();
-        let height = (ui.available_height() - 28.).max(320.);
-        let panel = egui::Frame::new()
-            .fill(crate::chrome::colors().surface)
-            .stroke(egui::Stroke::new(1_f32, crate::chrome::colors().line))
-            .inner_margin(12)
-            .corner_radius(10);
-        let mut filter = self.filter;
-        let folder_row = |ui: &mut egui::Ui,
-                          current: &mut Filter,
-                          value: Filter,
-                          label: &str,
-                          count: Option<usize>,
-                          indent: f32|
-         -> egui::Response {
-            let active = *current == value;
-            let (rect, resp) =
-                ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.), egui::Sense::click());
-            if active || resp.hovered() {
-                ui.painter().rect_filled(
-                    rect,
-                    6.,
-                    if active {
-                        crate::chrome::colors().selected
-                    } else {
-                        crate::chrome::colors().hover
-                    },
-                );
             }
-            let fg = if active || resp.hovered() {
-                crate::chrome::colors().text
-            } else {
-                crate::chrome::colors().muted
-            };
-            ui.painter().text(
-                rect.left_center() + egui::vec2(8. + indent, 0.),
-                egui::Align2::LEFT_CENTER,
-                label,
-                if active {
-                    super::chrome::bold(ui, 13.5)
-                } else {
-                    egui::FontId::proportional(13.5)
-                },
-                fg,
-            );
-            if let Some(n) = count {
-                ui.painter().text(
-                    rect.right_center() - egui::vec2(8., 0.),
-                    egui::Align2::RIGHT_CENTER,
-                    n.to_string(),
-                    egui::FontId::monospace(11.5),
-                    crate::chrome::colors().muted,
-                );
-            }
-            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-            if resp.clicked() {
-                *current = value;
-            }
-            resp
-        };
-        ui.horizontal_top(|ui| {
-            panel.show(ui, |ui| {
-                ui.vertical(|ui| {
-                    ui.set_width((width * 0.22 - 20.).clamp(140., 176.));
-                    ui.set_min_height(height);
-                    ui.label(RichText::new("Папки").font(super::chrome::bold(ui, 14.5)));
-                    ui.add_space(6.);
-                    ui.spacing_mut().item_spacing.y = 3.;
-                    let counts = folder_counts(&self.entries);
-                    let proxy = FOLDERS.len() - 1;
-                    folder_row(
-                        ui,
-                        &mut filter,
-                        Filter::Folder(proxy),
-                        "Прокси",
-                        self.loaded.then_some(counts[proxy]),
-                        0.,
-                    );
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 2.;
-                        let (rect, toggle) =
-                            ui.allocate_exact_size(egui::vec2(16., 30.), egui::Sense::click());
-                        let center = rect.center();
-                        let points = if self.accounts_collapsed {
-                            [(-2.5, -4.), (2., 0.), (-2.5, 4.)]
-                        } else {
-                            [(-4., -2.5), (0., 2.), (4., -2.5)]
-                        };
-                        let stroke = egui::Stroke::new(1.3_f32, crate::chrome::colors().muted);
-                        ui.painter().add(egui::Shape::line(
-                            points.map(|(x, y)| center + egui::vec2(x, y)).to_vec(),
-                            stroke,
-                        ));
-                        let toggle = toggle
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text(if self.accounts_collapsed {
-                                "Развернуть папки"
-                            } else {
-                                "Свернуть папки"
-                            });
-                        let accounts = folder_row(
-                            ui,
-                            &mut filter,
-                            Filter::Accounts,
-                            "Аккаунты",
-                            self.loaded.then_some(self.entries.len() - counts[proxy]),
-                            0.,
-                        );
-                        if toggle.clicked() || accounts.double_clicked() {
-                            self.accounts_collapsed = !self.accounts_collapsed;
-                        }
-                    });
-                    if self.accounts_collapsed {
-                        return;
-                    }
-                    for (i, (_, label)) in FOLDERS.iter().take(proxy).enumerate() {
-                        folder_row(
-                            ui,
-                            &mut filter,
-                            Filter::Folder(i),
-                            label,
-                            self.loaded.then_some(counts[i]),
-                            16.,
-                        );
-                    }
-                })
-            });
-            panel.show(ui, |ui| {
-                ui.vertical(|ui| {
-                    ui.set_width((width * 0.295 - 20.).clamp(164., 210.));
-                    ui.set_min_height(height);
-                    self.list(ui, &mut action, filter);
-                })
-            });
-            panel.show(ui, |ui| {
-                ui.vertical(|ui| {
-                    ui.set_width((ui.available_width() - 2.).max(250.));
-                    ui.set_min_height(height);
-                    if self.editing {
-                        ui.heading("Редактирование");
-                    } else if self.current.is_some() {
-                        self.details(ui, &mut action, height);
-                    } else {
-                        ui.add_space((height * 0.38 - 32.).max(24.));
-                        ui.vertical_centered(|ui| {
-                            ui.label(
-                                RichText::new("Выберите запись")
-                                    .font(super::chrome::bold(ui, 16.5)),
-                            );
-                            ui.add_space(4.);
-                            ui.weak("Здесь появятся данные выбранной записи.");
-                        });
-                    }
-                })
-            });
-        });
-        let Some(store) = store else {
-            ui.weak("Режим просмотра · данные хранилища не загружаются.");
             return;
-        };
-        self.status(ui);
+        }
+        let mut action = None;
         if self.editing {
-            let modal = crate::chrome::modal("vault-editor").show(ui.ctx(), |ui| {
-                ui.set_width((ui.ctx().screen_rect().width() - 64.).clamp(420., 540.));
-                if matches!(store, Store::Demo(_)) {
-                    ui.colored_label(
-                        crate::chrome::colors().warning,
-                        "Демо · не вводите настоящие пароли и адреса прокси.",
-                    );
-                    ui.add_space(4.);
-                }
-                egui::ScrollArea::vertical()
-                    .id_salt(("vault-fields", self.generation))
-                    .max_height((ui.ctx().screen_rect().height() - 150.).max(100.))
-                    .show(ui, |ui| self.form(ui, &mut action));
-                if self.message.as_ref().is_some_and(|(error, _)| *error) {
-                    self.status(ui);
-                }
-                self.form_buttons(ui, &mut action);
-            });
-            if modal.backdrop_response.clicked() && action.is_none() {
+            let escape = !egui::Popup::is_any_open(ui.ctx())
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            self.form(ui, &mut action, store);
+            if escape {
                 action = Some(self.cancel_action());
+            }
+        } else {
+            self.browser(ui, &mut action, matches!(store, Store::Demo(_)));
+            if self.confirm_delete {
+                action = self.delete_dialog(ui.ctx());
             }
         }
         if let Some(action) = action {
             self.apply(action, store, ui.ctx());
+            ui.ctx().request_repaint();
         }
-    }
-    fn details(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>, height: f32) {
-        ui.heading(self.title.as_str());
-        ui.weak(FOLDERS[self.folder].1);
-        let proxy = FOLDERS[self.folder].0 == "proxy";
-        let revealed = if proxy {
-            &mut self.reveal_proxy
-        } else {
-            &mut self.reveal_password
-        };
-        let fields = if proxy {
-            vec![("Ссылка или host:port", self.proxy_url.as_str(), true)]
-        } else {
-            vec![
-                ("Логин или email", self.login.as_str(), false),
-                ("Пароль", self.password.as_str(), true),
-                (
-                    "Почта для восстановления",
-                    self.recovery_email.as_str(),
-                    false,
-                ),
-                ("Ссылка на профиль", self.profile_url.as_str(), false),
-            ]
-        };
-        egui::Frame::new()
-            .fill(crate::chrome::colors().inset)
-            .inner_margin(8)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                egui::ScrollArea::vertical()
-                    .id_salt(("vault-details", self.generation))
-                    .auto_shrink([false, false])
-                    .max_height((height - 145.).max(130.))
-                    .show(ui, |ui| {
-                        for (label, value, secret) in
-                            fields
-                                .into_iter()
-                                .chain([("Заметки", self.notes.as_str(), false)])
-                        {
-                            if !value.is_empty() {
-                                ui.weak(label);
-                                ui.add(
-                                    egui::Label::new(if secret && !*revealed {
-                                        "••••••••"
-                                    } else {
-                                        value
-                                    })
-                                    .selectable(true)
-                                    .wrap(),
-                                );
-                                ui.add_space(5.);
-                            }
-                        }
-                    });
-            });
-        ui.separator();
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .button(if *revealed {
-                    "Скрыть"
-                } else {
-                    "Показать"
-                })
-                .clicked()
-            {
-                *revealed = !*revealed;
-            }
-            if ui.add(super::chrome::primary("Изменить")).clicked() {
-                self.editing = true;
-                self.focus_title = true;
-                *revealed = false;
-                self.confirm_delete = false;
-            }
-            if let Some(current) = &self.current {
-                if ui
-                    .add_enabled(
-                        FOLDERS[self.folder].0 != "proxy",
-                        egui::Button::new("Копировать ID"),
-                    )
-                    .clicked()
-                {
-                    *action = Some(Action::CopyId(current.id.clone()));
-                }
-            }
-        });
-        ui.add_space(6.);
-        ui.separator();
-        self.delete_controls(ui, action);
     }
 
-    fn list(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>, filter: Filter) {
-        ui.label(
-            RichText::new(match filter {
-                Filter::Folder(i) => FOLDERS[i].1,
-                Filter::Accounts => "Аккаунты",
-                Filter::All => "Записи",
-            })
-            .font(super::chrome::bold(ui, 16.)),
-        );
-        if filter == Filter::Accounts {
-            if !self.dirty && (self.current.is_some() || self.editing) {
-                self.clear_form();
-            }
-            self.filter = filter;
-            self.reveal_password = false;
-            self.reveal_proxy = false;
-            self.confirm_delete = false;
-            ui.weak("Выберите папку аккаунтов.");
-            return;
-        }
-        let mut changed = false;
-        ui.horizontal(|ui| {
-            changed = ui
-                .add(
-                    egui::TextEdit::singleline(&mut *self.query)
-                        .hint_text("Поиск по названию")
-                        .margin(egui::Margin::symmetric(6, 6))
-                        .char_limit(100)
-                        .desired_width((ui.available_width() - 26.).max(80.)),
-                )
-                .changed();
-            if !self.query.is_empty() && ui.small_button("×").clicked() {
-                self.query.zeroize();
-                changed = true;
-            }
-        });
-        changed |= filter != self.filter;
-        if changed {
-            if filter != self.filter && !self.dirty {
-                self.clear_form();
-            }
-            self.filter = filter;
-            self.reveal_password = false;
-            self.reveal_proxy = false;
-            self.confirm_delete = false;
-            if self.current.is_none() && !self.dirty {
-                self.folder = filter.default_folder();
-            }
-        }
-        if !self.loaded {
-            if self.message.is_some() {
-                ui.weak("Список недоступен.");
-            }
-            return;
-        }
-        let query = Zeroizing::new(self.query.trim().to_lowercase());
-        if changed
-            && !self.dirty
-            && self.current.as_ref().is_some_and(|c| {
-                !self
-                    .entries
-                    .iter()
-                    .any(|e| e.id == c.id && filter.matches(e, &query))
-            })
-        {
-            self.clear_form();
-        }
-        let visible: Vec<_> = self
-            .entries
-            .iter()
-            .filter(|e| filter.matches(e, &query))
-            .collect();
-        if visible.is_empty() {
-            ui.weak(if query.is_empty() {
-                "В этой папке пока нет записей."
-            } else {
-                "Ничего не найдено."
-            });
-        } else {
-            ui.weak(format!(
-                "Показано {} из {}",
-                visible.len(),
-                self.entries
-                    .iter()
-                    .filter(|e| filter.matches(e, ""))
-                    .count()
-            ));
-        }
-        let current = self.current.as_ref().map(|c| c.id.as_str());
-        if current.is_some() && !visible.iter().any(|e| Some(e.id.as_str()) == current) {
-            ui.weak("Открытая запись не входит в текущую выборку.");
-        }
-        let mut list = egui::ScrollArea::vertical()
-            .id_salt("vault-entries")
-            .max_height(MAX_LIST_HEIGHT);
-        if changed {
-            list = list.vertical_scroll_offset(0.);
-        }
-        let height = ui
-            .spacing()
-            .interact_size
-            .y
-            .max(ui.text_style_height(&egui::TextStyle::Body));
-        let pitch = height + ui.spacing().item_spacing.y;
-        let viewport = ui
-            .available_height()
-            .clamp(height, MAX_LIST_HEIGHT.max(height));
-        let page = (viewport / pitch) as usize;
-        if std::mem::take(&mut self.scroll_to_current) {
-            if let Some(index) = visible.iter().position(|e| Some(e.id.as_str()) == current) {
-                let id = ui.make_persistent_id(egui::Id::new("vault-entries"));
-                let offset = egui::scroll_area::State::load(ui.ctx(), id)
-                    .unwrap_or_default()
-                    .offset
-                    .y;
-                let top = index as f32 * pitch;
-                list = list
-                    .vertical_scroll_offset(offset.clamp((top + height - viewport).max(0.), top));
-            }
-        }
-        let focus_row = std::mem::take(&mut self.focus_row);
-        list.show_rows(ui, height, visible.len(), |ui, range| {
-            for index in range {
-                let entry = visible[index];
-                ui.push_id(&entry.id, |ui| {
-                    ui.horizontal(|ui| {
-                        let title = egui::Button::selectable(
-                            current == Some(entry.id.as_str()),
-                            entry.title.as_str(),
-                        )
-                        .truncate();
-                        let response = ui.add(title).on_hover_text(&entry.title);
-                        if focus_row && current == Some(entry.id.as_str()) {
-                            response.request_focus();
+    pub(super) fn preview(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Хранилище");
+        self.filters(ui);
+        ui.weak("В режиме просмотра записи скрыты.");
+    }
+
+    fn browser(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>, demo: bool) {
+        chrome::toolbar(ui, |ui| {
+            ui.label(RichText::new("Хранилище").font(chrome::bold(ui, 19.)));
+            if self.loaded {
+                chrome::trailing(ui, |ui| {
+                    if ui.add(chrome::primary("Добавить")).clicked() {
+                        *action = Some(Action::New);
+                    }
+                    ui.menu_button("…", |ui| {
+                        if ui.button("Обновить список").clicked() {
+                            *action = Some(Action::Reload);
+                            ui.close();
                         }
-                        if response.has_focus()
-                            && !self.editing
-                            && !egui::Popup::is_any_open(ui.ctx())
+                        if !self.show_search
+                            && self.query.is_empty()
+                            && self.filter_count() <= 4
+                            && ui.button("Поиск по названию").clicked()
                         {
-                            ui.memory_mut(|m| {
-                                m.set_focus_lock_filter(
-                                    response.id,
-                                    egui::EventFilter {
-                                        vertical_arrows: true,
-                                        ..Default::default()
-                                    },
-                                )
-                            });
-                            let next = ui.input_mut(|input| {
-                                use egui::Key::*;
-                                [ArrowDown, ArrowUp, Home, End, PageDown, PageUp]
-                                    .into_iter()
-                                    .find(|&key| input.consume_key(egui::Modifiers::NONE, key))
-                                    .map(|key| row_destination(index, visible.len(), page, key))
-                            });
-                            if let Some(next) = next {
-                                if next != index {
-                                    *action = Some(Action::Navigate(visible[next].id.clone()));
-                                }
-                                return;
-                            }
+                            self.show_search = true;
+                            ui.close();
                         }
-                        if response.double_clicked()
-                            || (response.has_focus()
-                                && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                        {
-                            *action = Some(Action::Edit(entry.id.clone()));
-                        } else if response.clicked() {
-                            response.request_focus();
-                            if current != Some(entry.id.as_str()) {
-                                *action = Some(Action::Select(entry.id.clone()));
-                            }
-                        }
-                    });
+                    })
+                    .response
+                    .on_hover_text("Действия со списком");
                 });
             }
         });
+        ui.add_space(6.);
+        if !self.loaded {
+            chrome::surface().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("Не удалось загрузить список").font(chrome::bold(ui, 16.)));
+                self.status(ui);
+                ui.add_space(4.);
+                if ui.add(chrome::primary("Повторить загрузку")).clicked() {
+                    *action = Some(Action::Reload);
+                }
+            });
+            return;
+        }
+        if demo {
+            ui.weak("Демо · вымышленные записи хранятся до выхода.");
+        }
+        let changed = self.filters(ui);
+        self.status(ui);
+        ui.add_space(4.);
+        self.list(ui, action, changed);
     }
 
-    fn form(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
-        let caption = if self.current.is_some() {
-            "Изменить запись"
-        } else {
-            "Новая запись"
-        };
-        ui.label(
-            RichText::new(format!("{} · {caption}", FOLDERS[self.folder].1))
-                .font(super::chrome::bold(ui, 17.)),
-        );
-        ui.add_space(4.);
-        ui.separator();
-        ui.add_space(6.);
-        let field_width = (ui.available_width() - 175.).clamp(120., 350.);
-        let secret_width = (field_width - 84.).max(90.);
-        egui::Grid::new(("vault-form", self.generation))
-            .num_columns(2)
-            .spacing([10.0, 8.0])
-            .show(ui, |ui| {
-                ui.label("Папка");
-                if self.current.is_some() {
-                    ui.label(FOLDERS[self.folder].1);
-                } else {
-                    egui::ComboBox::from_id_salt("vault-folder")
-                        .width(field_width)
-                        .selected_text(FOLDERS[self.folder].1)
-                        .show_ui(ui, |ui| {
-                            for (i, (_, label)) in FOLDERS.iter().enumerate() {
-                                if ui.selectable_label(i == self.folder, *label).clicked()
-                                    && i != self.folder
-                                {
-                                    *action = Some(Action::Folder(i));
-                                }
-                            }
-                        });
-                }
-                ui.end_row();
-                ui.label("Название");
-                let title = ui.add(
-                    egui::TextEdit::singleline(&mut *self.title)
-                        .margin(egui::Margin::symmetric(8, 5))
-                        .hint_text("Название записи")
-                        .desired_width(field_width),
-                );
-                if std::mem::take(&mut self.focus_title) {
-                    title.request_focus();
-                }
-                self.dirty |= title.changed();
-                ui.end_row();
+    fn filter_count(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|entry| self.filter.matches(entry, ""))
+            .count()
+    }
 
-                if FOLDERS[self.folder].0 == "proxy" {
-                    ui.label("Ссылка или host:port");
-                    ui.horizontal(|ui| {
-                        self.dirty |= private_field(
-                            ui,
-                            self.generation,
-                            &mut self.proxy_url,
-                            self.reveal_proxy,
-                            secret_width,
-                        );
-                        if ui
-                            .add(
-                                egui::Button::new(if self.reveal_proxy {
-                                    "Скрыть"
-                                } else {
-                                    "Показать"
-                                })
-                                .min_size(egui::vec2(76., 26.)),
-                            )
-                            .clicked()
-                        {
-                            self.reveal_proxy = !self.reveal_proxy;
-                        }
-                    });
-                    ui.end_row();
-                } else {
-                    ui.label("Логин или email");
-                    self.dirty |= ui
-                        .add(
-                            egui::TextEdit::singleline(&mut *self.login)
-                                .margin(egui::Margin::symmetric(8, 5))
-                                .desired_width(field_width),
-                        )
-                        .changed();
-                    ui.end_row();
-                    ui.label("Пароль");
-                    ui.horizontal(|ui| {
-                        self.dirty |= private_field(
-                            ui,
-                            self.generation,
-                            &mut self.password,
-                            self.reveal_password,
-                            secret_width,
-                        );
-                        if ui
-                            .add(
-                                egui::Button::new(if self.reveal_password {
-                                    "Скрыть"
-                                } else {
-                                    "Показать"
-                                })
-                                .min_size(egui::vec2(76., 26.)),
-                            )
-                            .clicked()
-                        {
-                            self.reveal_password = !self.reveal_password;
-                        }
-                    });
-                    ui.end_row();
-                    ui.label("Почта для восстановления");
-                    self.dirty |= ui
-                        .add(
-                            egui::TextEdit::singleline(&mut *self.recovery_email)
-                                .margin(egui::Margin::symmetric(8, 5))
-                                .desired_width(field_width),
-                        )
-                        .changed();
-                    ui.end_row();
-                    ui.label("Ссылка на профиль");
-                    self.dirty |= ui
-                        .add(
-                            egui::TextEdit::singleline(&mut *self.profile_url)
-                                .margin(egui::Margin::symmetric(8, 5))
-                                .desired_width(field_width),
-                        )
-                        .changed();
-                    ui.end_row();
-                }
-                ui.label("Заметки");
-                self.dirty |= ui
-                    .add(
-                        egui::TextEdit::multiline(&mut *self.notes)
-                            .margin(egui::Margin::symmetric(8, 5))
-                            .desired_rows(4)
-                            .desired_width(field_width),
-                    )
-                    .changed();
-                ui.end_row();
-            });
-        if let Some(current) = &self.current {
-            ui.weak(format!("ID: {}", current.id));
+    fn change_filter(&mut self, filter: Filter) {
+        self.mask();
+        if self.dirty {
+            return;
         }
+        self.filter = filter;
+        self.query.zeroize();
+        self.show_search = false;
+        self.clear_form();
+        self.message = None;
+    }
+
+    fn filters(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut filter = self.filter;
+        let mut proxies = filter == Filter::Folder(PROXY);
+        let mut changed = false;
+        ui.horizontal_wrapped(|ui| {
+            if chrome::segmented(
+                ui,
+                &mut proxies,
+                &[(false, "Аккаунты", None), (true, "Прокси", None)],
+            ) {
+                filter = if proxies {
+                    Filter::Folder(PROXY)
+                } else {
+                    Filter::Accounts
+                };
+            }
+            if !proxies {
+                egui::ComboBox::from_id_salt("vault-accounts-folder")
+                    .selected_text(match filter {
+                        Filter::Folder(i) => FOLDERS[i].1,
+                        _ => "Все папки",
+                    })
+                    .width(140.)
+                    .show_ui(ui, |ui| {
+                        let counts = folder_counts(&self.entries);
+                        ui.selectable_value(&mut filter, Filter::Accounts, "Все папки");
+                        for (i, (_, label)) in FOLDERS.iter().take(PROXY).enumerate() {
+                            let name = if counts[i] == 0 {
+                                label.to_string()
+                            } else {
+                                format!("{label} · {}", counts[i])
+                            };
+                            ui.selectable_value(&mut filter, Filter::Folder(i), name);
+                        }
+                    });
+            }
+            if self.filter != filter {
+                self.change_filter(filter);
+                changed = true;
+            }
+            if self.loaded
+                && (self.show_search || !self.query.is_empty() || self.filter_count() > 4)
+            {
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut *self.query)
+                        .hint_text("Поиск по названию")
+                        .margin(egui::Margin::symmetric(8, 5))
+                        .char_limit(100)
+                        .desired_width(185.),
+                );
+                let mut searched = response.changed();
+                if (self.show_search || !self.query.is_empty())
+                    && ui
+                        .small_button("×")
+                        .on_hover_text("Очистить поиск")
+                        .clicked()
+                {
+                    self.query.zeroize();
+                    self.show_search = false;
+                    searched = true;
+                }
+                if searched {
+                    self.mask();
+                    self.message = None;
+                    let query = Zeroizing::new(self.query.trim().to_lowercase());
+                    if self.current.as_ref().is_some_and(|c| {
+                        !self
+                            .entries
+                            .iter()
+                            .any(|e| e.id == c.id && self.filter.matches(e, &query))
+                    }) {
+                        self.clear_form();
+                    }
+                    changed = true;
+                }
+            }
+        });
+        changed
+    }
+
+    fn list(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>, changed: bool) {
+        let query = Zeroizing::new(self.query.trim().to_lowercase());
+        let visible: Vec<_> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| self.filter.matches(e, &query).then_some(i))
+            .collect();
+        if visible.is_empty() {
+            chrome::surface().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if !query.is_empty() {
+                    ui.label("Ничего не найдено");
+                    if ui.button("Очистить поиск").clicked() {
+                        self.query.zeroize();
+                        self.message = None;
+                    }
+                    return;
+                }
+                let (title, hint) = match self.filter {
+                    Filter::Folder(PROXY) => (
+                        "Прокси пока нет",
+                        "Добавьте прокси, чтобы выбрать его в разделе «Сеть».",
+                    ),
+                    Filter::Folder(_) => (
+                        "В этой папке пока нет аккаунтов",
+                        "Нажмите «Добавить», чтобы создать аккаунт в этой папке.",
+                    ),
+                    _ => (
+                        "Аккаунтов пока нет",
+                        "Добавьте аккаунт, чтобы выбирать его при запуске скрипта.",
+                    ),
+                };
+                ui.label(RichText::new(title).font(chrome::bold(ui, 16.)));
+                ui.weak(hint);
+            });
+            return;
+        }
+
+        let selected = self.current.as_ref().and_then(|current| {
+            visible
+                .iter()
+                .position(|&i| self.entries[i].id == current.id)
+        });
+        let viewport = (ui.available_height() - 12.).max(156.);
+        let page = (viewport / ROW_HEIGHT).floor() as usize;
+        let focus = std::mem::take(&mut self.focus_row);
+        let scroll = std::mem::take(&mut self.scroll_to_current);
+        let mut list = egui::ScrollArea::vertical()
+            .id_salt("vault-entries")
+            .max_height(viewport)
+            .auto_shrink([false, true]);
+        if changed {
+            list = list.vertical_scroll_offset(0.);
+        } else if let Some(index) = selected.filter(|_| scroll) {
+            let top = index as f32 * ROW_HEIGHT;
+            let id = ui.make_persistent_id(egui::Id::new("vault-entries"));
+            let offset = egui::scroll_area::State::load(ui.ctx(), id)
+                .unwrap_or_default()
+                .offset
+                .y;
+            list = list.vertical_scroll_offset(
+                offset.clamp((top + 230. - viewport).max(0.).min(top), top),
+            );
+        }
+
+        list.show(ui, |ui| {
+            chrome::surface().inner_margin(0).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 0.;
+                for (index, &entry_index) in visible.iter().enumerate() {
+                    let open = selected == Some(index);
+                    let top = ui.next_widget_position().y;
+                    if !open
+                        && (top + ROW_HEIGHT < ui.clip_rect().top()
+                            || top > ui.clip_rect().bottom())
+                    {
+                        ui.add_space(ROW_HEIGHT);
+                        continue;
+                    }
+                    let entry = &self.entries[entry_index];
+                    let response = ui
+                        .push_id(&entry.id, |ui| {
+                            let arrow = if open { "⌄" } else { "›" };
+                            let hint = if entry.folder == PROXY {
+                                arrow.into()
+                            } else {
+                                format!("{}     {arrow}", FOLDERS[entry.folder].1)
+                            };
+                            let row = egui::Button::selectable(
+                                open,
+                                RichText::new(&entry.title).font(chrome::bold(ui, 14.)),
+                            )
+                            .right_text(RichText::new(hint).color(chrome::colors().muted))
+                            .min_size(egui::vec2(ui.available_width(), ROW_HEIGHT))
+                            .stroke(egui::Stroke::NONE)
+                            .truncate();
+                            ui.add(row).on_hover_cursor(egui::CursorIcon::PointingHand)
+                        })
+                        .inner;
+                    if index > 0 {
+                        ui.painter().hline(
+                            response.rect.x_range(),
+                            response.rect.top(),
+                            egui::Stroke::new(1_f32, chrome::colors().line),
+                        );
+                    }
+                    if focus && open {
+                        response.request_focus();
+                    }
+                    if response.has_focus()
+                        && !egui::Popup::is_any_open(ui.ctx())
+                        && !self.confirm_delete
+                    {
+                        ui.memory_mut(|m| {
+                            m.set_focus_lock_filter(
+                                response.id,
+                                egui::EventFilter {
+                                    vertical_arrows: true,
+                                    ..Default::default()
+                                },
+                            )
+                        });
+                        let next = ui.input_mut(|input| {
+                            use egui::Key::*;
+                            [ArrowDown, ArrowUp, Home, End, PageDown, PageUp]
+                                .into_iter()
+                                .find(|&key| input.consume_key(egui::Modifiers::NONE, key))
+                                .map(|key| row_destination(index, visible.len(), page, key))
+                        });
+                        if let Some(next) = next.filter(|&next| next != index) {
+                            *action =
+                                Some(Action::Navigate(self.entries[visible[next]].id.clone()));
+                        }
+                    }
+                    if response.double_clicked()
+                        || (response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                    {
+                        *action = Some(Action::Edit(entry.id.clone()));
+                    } else if response.clicked() {
+                        response.request_focus();
+                        *action = Some(if open {
+                            Action::Clear
+                        } else {
+                            Action::Select(entry.id.clone())
+                        });
+                    }
+                    if open {
+                        self.details(ui, action);
+                    }
+                }
+            });
+        });
+    }
+
+    fn details(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
+        let Some(current) = &self.current else { return };
+        let proxy = self.folder == PROXY;
+        let (secret, revealed) = if proxy {
+            (self.proxy_url.as_str(), &mut self.reveal_proxy)
+        } else {
+            (self.password.as_str(), &mut self.reveal_password)
+        };
+        egui::Frame::new().inner_margin(14).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 6.;
+            egui::ScrollArea::vertical()
+                .id_salt(("vault-details", self.generation))
+                .max_height(154.)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    let fields = [
+                        ("Логин или почта", self.login.as_str(), false),
+                        (
+                            if proxy {
+                                "Адрес прокси"
+                            } else {
+                                "Пароль"
+                            },
+                            secret,
+                            true,
+                        ),
+                        ("Резервная почта", self.recovery_email.as_str(), false),
+                        ("Ссылка на профиль", self.profile_url.as_str(), false),
+                        ("Заметки", self.notes.as_str(), false),
+                    ];
+                    for (label, value, private) in fields {
+                        if value.is_empty() {
+                            continue;
+                        }
+                        ui.horizontal_top(|ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(158.);
+                                ui.weak(label);
+                            });
+                            ui.add(
+                                egui::Label::new(if private && !*revealed {
+                                    "••••••••"
+                                } else {
+                                    value
+                                })
+                                .selectable(true)
+                                .wrap(),
+                            );
+                        });
+                    }
+                });
+            if let Err(message) = &current.plan {
+                ui.colored_label(chrome::colors().error, message);
+            }
+            ui.add_space(4.);
+            ui.horizontal_wrapped(|ui| {
+                if current.plan == Ok(true) && ui.add(chrome::primary("Открыть скрипт")).clicked()
+                {
+                    *action = Some(Action::OpenPlan);
+                }
+                if ui.button("Изменить").clicked() {
+                    *action = Some(Action::Edit(current.id.clone()));
+                }
+                if !secret.is_empty()
+                    && ui
+                        .button(if *revealed {
+                            "Скрыть"
+                        } else if proxy {
+                            "Показать адрес"
+                        } else {
+                            "Показать пароль"
+                        })
+                        .clicked()
+                {
+                    *revealed = !*revealed;
+                }
+                if proxy {
+                    if ui
+                        .add(chrome::destructive("Удалить…").frame(false))
+                        .clicked()
+                    {
+                        *action = Some(Action::RequestDelete);
+                    }
+                } else {
+                    ui.menu_button("Ещё", |ui| {
+                        if ui.button("Копировать ID").clicked() {
+                            *action = Some(Action::CopyId);
+                            ui.close();
+                        }
+                        if current.plan == Ok(false)
+                            && ui
+                                .add(chrome::destructive("Удалить…").frame(false))
+                                .clicked()
+                        {
+                            *action = Some(Action::RequestDelete);
+                            ui.close();
+                        }
+                    });
+                }
+            });
+        });
+    }
+
+    fn delete_dialog(&self, ctx: &egui::Context) -> Option<Action> {
+        let modal = chrome::modal("vault-delete").show(ctx, |ui| {
+            ui.set_width(380.);
+            ui.label(
+                RichText::new(format!("Удалить «{}» навсегда?", self.title.as_str()))
+                    .font(chrome::bold(ui, 17.)),
+            );
+            ui.label("Эта запись исчезнет из Хранилища.");
+            ui.add_space(8.);
+            ui.horizontal(|ui| {
+                if ui.button("Отмена").clicked() {
+                    return Some(Action::CancelDelete);
+                }
+                if ui.add(chrome::destructive("Удалить навсегда")).clicked() {
+                    return Some(Action::Delete);
+                }
+                None
+            })
+            .inner
+        });
+        let close = modal.should_close();
+        modal
+            .inner
+            .or_else(|| close.then_some(Action::CancelDelete))
+    }
+
+    fn form(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>, store: Store<'_>) {
+        let proxy = self.folder == PROXY;
+        let caption = match (self.current.is_some(), proxy) {
+            (true, true) => "Изменить прокси",
+            (true, false) => "Изменить аккаунт",
+            (false, true) => "Новый прокси",
+            (false, false) => "Новый аккаунт",
+        };
+        chrome::toolbar(ui, |ui| {
+            ui.label(RichText::new(caption).font(chrome::bold(ui, 19.)));
+        });
+        if matches!(store, Store::Demo(_)) {
+            ui.weak("Демо · вводите только вымышленные данные.");
+        }
+        ui.add_space(6.);
+        chrome::surface().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let width = (ui.available_width() - 208.).clamp(170., 480.);
+            let margin = egui::Margin::symmetric(8, 5);
+            fn field(value: &mut String, width: f32) -> egui::TextEdit<'_> {
+                egui::TextEdit::singleline(value)
+                    .margin(egui::Margin::symmetric(8, 5))
+                    .desired_width(width)
+            }
+            egui::Grid::new(("vault-form", self.generation))
+                .num_columns(2)
+                .min_col_width(158.)
+                .spacing([12., 8.])
+                .show(ui, |ui| {
+                    if self.current.is_none() {
+                        ui.label("Папка");
+                        egui::ComboBox::from_id_salt("vault-folder")
+                            .width(width)
+                            .selected_text(FOLDERS[self.folder].1)
+                            .show_ui(ui, |ui| {
+                                for (i, (_, label)) in FOLDERS.iter().enumerate() {
+                                    if ui.selectable_label(i == self.folder, *label).clicked()
+                                        && i != self.folder
+                                    {
+                                        *action = Some(Action::Folder(i));
+                                    }
+                                }
+                            });
+                        ui.end_row();
+                    } else if !proxy {
+                        ui.label("Папка");
+                        ui.label(FOLDERS[self.folder].1);
+                        ui.end_row();
+                    }
+                    ui.label("Название");
+                    let title = ui.add(field(&mut self.title, width).hint_text(if proxy {
+                        "Например, Домашний"
+                    } else {
+                        "Например, Личный"
+                    }));
+                    if std::mem::take(&mut self.focus_title) {
+                        title.request_focus();
+                    }
+                    self.dirty |= title.changed();
+                    ui.end_row();
+                    if !proxy {
+                        ui.label("Логин или почта");
+                        self.dirty |= ui.add(field(&mut self.login, width)).changed();
+                        ui.end_row();
+                    }
+                    ui.label(if proxy {
+                        "Адрес прокси"
+                    } else {
+                        "Пароль"
+                    });
+                    let (value, revealed) = if proxy {
+                        (&mut self.proxy_url, &mut self.reveal_proxy)
+                    } else {
+                        (&mut self.password, &mut self.reveal_password)
+                    };
+                    ui.horizontal(|ui| {
+                        self.dirty |= private_field(
+                            ui,
+                            self.generation,
+                            value,
+                            *revealed,
+                            (width - 100.).max(90.),
+                        );
+                        if ui
+                            .button(if *revealed {
+                                "Скрыть"
+                            } else {
+                                "Показать"
+                            })
+                            .clicked()
+                        {
+                            *revealed = !*revealed;
+                        }
+                    });
+                    ui.end_row();
+                });
+            ui.add_space(4.);
+            egui::CollapsingHeader::new("Дополнительно")
+                .id_salt(("vault-extra", self.generation))
+                .default_open(
+                    !self.notes.is_empty()
+                        || !self.recovery_email.is_empty()
+                        || !self.profile_url.is_empty(),
+                )
+                .show(ui, |ui| {
+                    egui::Grid::new(("vault-extra-fields", self.generation))
+                        .num_columns(2)
+                        .min_col_width(140.)
+                        .spacing([12., 8.])
+                        .show(ui, |ui| {
+                            if !proxy {
+                                ui.label("Резервная почта");
+                                self.dirty |=
+                                    ui.add(field(&mut self.recovery_email, width)).changed();
+                                ui.end_row();
+                                ui.label("Ссылка на профиль");
+                                self.dirty |= ui.add(field(&mut self.profile_url, width)).changed();
+                                ui.end_row();
+                            }
+                            ui.label("Заметки");
+                            self.dirty |= ui
+                                .add(
+                                    egui::TextEdit::multiline(&mut *self.notes)
+                                        .margin(margin)
+                                        .desired_rows(2)
+                                        .desired_width(width),
+                                )
+                                .changed();
+                            ui.end_row();
+                        });
+                });
+            self.status(ui);
+            ui.add_space(6.);
+            chrome::toolbar(ui, |ui| {
+                if ui.add(chrome::primary("Сохранить")).clicked() {
+                    *action = Some(Action::Save);
+                }
+                if ui.button("Отмена").clicked() {
+                    *action = Some(self.cancel_action());
+                }
+            });
+        });
     }
 
     fn cancel_action(&self) -> Action {
@@ -965,55 +916,14 @@ impl Editor {
             .map_or(Action::Clear, |id| Action::Select(id.clone()))
     }
 
-    fn form_buttons(&self, ui: &mut egui::Ui, action: &mut Option<Action>) {
-        super::chrome::toolbar(ui, |ui| {
-            if self.dirty {
-                ui.weak("Есть несохранённые изменения.");
-            }
-            super::chrome::trailing(ui, |ui| {
-                if ui.add(crate::chrome::primary("Сохранить")).clicked() {
-                    *action = Some(Action::Save);
-                }
-                if ui.button("Отмена").clicked() {
-                    *action = Some(self.cancel_action());
-                }
-            });
-        });
-    }
-    fn delete_controls(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
-        if self.current.is_some() {
-            if self.confirm_delete {
-                ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(
-                        crate::chrome::colors().error,
-                        "Удалить запись без возможности восстановления?",
-                    );
-                    if ui
-                        .add(super::chrome::destructive("Удалить навсегда"))
-                        .clicked()
-                    {
-                        *action = Some(Action::Delete);
-                    }
-                    if ui.button("Отмена").clicked() {
-                        *action = Some(Action::CancelDelete);
-                    }
-                });
-            } else if ui
-                .add(super::chrome::destructive("Удалить").frame(false))
-                .clicked()
-            {
-                self.confirm_delete = true;
-            }
-        }
-    }
-
     fn apply(&mut self, action: Action, store: Store<'_>, ctx: &egui::Context) {
         if let Action::Folder(index) = &action {
             if self.current.is_some() {
                 return;
             }
-            if (FOLDERS[*index].0 == "proxy") == (FOLDERS[self.folder].0 == "proxy") {
+            if (*index == PROXY) == (self.folder == PROXY) {
                 self.folder = *index;
+                self.mask();
                 return;
             }
         }
@@ -1021,9 +931,8 @@ impl Editor {
             if self.current.as_ref().is_some_and(|c| c.id == *id) {
                 self.editing = true;
                 self.focus_title = true;
-                self.reveal_password = false;
-                self.reveal_proxy = false;
-                self.confirm_delete = false;
+                self.mask();
+                self.message = None;
                 return;
             }
         }
@@ -1040,17 +949,18 @@ impl Editor {
             )
         {
             self.pending = Some(action);
-            self.reveal_password = false;
-            self.reveal_proxy = false;
-            self.confirm_delete = false;
+            self.mask();
             return;
         }
         match action {
             Action::Folder(i) => {
+                let previous = self.previous_selection.take();
                 self.clear_form();
+                self.previous_selection = previous;
                 self.editing = true;
                 self.focus_title = true;
                 self.folder = i;
+                self.message = None;
             }
             Action::Reload => match self.reload(store) {
                 Ok(()) => self.message = Some((false, "Список обновлён.".into())),
@@ -1076,7 +986,10 @@ impl Editor {
                 }
             },
             Action::Select(id) => match self.load(store, &id) {
-                Ok(()) => self.message = None,
+                Ok(()) => {
+                    self.scroll_to_current = true;
+                    self.message = None;
+                }
                 Err(error) => self.message = Some((true, error)),
             },
             Action::New => {
@@ -1088,17 +1001,47 @@ impl Editor {
                 self.message = None;
             }
             Action::Save => self.save(store),
-            Action::Delete => self.delete(store),
+            Action::RequestDelete => {
+                self.mask();
+                self.confirm_delete = !self.editing
+                    && !self.dirty
+                    && self.current.as_ref().is_some_and(|c| c.plan == Ok(false));
+            }
+            Action::Delete => {
+                if std::mem::take(&mut self.confirm_delete) && !self.editing && !self.dirty {
+                    self.delete(store);
+                }
+            }
             Action::CancelDelete => self.confirm_delete = false,
             Action::Clear => {
                 self.clear_form();
                 self.message = None;
             }
-            Action::CopyId(id) => {
-                ctx.copy_text(id);
-                self.message = Some((false, "ID скопирован.".into()));
+            Action::CopyId => {
+                if let Some(current) = self.current.as_ref().filter(|_| self.folder != PROXY) {
+                    ctx.copy_text(current.id.clone());
+                    self.message = Some((false, "ID скопирован.".into()));
+                }
+            }
+            Action::OpenPlan => {
+                self.mask();
+                if !self.editing && !self.dirty && self.refresh_plan(store) == Some(true) {
+                    self.open_plan = self.current.as_ref().map(|c| c.id.clone());
+                } else {
+                    self.message = Some((true, "У аккаунта больше нет активного скрипта.".into()));
+                }
             }
         }
+    }
+
+    fn refresh_plan(&mut self, store: Store<'_>) -> Option<bool> {
+        let current = self.current.as_mut()?;
+        current.plan = if self.folder == PROXY {
+            Ok(false)
+        } else {
+            store.has_plan(&current.id)
+        };
+        current.plan.as_ref().ok().copied()
     }
 
     fn reload(&mut self, store: Store<'_>) -> Result<(), String> {
@@ -1146,13 +1089,16 @@ impl Editor {
     }
 
     fn load(&mut self, store: Store<'_>, id: &str) -> Result<(), String> {
+        self.mask();
         let mut row = match store {
             Store::Disk(p) => vault::get(p, id),
             Store::Demo(d) => d.borrow().get(id),
         }?;
         let result = self.fill(&row, id);
         clear_strings(&mut row);
-        result
+        result?;
+        self.refresh_plan(store);
+        Ok(())
     }
 
     fn fill(&mut self, row: &Value, id: &str) -> Result<(), String> {
@@ -1189,6 +1135,7 @@ impl Editor {
         self.current = Some(Current {
             id: entry_id,
             revision,
+            plan: Ok(false),
         });
         Ok(())
     }
@@ -1240,7 +1187,9 @@ impl Editor {
         clear_strings(&mut row);
         match result {
             Ok(id) => {
-                self.filter = Filter::Folder(self.folder);
+                if self.filter != Filter::Accounts || self.folder == PROXY {
+                    self.filter = Filter::Folder(self.folder);
+                }
                 let query = Zeroizing::new(self.query.trim().to_lowercase());
                 let result = self.reload(store).and_then(|_| {
                     let entry = self
@@ -1280,6 +1229,15 @@ impl Editor {
     }
 
     fn delete(&mut self, store: Store<'_>) {
+        // Между открытием записи и подтверждением мог появиться новый план.
+        match self.refresh_plan(store) {
+            Some(false) => {}
+            Some(true) => {
+                self.message = Some((true, "Аккаунт используется в скрипте.".into()));
+                return;
+            }
+            None => return,
+        }
         let Some(current) = &self.current else {
             self.message = Some((true, "Сначала выберите запись.".into()));
             return;
@@ -1309,6 +1267,7 @@ impl Editor {
 
     fn clear_form(&mut self) {
         self.current = None;
+        self.open_plan = None;
         self.previous_selection = None;
         self.focus_row = false;
         self.leave = None;
@@ -1446,10 +1405,7 @@ mod tests {
             e.fill(&json!({"folder":"google","revision":4,"title":"Test","login":"name","password":"private"}),"A").unwrap();
             e.reveal_password = true;
             e.dirty = dirty;
-            let _ = egui::Context::default().run(Default::default(), |ctx| {
-                egui::CentralPanel::default()
-                    .show(ctx, |ui| e.list(ui, &mut None, Filter::Accounts));
-            });
+            e.change_filter(Filter::Accounts);
             assert!(!e.reveal_password);
             assert_eq!(e.current.is_some(), dirty);
             assert_eq!(e.password.is_empty(), !dirty);
@@ -1612,7 +1568,7 @@ fn preview_browses_folders_without_opening_a_store() {
         assert!(!editor.loaded && editor.entries.is_empty() && editor.current.is_none());
         assert!(!editor.editing && editor.message.is_none());
     }
-    assert!(matches!(editor.filter,Filter::Folder(i) if FOLDERS[i].0=="proxy"));
+    assert!(matches!(editor.filter, Filter::Accounts));
 }
 
 #[test]
@@ -1647,6 +1603,7 @@ fn demo_edits_survive_navigation_but_not_another_session() {
     next.apply(Action::Save, store, &ctx);
     assert_eq!(next.current.as_ref().unwrap().revision, 2);
     assert_eq!(next.title.as_str(), "proxy new");
+    next.apply(Action::RequestDelete, store, &ctx);
     next.apply(Action::Delete, store, &ctx);
     assert!(next.current.is_none() && next.proxy_url.is_empty());
     assert_eq!(next.entries.len(), 4);
