@@ -296,14 +296,22 @@ fn eight_jobs_on_one_phone_have_independent_buttons_and_stable_card_widths() {
         for i in 1..=8 {
             assert!(all.iter().any(|(t, _)| t == &format!("Проверка  #{i}")));
         }
-        for label in ["RMX3690", "По плану", "Подробнее"] {
+        for label in ["RMX3690", "По плану"] {
             assert_eq!(
                 all.iter().filter(|(t, _)| t == label).count(),
                 8,
                 "{view:?} {label}"
             );
         }
-        for (i, (_, at)) in all.iter().filter(|(t, _)| t == "Подробнее").enumerate() {
+        assert!(
+            !all.iter().any(|(t, _)| t == "Подробнее"),
+            "{view:?} should not render Подробнее button on cards"
+        );
+        for (i, (_, at)) in all
+            .iter()
+            .filter(|(t, _)| t.starts_with("Проверка  #"))
+            .enumerate()
+        {
             let pos = *at + vec2(3., 6.);
             assert!(draw(8, pointer(pos, true)).1.is_none());
             assert_eq!(
@@ -413,14 +421,12 @@ fn native_desk_keeps_rows_separate_and_controls_on_screen() {
         assert_eq!(live.y, queued.y);
         assert!(queued.x > live.x + 250.);
         assert_eq!(texts.iter().filter(|(t, _)| t == "Чёрный").count(), 2);
-        assert!(at("Белый").y > at("Подробнее").y + 20.);
+        assert!(at("Белый").y > at("День 9 · Просмотр карты").y + 12.);
         assert_eq!(at("Белый").y, at("Синий").y);
         assert!(at("Синий").x > at("Белый").x + 250.);
-        let second_row = texts
-            .iter()
-            .find(|(t, pos)| t == "Подробнее" && pos.y > at("Белый").y)
-            .unwrap();
-        assert!(second_row.1.y + 24. < height - 40.);
+        let second_row_footer = at("Подключите кабель");
+        assert!(second_row_footer.y + 16. < height - 20.);
+        assert!(!texts.iter().any(|(t, _)| t == "Подробнее"));
         assert!(!park.actions.busy() && park.desk.focus.is_none());
     }
 }
@@ -568,6 +574,9 @@ fn compact_layout_shows_more_scripts_without_hiding_actions() {
             .count();
         assert_eq!(in_first, columns, "{view:?}");
         assert_eq!(cells.iter().filter(|(s, _)| s == "Наблюдать").count(), 2);
-        assert_eq!(cells.iter().filter(|(s, _)| s == "Подробнее").count(), 3);
+        assert_eq!(cells.iter().filter(|(s, _)| s == "По плану").count(), 1);
+        assert_eq!(cells.iter().filter(|(s, _)| s == "В очереди").count(), 1);
+        assert!(cells.iter().any(|(s, _)| s == "Нет USB"));
+        assert!(!cells.iter().any(|(s, _)| s == "Подробнее"));
     }
 }

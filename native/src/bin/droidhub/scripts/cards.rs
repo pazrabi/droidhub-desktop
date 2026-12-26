@@ -511,8 +511,11 @@ pub(super) fn progress(ui: &Ui, rect: Rect, task: &Task) {
     }
 }
 
-// This label belongs to the card's single focus and click target.
+// Contextual quick-view button shown only for live sessions; whole card opens details.
 fn open_hint(ui: &Ui, rect: Rect, action: Action, queued: bool, hover: bool) {
+    if action != Action::Observe {
+        return;
+    }
     let c = chrome::colors();
     let text = action.label();
     let font = FontId::proportional(12.5);
@@ -570,13 +573,17 @@ fn menu(ui: &Ui, rect: Rect, t: &Task, can_start: bool) -> Option<Action> {
 
 fn card(ui: &mut Ui, area: Rect, t: &Task, frames: &mut Frames<'_>, view: View) -> Option<Action> {
     let c = chrome::colors();
-    let compact = area.width() < 406. || area.height() < 185.;
-    let pad = if compact { 13. } else { 18. };
+    let compact = area.width() < 406. || area.height() < 204.;
+    let pad = if compact { 12. } else { 16. };
+    let footer_h = if compact { 30. } else { 36. };
+    let footer_top = area.bottom() - footer_h;
+    let body_top = area.top();
+    let body_h = (footer_top - body_top).max(110.);
     let with_phone = view != View::NoPreview && !t.target.serial.is_empty();
-    let preview_w = if compact { 68. } else { 96. };
+    let preview_w = if compact { 64. } else { 90. };
     let frame = Rect::from_center_size(
-        pos2(area.left() + pad + preview_w / 2., area.center().y),
-        vec2(preview_w, area.height() - if compact { 22. } else { 32. }),
+        pos2(area.left() + pad + preview_w / 2., body_top + body_h / 2.),
+        vec2(preview_w, body_h - if compact { 18. } else { 24. }),
     );
     let left = if with_phone {
         frame.right()
@@ -586,8 +593,8 @@ fn card(ui: &mut Ui, area: Rect, t: &Task, frames: &mut Frames<'_>, view: View) 
     let right = area.right() - pad;
     let w = right - left;
     let accent = t.status.color(ui);
-    let bottom = area.bottom() - if compact { 26. } else { 35. };
-    let bh = if compact { 29. } else { 33. };
+    let bh = if compact { 26. } else { 30. };
+    let bottom = footer_top - if compact { 20. } else { 26. };
     let more = slot(right - 30., bottom, 30., bh);
     let open = if t.primary == Action::Observe {
         Action::Observe
@@ -618,23 +625,16 @@ fn card(ui: &mut Ui, area: Rect, t: &Task, frames: &mut Frames<'_>, view: View) 
     } else {
         base
     };
+    let border = if ui.visuals().dark_mode {
+        C::from_gray(50)
+    } else {
+        c.line
+    };
     canvas.rect_filled(area, 14, base);
     if t.status == Status::Usb {
         canvas.rect_filled(area, 14, accent.gamma_multiply(0.025));
     }
-    canvas.rect_stroke(
-        area,
-        14,
-        Stroke::new(
-            1_f32,
-            if ui.visuals().dark_mode {
-                C::from_gray(50)
-            } else {
-                c.line
-            },
-        ),
-        StrokeKind::Inside,
-    );
+    canvas.rect_stroke(area, 14, Stroke::new(1_f32, border), StrokeKind::Inside);
     let failure = if with_phone {
         frames.phone(ui, frame, t, false)
     } else {
@@ -645,12 +645,12 @@ fn card(ui: &mut Ui, area: Rect, t: &Task, frames: &mut Frames<'_>, view: View) 
         details.on_hover_text(hint.unwrap_or(&full));
     }
 
-    let y = area.top() + if compact { 23. } else { 31. };
+    let y = body_top + if compact { 20. } else { 26. };
     let state_font = FontId::proportional(if compact { 11.5 } else { 12. });
     let sw = size(ui, t.status.label(), state_font.clone()) + 21.;
     line(
         ui,
-        slot(left, y, w - sw - 6., 24.),
+        slot(left, y, w - sw - 6., 22.),
         &t.name,
         FontId::proportional(if compact { 12.5 } else { 14. }),
         c.muted,
@@ -663,26 +663,27 @@ fn card(ui: &mut Ui, area: Rect, t: &Task, frames: &mut Frames<'_>, view: View) 
         state_font,
         accent,
     );
-    let desc_y = area.top() + area.height() * 0.34;
+    let desc_y = body_top + body_h * 0.36;
     line(
         ui,
-        slot(left, desc_y, w, 23.),
+        slot(left, desc_y, w, 22.),
         &t.title,
-        chrome::bold(ui, if compact { 15. } else { 18. }),
+        chrome::bold(ui, if compact { 14.5 } else { 17.5 }),
         c.text,
     );
+    let subtitle = if !t.note.is_empty() && t.note != t.stage {
+        &t.note
+    } else {
+        &t.stage
+    };
     line(
         ui,
-        slot(left, desc_y + if compact { 20. } else { 24. }, w, 17.),
-        &t.stage,
-        FontId::proportional(if compact { 12. } else { 13. }),
+        slot(left, desc_y + if compact { 19. } else { 22. }, w, 17.),
+        subtitle,
+        FontId::proportional(if compact { 11.5 } else { 12.5 }),
         c.muted,
     );
-    progress(
-        ui,
-        slot(left, area.top() + area.height() * 0.642, w, 18.),
-        t,
-    );
+    progress(ui, slot(left, body_top + body_h * 0.68, w, 18.), t);
     open_hint(
         ui,
         slot(left, bottom, w - 38., bh),
@@ -690,6 +691,64 @@ fn card(ui: &mut Ui, area: Rect, t: &Task, frames: &mut Frames<'_>, view: View) 
         t.status == Status::Queued,
         hover,
     );
+
+    // Bottom divider + current step footer (matching reference layout).
+    let footer_y = footer_top + footer_h / 2.;
+    let p = ui.painter();
+    if hover {
+        p.rect_filled(
+            Rect::from_min_max(pos2(area.left() + 1., footer_top), area.max - vec2(1., 1.)),
+            egui::CornerRadius {
+                nw: 0,
+                ne: 0,
+                sw: 13,
+                se: 13,
+            },
+            c.text.gamma_multiply(0.025),
+        );
+    }
+    p.line_segment(
+        [
+            pos2(area.left() + 1., footer_top),
+            pos2(area.right() - 1., footer_top),
+        ],
+        Stroke::new(1_f32, border.gamma_multiply(0.85)),
+    );
+    let footer_text = if t.stage.is_empty() {
+        &t.note
+    } else {
+        &t.stage
+    };
+    let footer_color = match t.status {
+        Status::Running | Status::PauseAfter | Status::Usb | Status::Attention | Status::Queued => {
+            accent
+        }
+        _ => c.muted,
+    };
+    let fx = area.left() + pad;
+    let arrow_x = area.right() - pad - 4.;
+    icon(ui, pos2(fx + 7., footer_y), t.status.icon(), footer_color);
+    line(
+        ui,
+        slot(fx + 22., footer_y, (arrow_x - fx - 34.).max(1.), 18.),
+        footer_text,
+        FontId::proportional(if compact { 11.5 } else { 12.5 }),
+        if matches!(
+            t.status,
+            Status::Paused | Status::Cancelled | Status::Skipped
+        ) {
+            c.muted
+        } else {
+            c.text
+        },
+    );
+    icon(
+        ui,
+        pos2(arrow_x, footer_y),
+        Icon::Arrow,
+        if hover { c.text } else { c.muted },
+    );
+
     let available = !frames.demo && super::transport(frames.rows, &t.target.serial).is_some();
     menu(ui, more, t, available).or(clicked.then_some(open))
 }
@@ -718,11 +777,11 @@ pub(crate) fn grid<'a>(
     let width = ((w - gap * (columns - 1) as f32) / columns as f32).min(590.);
     let height = ui.ctx().screen_rect().height();
     let body = if compact {
-        150.
+        170.
     } else {
-        ((height - 261.) * 0.5)
+        ((height - 224.) * 0.5)
             .round()
-            .clamp(150., if width < 406. { 190. } else { 236. })
+            .clamp(174., if width < 406. { 216. } else { 256. })
     };
     let mut choice = None;
     for (i, chunk) in tasks.chunks(columns).enumerate() {
