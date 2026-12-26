@@ -122,8 +122,8 @@ pub(super) fn run(
         Operation::Apply => {
             let dir = super::history::storage_dir();
             let path = dir.join("network-module.sqlite3");
-            if network_profile::load(&path, serial)?.mode == "vless_cascade" {
-                let profile = network_profile::load(&path, serial)?;
+            let profile = network_profile::load(&path, serial)?;
+            if profile.mode == "vless_cascade" {
                 let uri = vless_uri(&path, serial)?;
                 check()?;
                 droidhub_core::usb::Device::new(serial, transport).apply_vless(
@@ -132,6 +132,7 @@ pub(super) fn run(
                     session,
                     || active() && network_profile::load(&path, serial).is_ok_and(|p| p == profile),
                 )?;
+                thread::sleep(Duration::from_millis(1200));
                 let mut report = inspect().unwrap_or_else(Report::failure);
                 report.add(
                     "V2Box",
@@ -143,8 +144,37 @@ pub(super) fn run(
             let plan = proxy::prepare(serial, transport, proxy::Action::Apply)?;
             check()?;
             let result = plan.execute()?;
+            let mut v2box_msg = None;
+            if profile.mode == "direct" {
+                let device = droidhub_core::usb::Device::new(serial, transport);
+                let net_raw = device
+                    .read_in_session("network", &serde_json::Value::Null, Some(session))
+                    .ok();
+                if net_raw
+                    .as_deref()
+                    .and_then(droidhub_core::phone::vpn_active)
+                    == Some(true)
+                {
+                    check()?;
+                    match device.disconnect_v2box(&dir.join("device-input"), session, || {
+                        active() && network_profile::load(&path, serial).is_ok_and(|p| p == profile)
+                    }) {
+                        Ok(()) => {
+                            thread::sleep(Duration::from_millis(1000));
+                            v2box_msg =
+                                Some((Level::Ok, "VPN V2Box отключён для прямого подключения."));
+                        }
+                        Err(e) => {
+                            v2box_msg = Some((Level::Warning, e));
+                        }
+                    }
+                }
+            }
             let mut report = inspect().unwrap_or_else(Report::failure);
             report.add("Применение профиля", Level::Ok, result);
+            if let Some((lvl, msg)) = v2box_msg {
+                report.add("V2Box", lvl, msg);
+            }
             Ok(report)
         }
         Operation::Rotate => {
@@ -252,6 +282,30 @@ pub(super) fn run(
                     }
                     Err(e) => {
                         log.push(("Автопочинка · Прокси", Level::Warning, e.into()));
+                    }
+                }
+            }
+
+            // 2.5. Если выбран режим «Без прокси (напрямую)», но V2Box ещё подключён — выключаем VPN.
+            if initial.mode == "direct" && initial.needs_v2box_disconnect {
+                check()?;
+                let profile = network_profile::load(&path, serial)?;
+                match droidhub_core::usb::Device::new(serial, transport).disconnect_v2box(
+                    &dir.join("device-input"),
+                    session,
+                    || active() && network_profile::load(&path, serial).is_ok_and(|p| p == profile),
+                ) {
+                    Ok(()) => {
+                        log.push((
+                            "Автопочинка · V2Box",
+                            Level::Ok,
+                            "VPN V2Box отключён для прямого подключения (без каскада).".into(),
+                        ));
+                        changed = true;
+                        thread::sleep(Duration::from_millis(1000));
+                    }
+                    Err(e) => {
+                        log.push(("Автопочинка · V2Box", Level::Warning, e.into()));
                     }
                 }
             }

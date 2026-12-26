@@ -341,7 +341,8 @@ impl Bindings {
                                 );
                                 ui.add_space(3.);
                                 ui.horizontal_wrapped(|ui| {
-                                    for code in ["DE", "GB", "FR", "NL", "BG", "US", "ANY_FOREIGN"]
+                                    for code in
+                                        ["RU", "DE", "GB", "FR", "NL", "BG", "US", "ANY_FOREIGN"]
                                     {
                                         let active =
                                             d.edit.country.trim().eq_ignore_ascii_case(code);

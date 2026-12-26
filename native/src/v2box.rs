@@ -14,9 +14,9 @@ const CONSENT: &str = "Подтвердите запрос VPN на телефо
 const STOP: &str = "Операция остановлена.";
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 enum Screen {
-    Connected,
+    Connected(Option<(u32, u32)>),
     Consent,
-    Connect(u32, u32),
+    Disconnected(Option<(u32, u32)>),
     Waiting,
 }
 
@@ -122,7 +122,7 @@ fn screen(xml: &[u8]) -> Probe<Screen> {
         return Ok(Screen::Consent);
     }
     Ok(match (status.as_deref(), button) {
-        (Some(s), _)
+        (Some(s), btn)
             if (s == "connected"
                 || s.starts_with("connected,")
                 || s.starts_with("connected ")
@@ -130,10 +130,10 @@ fn screen(xml: &[u8]) -> Probe<Screen> {
                 || s.starts_with("подключено,")
                 || s.starts_with("подключено ")) =>
         {
-            Screen::Connected
+            Screen::Connected(btn)
         }
-        (Some("disconnected" | "not connected" | "не подключено" | "отключено"), Some((x, y))) => {
-            Screen::Connect(x, y)
+        (Some("disconnected" | "not connected" | "не подключено" | "отключено"), btn) => {
+            Screen::Disconnected(btn)
         }
         _ => Screen::Waiting,
     })
@@ -147,9 +147,31 @@ fn connect(
     let mut tapped = false;
     loop {
         match read()? {
-            Screen::Connected => return Ok(()),
+            Screen::Connected(_) => return Ok(()),
             Screen::Consent => return Err(CONSENT),
-            Screen::Connect(x, y) if !tapped => {
+            Screen::Disconnected(Some((x, y))) if !tapped => {
+                tap(x, y)?;
+                tapped = true;
+            }
+            _ => (),
+        }
+        if !more() {
+            return Err(SCREEN);
+        }
+    }
+}
+
+fn disconnect(
+    mut read: impl FnMut() -> Probe<Screen>,
+    mut tap: impl FnMut(u32, u32) -> Probe<()>,
+    mut more: impl FnMut() -> bool,
+) -> Probe<()> {
+    let mut tapped = false;
+    loop {
+        match read()? {
+            Screen::Disconnected(_) => return Ok(()),
+            Screen::Consent => return Err(CONSENT),
+            Screen::Connected(Some((x, y))) if !tapped => {
                 tap(x, y)?;
                 tapped = true;
             }
@@ -216,7 +238,64 @@ impl Device<'_> {
                 let bytes = Zeroizing::new(self.execute(&command, false, Some(session))?);
                 check()?;
                 let state = screen(&bytes)?;
-                if state == Screen::Connected {
+                if matches!(state, Screen::Connected(_)) {
+                    focused()?;
+                }
+                Ok(state)
+            },
+            |x, y| {
+                focused()?;
+                self.manual_claimed(Manual::Tap(x, y).command()?, &lease, session)
+                    .map_err(|_| SCREEN)
+            },
+            || {
+                std::thread::sleep(Duration::from_millis(250));
+                Instant::now() < deadline
+            },
+        )
+    }
+
+    pub fn disconnect_v2box(
+        &self,
+        dir: &Path,
+        session: &Session,
+        active: impl Fn() -> bool,
+    ) -> Probe<()> {
+        let lease = input::claim(dir, self.serial)
+            .map_err(|_| "Телефон занят или ожидает сверки команды.")?;
+        let check = || {
+            if !active() {
+                return Err(STOP);
+            }
+            session.check()
+        };
+        check()?;
+        self.manual_claimed(Manual::Launch(V2BOX.into()).command()?, &lease, session)
+            .map_err(|_| SCREEN)?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let focused = || {
+            check()?;
+            let focus = self.execute("exec:dumpsys window displays", false, Some(session))?;
+            check()?;
+            if !package_focused(&focus, V2BOX) {
+                return Err(SCREEN);
+            }
+            Ok(())
+        };
+        disconnect(
+            || {
+                check()?;
+                let mut nonce = [0u8; 16];
+                getrandom::fill(&mut nonce).map_err(|_| SCREEN)?;
+                let path = format!(
+                    "/data/local/tmp/droidhub-ui-{:032x}.xml",
+                    u128::from_le_bytes(nonce)
+                );
+                let command = format!("exec:umask 077; trap 'rm -f {path}' EXIT; uiautomator dump {path} >/dev/null 2>&1 && cat {path}");
+                let bytes = Zeroizing::new(self.execute(&command, false, Some(session))?);
+                check()?;
+                let state = screen(&bytes)?;
+                if matches!(state, Screen::Disconnected(_)) {
                     focused()?;
                 }
                 Ok(state)
@@ -245,7 +324,10 @@ mod tests {
     #[test]
     fn exact_status_and_control() {
         for s in ["НЕ ПОДКЛЮЧЕНО", "Disconnected", "not connected"] {
-            assert_eq!(screen(xml(s, "").as_bytes()), Ok(Screen::Connect(60, 60)));
+            assert_eq!(
+                screen(xml(s, "").as_bytes()),
+                Ok(Screen::Disconnected(Some((60, 60))))
+            );
         }
         for s in [
             "Подключено",
@@ -253,7 +335,10 @@ mod tests {
             "Connected",
             "Connected, tap to check",
         ] {
-            assert_eq!(screen(xml(s, "").as_bytes()), Ok(Screen::Connected));
+            assert_eq!(
+                screen(xml(s, "").as_bytes()),
+                Ok(Screen::Connected(Some((60, 60))))
+            );
         }
         for s in ["Connecting", "reconnected", ""] {
             assert_eq!(screen(xml(s, "").as_bytes()), Ok(Screen::Waiting));
@@ -280,9 +365,9 @@ mod tests {
     fn no_repeated_tap_or_permission_click() {
         let mut taps = 0;
         let mut states = [
-            Screen::Connect(2, 3),
-            Screen::Connect(2, 3),
-            Screen::Connected,
+            Screen::Disconnected(Some((2, 3))),
+            Screen::Disconnected(Some((2, 3))),
+            Screen::Connected(Some((2, 3))),
         ]
         .into_iter();
         connect(
@@ -300,12 +385,34 @@ mod tests {
             Err(CONSENT)
         );
         assert_eq!(
-            connect(|| Ok(Screen::Connected), |_, _| panic!(), || false),
+            connect(|| Ok(Screen::Connected(None)), |_, _| panic!(), || false),
             Ok(())
         );
         assert_eq!(
             connect(|| Ok(Screen::Waiting), |_, _| panic!(), || false),
             Err(SCREEN)
+        );
+
+        let mut dtaps = 0;
+        let mut dstates = [
+            Screen::Connected(Some((5, 6))),
+            Screen::Connected(Some((5, 6))),
+            Screen::Disconnected(Some((5, 6))),
+        ]
+        .into_iter();
+        disconnect(
+            || Ok(dstates.next().unwrap()),
+            |_, _| {
+                dtaps += 1;
+                Ok(())
+            },
+            || true,
+        )
+        .unwrap();
+        assert_eq!(dtaps, 1);
+        assert_eq!(
+            disconnect(|| Ok(Screen::Disconnected(None)), |_, _| panic!(), || false),
+            Ok(())
         );
     }
 }

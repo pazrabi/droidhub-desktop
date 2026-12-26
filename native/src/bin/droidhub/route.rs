@@ -41,6 +41,7 @@ pub(super) struct Report {
     pub wifi_connected: Option<bool>,
     pub observed_proxy: bool,
     pub needs_v2box_connect: bool,
+    pub needs_v2box_disconnect: bool,
     pub ip_probe_failed: bool,
 }
 impl Report {
@@ -58,6 +59,7 @@ impl Report {
         self.review_dns
             || self.review_proxy
             || self.needs_v2box_connect
+            || self.needs_v2box_disconnect
             || self.country_mismatch
             || (self.ip_probe_failed && !self.mode.is_empty() && self.wifi_connected != Some(false))
     }
@@ -392,7 +394,7 @@ pub fn inspect(
             "Отключён"
         },
     );
-    let owner = if p.mode == "vless_cascade" && vpn == Some(true) {
+    let owner = if matches!(p.mode.as_str(), "vless_cascade" | "direct") && vpn == Some(true) {
         match read("vpn_owner") {
             Ok(raw) => Some(raw),
             Err("PROBE_FAILED" | "TIMEOUT") => None,
@@ -411,6 +413,8 @@ pub fn inspect(
     report.vpn_is_v2box = vpn == Some(true) && owners.len() == 1 && owners.contains(V2BOX);
     report.observed_proxy = observed.is_some();
     report.needs_v2box_connect = p.mode == "vless_cascade" && vpn == Some(false);
+    report.needs_v2box_disconnect =
+        p.mode == "direct" && vpn == Some(true) && (owners.is_empty() || owners.contains(V2BOX));
     report.review_proxy = match p.mode.as_str() {
         "http_proxy" => valid_endpoint(&p.endpoint) && observed != Some(p.endpoint.as_str()),
         "direct" | "" | "vless_cascade" => observed.is_some(),
