@@ -132,6 +132,24 @@ pub struct History {
 
 use super::schedule_ui::Activity;
 use droidhub_core::reports::Active;
+
+pub(super) struct RunItemSummary {
+    pub run_id: String,
+    #[allow(dead_code)]
+    pub scenario: String,
+    pub title: String,
+    pub phones: String,
+    pub status: String,
+    pub status_color: Color32,
+    pub kind: super::catalog::ScenarioKind,
+    pub progress: String,
+    pub subtitle: String,
+    #[allow(dead_code)]
+    pub cancelling: bool,
+    pub is_running: bool,
+    pub is_queued: bool,
+}
+
 struct ActiveRow {
     job: Option<String>,
     run: Active,
@@ -661,6 +679,264 @@ impl History {
             render_event_feed(ui, &detail.events, &detail.run_id);
         }
         false
+    }
+
+    pub(super) fn poll_active_summaries(
+        &mut self,
+        ui: &mut egui::Ui,
+        allowed: bool,
+        alias: &impl Fn(&str) -> String,
+        schedule: &super::schedule_ui::Panel,
+        plans: &super::warmup_plans_ui::WarmupPlansPanel,
+    ) -> (Vec<RunItemSummary>, Vec<Activity>, Option<String>, bool) {
+        if !allowed {
+            return (Vec::new(), Vec::new(), None, false);
+        }
+        let scheduled = schedule.activity(alias);
+        self.queue.poll(ui, &scheduled);
+        self.queue.rows.retain(|row| !plans.includes_run(&row.id));
+        if !self
+            .queue
+            .rows
+            .iter()
+            .any(|r| self.queue.selected.as_ref() == Some(&r.id))
+        {
+            self.queue.selected = None;
+        }
+        let runs = self
+            .queue
+            .rows
+            .iter()
+            .map(|row| {
+                let status = if row.cancelling {
+                    "Отмена запрошена".to_owned()
+                } else {
+                    status_title(&row.status).to_owned()
+                };
+                let kind = super::catalog::ScenarioKind::for_scenario(&row.scenario);
+                let progress = if row.total == 1 {
+                    match row.status.as_str() {
+                        "running" => "идёт".to_owned(),
+                        "queued" => "в очереди".to_owned(),
+                        _ => format!("{}/{}", row.done, row.total),
+                    }
+                } else {
+                    format!("{}/{} тел.", row.done, row.total)
+                };
+                let created_text = elapsed_label(row.created)
+                    .map(|e| format!("в работе {e}"))
+                    .unwrap_or_else(|| format_time(row.created));
+                RunItemSummary {
+                    run_id: row.id.clone(),
+                    scenario: row.scenario.clone(),
+                    title: scenario_title(&row.scenario).to_owned(),
+                    phones: row.phone_names(alias),
+                    status,
+                    status_color: status_color(&row.status),
+                    kind,
+                    progress,
+                    subtitle: created_text,
+                    cancelling: row.cancelling,
+                    is_running: row.status == "running",
+                    is_queued: row.status == "queued",
+                }
+            })
+            .collect::<Vec<_>>();
+        let jobs = scheduled
+            .into_iter()
+            .filter(|j| !self.queue.rows.iter().any(|r| r.belongs_to(j)))
+            .collect();
+        let error = self.queue.error.clone();
+        let loading = self.queue.pending.is_some();
+        (runs, jobs, error, loading)
+    }
+
+    pub(super) fn show_run_inspector(
+        &mut self,
+        ui: &mut egui::Ui,
+        run_id: &str,
+        actions: &mut super::actions::Actions,
+        rows: &[serde_json::Value],
+        alias: &impl Fn(&str) -> String,
+        tab: &mut usize,
+    ) {
+        let needs_new = self
+            .monitor
+            .as_ref()
+            .is_none_or(|m| m.selected_run_id.as_deref() != Some(run_id));
+        if needs_new {
+            let mut m = Self::following(run_id);
+            m.load();
+            self.monitor = Some(Box::new(m));
+        }
+        let Some(monitor) = self.monitor.as_mut() else {
+            return;
+        };
+        monitor.poll_active(ui.ctx());
+        monitor.label_targets(true, rows, alias);
+        let Some(detail) = monitor.detail.clone() else {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.weak("Загружаем ход запуска…");
+            });
+            return;
+        };
+        let active = matches!(detail.status.as_str(), "queued" | "running");
+        let cancelling = self
+            .queue
+            .rows
+            .iter()
+            .any(|r| r.id == detail.run_id && r.cancelling);
+        let kind = super::catalog::ScenarioKind::for_scenario(&detail.scenario);
+        let (pill_fg, pill_bg, pill_border) = kind.pill_colors();
+
+        super::chrome::toolbar(ui, |ui| {
+            ui.label(
+                RichText::new(scenario_title(&detail.scenario)).font(super::chrome::bold(ui, 16.5)),
+            );
+            super::chrome::pill(ui, kind.badge(), pill_fg, pill_bg, pill_border);
+            super::chrome::trailing(ui, |ui| {
+                super::chrome::status_pill(
+                    ui,
+                    if cancelling {
+                        "Отмена…"
+                    } else {
+                        status_title(&detail.status)
+                    },
+                    status_kind(&detail.status),
+                );
+            });
+        });
+
+        ui.horizontal_wrapped(|ui| {
+            let phone_list = detail
+                .targets
+                .iter()
+                .map(|t| {
+                    if t.title.is_empty() {
+                        t.device_id.clone()
+                    } else {
+                        t.title.clone()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            if !phone_list.is_empty() {
+                ui.weak(phone_list);
+            }
+            if active {
+                if let Some(elapsed) = elapsed_label(detail.created_at) {
+                    ui.label(
+                        RichText::new(if detail.status == "queued" {
+                            format!("· Ожидает {elapsed}")
+                        } else {
+                            format!("· В работе {elapsed}")
+                        })
+                        .font(egui::FontId::monospace(12.))
+                        .color(crate::chrome::colors().muted),
+                    );
+                }
+            }
+        });
+
+        let total = detail.targets.len();
+        let running = detail
+            .targets
+            .iter()
+            .filter(|t| matches!(t.status.as_str(), "queued" | "running"))
+            .count();
+        let failed = detail
+            .targets
+            .iter()
+            .filter(|t| matches!(t.status.as_str(), "failed" | "cancelled"))
+            .count();
+        let done = detail
+            .targets
+            .iter()
+            .filter(|t| matches!(t.status.as_str(), "succeeded" | "skipped"))
+            .count();
+        if total > 0 {
+            ui.add_space(6.);
+            let (frac, label) = smart_progress(&detail);
+            super::chrome::progress_bar(ui, frac, &label);
+        }
+
+        ui.add_space(8.);
+        ui.horizontal_wrapped(|ui| {
+            if active {
+                let can_cancel = !cancelling && !actions.busy();
+                if ui
+                    .add_enabled(
+                        can_cancel,
+                        super::chrome::destructive_if(can_cancel, "Отменить"),
+                    )
+                    .clicked()
+                {
+                    actions.submit(
+                        ui,
+                        serde_json::json!({"op":"cancel","run_id":detail.run_id}),
+                    );
+                    self.queue.next = None;
+                }
+            }
+            if ui.add(super::chrome::primary("Открыть отчёт")).clicked() {
+                actions.open_report(Self::following(&detail.run_id));
+                *tab = 3;
+            }
+            if ui.button("В отдельном окне").clicked() {
+                self.detached = Some(detail.clone());
+                self.detached_native = true;
+                ui.ctx().request_repaint();
+            }
+        });
+
+        for target in &detail.targets {
+            if let Err(err) =
+                show_target_warmup_actions(ui, &monitor.path, &detail, target, rows, true)
+            {
+                monitor.error = Some(err);
+            }
+        }
+        if total > 1 {
+            ui.add_space(6.);
+            render_target_filters(ui, &mut monitor.target_filter, total, running, failed, done);
+        }
+        ui.add_space(6.);
+        for target in detail
+            .targets
+            .iter()
+            .filter(|t| monitor.target_filter.accepts(&t.status))
+        {
+            let _ = target_card(ui, &detail, target, true, false);
+        }
+
+        ui.add_space(8.);
+        ui.label(
+            RichText::new(format!("История шагов ({})", detail.events.len()))
+                .font(super::chrome::bold(ui, 13.5))
+                .color(crate::chrome::colors().text),
+        );
+        ui.add_space(4.);
+        let step_events: Vec<super::warmup_plans_ui::StepEvent> = detail
+            .events
+            .iter()
+            .map(|e| super::warmup_plans_ui::StepEvent {
+                step_id: e.step_id.clone(),
+                status: e.status.clone(),
+                code: e.code.clone(),
+                created_at: e.created_at,
+            })
+            .collect();
+        super::warmup_plans_ui::render_step_timeline(
+            ui,
+            &step_events,
+            ("inspector-steps", &detail.run_id),
+            if kind == super::catalog::ScenarioKind::Continuous {
+                360.
+            } else {
+                260.
+            },
+        );
     }
 
     pub(super) fn active(

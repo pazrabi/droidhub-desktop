@@ -373,6 +373,13 @@ impl Actions {
         self.workspace
             .then(|| super::catalog::title(&self.catalog[self.index]))
     }
+    pub(super) fn workspace_kind(&self) -> Option<super::catalog::ScenarioKind> {
+        self.workspace
+            .then(|| self.catalog.get(self.index))
+            .flatten()
+            .and_then(|row| row["id"].as_str())
+            .map(super::catalog::ScenarioKind::for_scenario)
+    }
     pub(super) fn description(&self) -> &str {
         super::catalog::description(&self.catalog[self.index])
     }
@@ -537,13 +544,14 @@ impl Actions {
         ui: &mut egui::Ui,
         entering: bool,
         demo: bool,
+        filter: &mut super::catalog::ModeFilter,
     ) -> Option<super::catalog::Card> {
         self.load_catalog();
         let restore = entering.then(|| {
             self.last_card
                 .unwrap_or_else(|| super::catalog::card(&self.catalog, super::catalog::MAIN[0].0))
         });
-        let card = super::catalog::show(ui, &self.catalog, restore, demo)?;
+        let card = super::catalog::show(ui, &self.catalog, restore, demo, filter)?;
         if let super::catalog::Card::Run(index) = card {
             if self.busy() && self.preparing.is_none() {
                 return (self.workspace || self.report.is_some()).then_some(card);

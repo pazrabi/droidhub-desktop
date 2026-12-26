@@ -124,16 +124,17 @@ pub(crate) fn segmented<T: Copy + PartialEq>(
     } else {
         colors().surface
     };
+    let rtl = ui.layout().main_dir() == egui::Direction::RightToLeft;
     egui::Frame::new()
         .fill(colors().inset)
         .stroke(Stroke::new(1_f32, colors().line))
         .corner_radius(7)
         .inner_margin(egui::Margin::same(2))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
+            let render = |ui: &mut egui::Ui| {
                 ui.spacing_mut().item_spacing.x = 2.;
                 ui.spacing_mut().interact_size.y = 26.;
-                for &(value, label, hint) in items {
+                let mut draw_item = |&(value, label, hint): &(T, &str, Option<&str>)| {
                     let active = *current == value;
                     let text = if active {
                         RichText::new(label)
@@ -159,8 +160,22 @@ pub(crate) fn segmented<T: Copy + PartialEq>(
                         *current = value;
                         changed = true;
                     }
+                };
+                if rtl {
+                    for item in items.iter().rev() {
+                        draw_item(item);
+                    }
+                } else {
+                    for item in items {
+                        draw_item(item);
+                    }
                 }
-            });
+            };
+            if rtl {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), render);
+            } else {
+                ui.horizontal(render);
+            }
         });
     changed
 }
@@ -596,7 +611,7 @@ fn apply_theme(ctx: &egui::Context, light: bool) {
     v.weak_text_color = Some(colors().muted);
     v.text_cursor.stroke = Stroke::new(1.8_f32, colors().text);
     v.selection.bg_fill = colors().selected;
-    v.selection.stroke = Stroke::NONE;
+    v.selection.stroke = Stroke::new(0_f32, colors().text);
     v.widgets.noninteractive.fg_stroke.color = colors().text;
     v.widgets.noninteractive.bg_stroke.color = colors().line;
     v.widgets.noninteractive.bg_fill = colors().surface;

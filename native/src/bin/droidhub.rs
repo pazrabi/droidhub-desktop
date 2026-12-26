@@ -111,6 +111,10 @@ impl ParkFilter {
 #[derive(Default)]
 struct Park {
     scripts_tab: usize,
+    scripts_catalog_filter: catalog::ModeFilter,
+    scripts_control_filter: catalog::ModeFilter,
+    scripts_selected: Option<String>,
+    scripts_narrow_list: bool,
     saved_plans: saved_plans::SavedPlans,
     warmup_plans: warmup_plans_ui::WarmupPlansPanel,
     warmup_auto_poll: Option<Instant>,
@@ -880,97 +884,16 @@ impl Park {
                                     self.scripts_tab = 4;
                                     return;
                                 }
-                                let org = self.organizer.as_ref();
-                                if allowed {
-                                    let plan_action = self.warmup_plans.show(
-                                        ui,
-                                        allowed,
-                                        self.actions.busy() || self.warmup_auto_pending.is_some(),
-                                        &self.rows,
-                                        |serial| org.map(|o| o.alias(serial)).unwrap_or_default(),
-                                    );
-                                    match plan_action {
-                                        Some(warmup_plans_ui::PlanAction::StopRun(run_id)) => {
-                                            self.actions.submit(ui, json!({"op":"cancel","run_id":run_id}));
-                                        }
-                                        Some(warmup_plans_ui::PlanAction::OpenRun(run_id)) => {
-                                            self.actions.open_report(
-                                                history::History::following(&run_id),
-                                            );
-                                            self.scripts_tab = 3;
-                                        }
-                                        Some(ref action @ warmup_plans_ui::PlanAction::CheckRegion { ref device_id, .. }) => {
-                                            let tid = self
-                                                .rows
-                                                .iter()
-                                                .find(|r| {
-                                                    r["serial"].as_str() == Some(device_id.as_str())
-                                                        && r["status"].as_str() == Some("ready")
-                                                })
-                                                .and_then(|r| r["transport"].as_str());
-                                            match tid {
-                                                Some(transport) => {
-                                                    self.actions.trigger_google_region_check(
-                                                        ui.ctx(),
-                                                        action,
-                                                        transport,
-                                                    );
-                                                    self.warmup_plans.set_error("");
-                                                }
-                                                None => {
-                                                    self.warmup_plans.set_error(
-                                                        "Телефон не подключён или не готов к проверке по USB.",
-                                                    );
-                                                }
-                                            }
-                                        }
-                                        Some(ref action @ warmup_plans_ui::PlanAction::RunDay { ref device_id, .. }) => {
-                                            let tid = self
-                                                .rows
-                                                .iter()
-                                                .find(|r| {
-                                                    r["serial"].as_str() == Some(device_id.as_str())
-                                                        && r["status"].as_str() == Some("ready")
-                                                })
-                                                .and_then(|r| r["transport"].as_str());
-                                            match tid {
-                                                Some(transport) => {
-                                                    self.actions.trigger_google_warmup_day(
-                                                        ui.ctx(),
-                                                        action,
-                                                        transport,
-                                                        false,
-                                                    );
-                                                    self.warmup_plans.set_error("");
-                                                }
-                                                None => {
-                                                    self.warmup_plans.set_error(
-                                                        "Телефон не подключён или не готов к запуску по USB.",
-                                                    );
-                                                }
-                                            }
-                                        }
-                                        None => {}
-                                    }
-                                }
-                                self.history.active(
-                                    ui,
-                                    &mut self.actions,
-                                    allowed,
-                                    &self.rows,
-                                    |serial| org.map(|o| o.alias(serial)).unwrap_or_default(),
-                                    &mut self.scripts_tab,
-                                    &self.schedule,
-                                    &self.warmup_plans,
-                                );
-                                if allowed {
-                                    ui.add_space(8.);
-                                    self.schedule.show(ui);
-                                }
+                                self.scripts_control_center(ui, allowed);
                             }
                             1 => {
                                 let existing = self.actions.workspace_title().is_some();
-                                if let Some(card) = self.actions.catalog(ui, entering, self.demo) {
+                                if let Some(card) = self.actions.catalog(
+                                    ui,
+                                    entering,
+                                    self.demo,
+                                    &mut self.scripts_catalog_filter,
+                                ) {
                                     if let catalog::Card::Archive(id) = card {
                                         if self.demo {
                                             self.samples.select(id);
@@ -981,7 +904,8 @@ impl Park {
                                         self.scripts_tab = 2;
                                         return;
                                     }
-                                    if !std::mem::take(&mut self.phone_launch_pending) && !existing {
+                                    if !std::mem::take(&mut self.phone_launch_pending) && !existing
+                                    {
                                         self.marks.launch(
                                             &mut self.workspace,
                                             &self.rows,
@@ -997,7 +921,12 @@ impl Park {
                                     ui,
                                     &mut self.actions,
                                     &self.rows,
-                                    |serial| self.organizer.as_ref().map(|org| org.alias(serial)).unwrap_or_default(),
+                                    |serial| {
+                                        self.organizer
+                                            .as_ref()
+                                            .map(|org| org.alias(serial))
+                                            .unwrap_or_default()
+                                    },
                                     allowed,
                                 );
                                 self.history.transfer_report_requests(&mut report);
@@ -1020,6 +949,10 @@ impl Park {
                                         )
                                         .font(chrome::bold(ui, 19.)),
                                     );
+                                    if let Some(kind) = self.actions.workspace_kind() {
+                                        let (fg, bg, border) = kind.pill_colors();
+                                        chrome::pill(ui, kind.badge(), fg, bg, border);
+                                    }
                                 });
                                 if !self.actions.description().is_empty() {
                                     ui.weak(self.actions.description());
@@ -1037,8 +970,7 @@ impl Park {
                                     };
                                     ui.horizontal(|ui| {
                                         ui.label(
-                                            RichText::new("Телефоны")
-                                                .font(chrome::bold(ui, 14.5)),
+                                            RichText::new("Телефоны").font(chrome::bold(ui, 14.5)),
                                         );
                                         chrome::pill(
                                             ui,
@@ -1055,11 +987,14 @@ impl Park {
                                                 )
                                                 .clicked()
                                             {
-                                                self.picker = Some(picker::Picker::new(
-                                                    &self.rows,
-                                                    &self.workspace.targets,
-                                                    alias,
-                                                ).single_phone(self.actions.single_phone()));
+                                                self.picker = Some(
+                                                    picker::Picker::new(
+                                                        &self.rows,
+                                                        &self.workspace.targets,
+                                                        alias,
+                                                    )
+                                                    .single_phone(self.actions.single_phone()),
+                                                );
                                             }
                                         });
                                     });
@@ -1077,12 +1012,21 @@ impl Park {
                                         RichText::new("Настройка запуска")
                                             .font(chrome::bold(ui, 14.5)),
                                     );
-                                    self.actions.set_phone_names(self.workspace.names(&self.rows, |serial| self.organizer.as_ref().map(|org| org.alias(serial)).unwrap_or_default()));
+                                    self.actions.set_phone_names(self.workspace.names(
+                                        &self.rows,
+                                        |serial| {
+                                            self.organizer
+                                                .as_ref()
+                                                .map(|org| org.alias(serial))
+                                                .unwrap_or_default()
+                                        },
+                                    ));
                                     self.actions.scripts(
                                         ui,
                                         &json!(self.workspace.targets),
                                         &self.workspace.excluded,
-                                        allowed && picker::current(&self.rows, &self.workspace.targets),
+                                        allowed
+                                            && picker::current(&self.rows, &self.workspace.targets),
                                         self.demo.then_some(&mut self.history),
                                         picker::current(&self.rows, &self.workspace.targets),
                                     );
@@ -1112,10 +1056,17 @@ impl Park {
                                     });
                                 }
                                 let org = self.organizer.as_ref();
-                                if self.history.show(ui, &mut self.actions, &bindings, &self.rows,
-                                    |serial| org.map(|o| o.alias(serial)).unwrap_or_default(), allowed) {
+                                if self.history.show(
+                                    ui,
+                                    &mut self.actions,
+                                    &bindings,
+                                    &self.rows,
+                                    |serial| org.map(|o| o.alias(serial)).unwrap_or_default(),
+                                    allowed,
+                                ) {
                                     if self.actions.report.is_none() {
-                                        self.workspace.reset(&self.rows, &self.actions.retry_target());
+                                        self.workspace
+                                            .reset(&self.rows, &self.actions.retry_target());
                                     }
                                     self.scripts_tab = 3;
                                 }
@@ -1238,6 +1189,7 @@ impl Park {
         let filtered = self.filter != ParkFilter::All || !self.search.is_empty() || org.filtered();
         let total = self.rows.len() + missing.len() + extra;
         let mut focus_list = false;
+        let show_filters = self.park_controls || filtered || total > 4 || org.managing();
         chrome::toolbar(ui, |ui| {
             ui.label(RichText::new("Телефоны").font(chrome::bold(ui, 19.)));
             if total > 0 && ui.available_width() > 385. {
@@ -1257,75 +1209,111 @@ impl Park {
                     self.card = None;
                     ctx.request_discard("park view changed");
                 }
-                ui.toggle_value(&mut self.park_controls, "Фильтры и группы")
-                    .on_hover_text("Поиск, группы и помощь с USB");
+                let filter_label = if show_filters {
+                    "Фильтры ▴"
+                } else if filtered {
+                    "Фильтры · активны ▾"
+                } else {
+                    "Фильтры ▾"
+                };
+                let filter_btn = egui::Button::new(RichText::new(filter_label).size(13.).color(
+                    if show_filters || filtered {
+                        chrome::colors().text
+                    } else {
+                        chrome::colors().muted
+                    },
+                ))
+                .fill(if show_filters {
+                    chrome::colors().control
+                } else {
+                    chrome::colors().surface
+                })
+                .stroke(egui::Stroke::new(1_f32, chrome::colors().line))
+                .corner_radius(7)
+                .min_size(egui::vec2(0., 30.));
+                if ui
+                    .add(filter_btn)
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Фильтры, поиск, группы и помощь с USB")
+                    .clicked()
+                {
+                    self.park_controls = !self.park_controls;
+                }
             });
         });
-        if self.park_controls || filtered || total > 4 || org.managing() {
-            ui.horizontal_wrapped(|ui| {
-                for (filter, name, count) in [
-                    (ParkFilter::All, "Все", total),
-                    (ParkFilter::Ready, "Готовы", ready),
-                    (
-                        ParkFilter::Attention,
-                        "Нужна помощь",
-                        self.rows.len() + missing.len() - ready + attention,
-                    ),
-                ] {
-                    ui.selectable_value(&mut self.filter, filter, format!("{name}  {count}"));
-                }
-                if filtered && ui.button("Сбросить фильтры").clicked() {
-                    self.filter = ParkFilter::All;
-                    self.search.clear();
-                    org.clear_filter();
-                }
-                if ui.button("Помощь с USB").clicked() {
-                    self.wizard = Some(setup::Wizard::default());
-                }
-                refresh = ui
-                    .add_enabled(self.pending.is_none(), egui::Button::new("Обновить"))
-                    .clicked();
-            });
-            ui.horizontal_wrapped(|ui| {
-                let mut field = egui::TextEdit::singleline(&mut self.search)
-                    .hint_text("Поиск")
-                    .margin(egui::Margin::symmetric(8, 5))
-                    .desired_width((ui.available_width() - 300.).clamp(110., 220.))
-                    .show(ui);
-                field
-                    .response
-                    .clone()
-                    .on_hover_text(if cfg!(target_os = "macos") {
-                        "Поиск по имени, модели, серийному номеру или статусу · ⌘F"
-                    } else {
-                        "Поиск по имени, модели, серийному номеру или статусу · Ctrl+F"
+        if show_filters {
+            ui.add_space(6.);
+            let attention_count = self.rows.len() + missing.len() - ready + attention;
+            let all_label = format!("Все {total}");
+            let ready_label = format!("Готовы {ready}");
+            let attn_label = format!("Помощь {attention_count}");
+            chrome::surface()
+                .corner_radius(9)
+                .inner_margin(egui::Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(8., 6.);
+                        chrome::segmented(
+                            ui,
+                            &mut self.filter,
+                            &[
+                                (ParkFilter::All, all_label.as_str(), None),
+                                (ParkFilter::Ready, ready_label.as_str(), None),
+                                (ParkFilter::Attention, attn_label.as_str(), None),
+                            ],
+                        );
+                        let mut field = egui::TextEdit::singleline(&mut self.search)
+                            .hint_text("Поиск по имени или модели")
+                            .margin(egui::Margin::symmetric(8, 5))
+                            .desired_width((ui.available_width() - 360.).clamp(130., 220.))
+                            .show(ui);
+                        field
+                            .response
+                            .clone()
+                            .on_hover_text(if cfg!(target_os = "macos") {
+                                "Поиск по имени, модели, серийному номеру или статусу · ⌘F"
+                            } else {
+                                "Поиск по имени, модели, серийному номеру или статусу · Ctrl+F"
+                            });
+                        if find {
+                            field.response.request_focus();
+                            let mut range = egui::text::CCursorRange::default();
+                            range.primary.index = self.search.chars().count();
+                            field.state.cursor.set_char_range(Some(range));
+                            field.state.store(ui.ctx(), field.response.id);
+                        }
+                        if self.wizard.is_none()
+                            && (field.response.has_focus() || field.response.lost_focus())
+                            && ui.input(|i| i.key_pressed(egui::Key::Escape))
+                        {
+                            self.search.clear();
+                            field.response.surrender_focus();
+                            focus_list = true;
+                        }
+                        if !self.search.is_empty()
+                            && ui
+                                .small_button("×")
+                                .on_hover_text("Очистить поиск · Esc")
+                                .clicked()
+                        {
+                            self.search.clear();
+                            field.response.request_focus();
+                        }
+                        org.toolbar(ui, &self.marks.all(&self.selected), &self.marks);
+                        if ui.button("Помощь с USB").clicked() {
+                            self.wizard = Some(setup::Wizard::default());
+                        }
+                        refresh = ui
+                            .add_enabled(self.pending.is_none(), egui::Button::new("Обновить"))
+                            .clicked();
+                        if filtered && ui.button("Сбросить").clicked() {
+                            self.filter = ParkFilter::All;
+                            self.search.clear();
+                            org.clear_filter();
+                        }
                     });
-                if find {
-                    field.response.request_focus();
-                    let mut range = egui::text::CCursorRange::default();
-                    range.primary.index = self.search.chars().count();
-                    field.state.cursor.set_char_range(Some(range));
-                    field.state.store(ui.ctx(), field.response.id);
-                }
-                if self.wizard.is_none()
-                    && (field.response.has_focus() || field.response.lost_focus())
-                    && ui.input(|i| i.key_pressed(egui::Key::Escape))
-                {
-                    self.search.clear();
-                    field.response.surrender_focus();
-                    focus_list = true;
-                }
-                if !self.search.is_empty()
-                    && ui
-                        .small_button("×")
-                        .on_hover_text("Очистить поиск · Esc")
-                        .clicked()
-                {
-                    self.search.clear();
-                    field.response.request_focus();
-                }
-                org.toolbar(ui, &self.marks.all(&self.selected), &self.marks);
-            });
+                });
         }
         ui.add_space(10.);
         if let Some(error) = &self.error {
@@ -2049,6 +2037,711 @@ impl Park {
             self.refresh(&ctx);
         }
     }
+
+    fn dispatch_plan_action(&mut self, ui: &mut egui::Ui, action: warmup_plans_ui::PlanAction) {
+        match action {
+            warmup_plans_ui::PlanAction::StopRun(run_id) => {
+                self.actions
+                    .submit(ui, json!({"op":"cancel","run_id":run_id}));
+            }
+            warmup_plans_ui::PlanAction::OpenRun(run_id) => {
+                self.actions
+                    .open_report(history::History::following(&run_id));
+                self.scripts_tab = 3;
+            }
+            ref action @ warmup_plans_ui::PlanAction::CheckRegion { ref device_id, .. } => {
+                let tid = self
+                    .rows
+                    .iter()
+                    .find(|r| {
+                        r["serial"].as_str() == Some(device_id.as_str())
+                            && r["status"].as_str() == Some("ready")
+                    })
+                    .and_then(|r| r["transport"].as_str());
+                match tid {
+                    Some(transport) => {
+                        self.actions
+                            .trigger_google_region_check(ui.ctx(), action, transport);
+                        self.warmup_plans.set_error("");
+                    }
+                    None => {
+                        self.warmup_plans
+                            .set_error("Телефон не подключён или не готов к проверке по USB.");
+                    }
+                }
+            }
+            ref action @ warmup_plans_ui::PlanAction::RunDay { ref device_id, .. } => {
+                let tid = self
+                    .rows
+                    .iter()
+                    .find(|r| {
+                        r["serial"].as_str() == Some(device_id.as_str())
+                            && r["status"].as_str() == Some("ready")
+                    })
+                    .and_then(|r| r["transport"].as_str());
+                match tid {
+                    Some(transport) => {
+                        self.actions
+                            .trigger_google_warmup_day(ui.ctx(), action, transport, false);
+                        self.warmup_plans.set_error("");
+                    }
+                    None => {
+                        self.warmup_plans
+                            .set_error("Телефон не подключён или не готов к запуску по USB.");
+                    }
+                }
+            }
+        }
+    }
+
+    fn scripts_control_center(&mut self, ui: &mut egui::Ui, allowed: bool) {
+        if !allowed {
+            chrome::surface().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.weak("Управление скриптами доступно в режиме USB и в деморежиме.");
+            });
+            return;
+        }
+        let org = self.organizer.as_ref();
+        let alias = |serial: &str| org.map(|o| o.alias(serial)).unwrap_or_default();
+
+        let plan_summaries = self
+            .warmup_plans
+            .poll_and_summaries(ui.ctx(), &self.rows, &alias);
+        let (run_summaries, sched_jobs, queue_err, queue_loading) = self
+            .history
+            .poll_active_summaries(ui, allowed, &alias, &self.schedule, &self.warmup_plans);
+
+        enum Entry {
+            Plan(warmup_plans_ui::PlanSummary),
+            Run(history::RunItemSummary),
+            Schedule(schedule_ui::Activity),
+        }
+        impl Entry {
+            fn key(&self) -> String {
+                match self {
+                    Self::Plan(p) => format!("plan:{}", p.account_entry_id),
+                    Self::Run(r) => format!("run:{}", r.run_id),
+                    Self::Schedule(s) => format!("sched:{}", s.selection_key()),
+                }
+            }
+            fn kind(&self) -> catalog::ScenarioKind {
+                match self {
+                    Self::Plan(_) => catalog::ScenarioKind::Scheduled,
+                    Self::Run(r) => r.kind,
+                    Self::Schedule(_) => catalog::ScenarioKind::OneShot,
+                }
+            }
+            fn priority(&self) -> u8 {
+                match self {
+                    Self::Plan(p) => p.priority,
+                    Self::Run(r) if r.is_running => 2,
+                    Self::Run(r) if r.is_queued => 3,
+                    Self::Run(_) => 4,
+                    Self::Schedule(_) => 5,
+                }
+            }
+            fn needs_attention(&self) -> bool {
+                matches!(self, Self::Plan(p) if p.needs_attention)
+            }
+        }
+
+        let mut entries = Vec::new();
+        for p in plan_summaries {
+            entries.push(Entry::Plan(p));
+        }
+        for r in run_summaries {
+            entries.push(Entry::Run(r));
+        }
+        for s in sched_jobs {
+            entries.push(Entry::Schedule(s));
+        }
+        entries.sort_by_key(|e| e.priority());
+
+        let total_all = entries.len();
+        let total_sched = entries
+            .iter()
+            .filter(|e| e.kind() == catalog::ScenarioKind::Scheduled)
+            .count();
+        let total_cont = entries
+            .iter()
+            .filter(|e| e.kind() == catalog::ScenarioKind::Continuous)
+            .count();
+        let total_once = entries
+            .iter()
+            .filter(|e| e.kind() == catalog::ScenarioKind::OneShot)
+            .count();
+        let total_attn = entries.iter().filter(|e| e.needs_attention()).count();
+
+        let panel_errors = self.warmup_plans.panel_errors();
+        if !panel_errors.is_empty() || queue_err.is_some() {
+            chrome::surface()
+                .stroke(egui::Stroke::new(
+                    1_f32,
+                    chrome::colors().error.gamma_multiply(0.5),
+                ))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    for msg in panel_errors {
+                        ui.colored_label(chrome::colors().error, msg);
+                    }
+                    if let Some(msg) = &queue_err {
+                        ui.colored_label(chrome::colors().error, msg);
+                    }
+                });
+            ui.add_space(6.);
+        }
+
+        if total_all == 0 {
+            if let Some(kind) = scripts_empty_state(ui, queue_loading) {
+                self.scripts_catalog_filter = catalog::ModeFilter::from_kind(kind);
+                self.scripts_tab = 1;
+            }
+            ui.add_space(10.);
+            self.schedule.show(ui);
+            return;
+        }
+
+        // Mode filter strip anchored at the top of the Control Center.
+        let all_lbl = format!("Все {total_all}");
+        let sched_lbl = format!("Фоновые {total_sched}");
+        let cont_lbl = format!("Постоянные {total_cont}");
+        let once_lbl = format!("Кратковременные {total_once}");
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(8., 6.);
+            chrome::segmented(
+                ui,
+                &mut self.scripts_control_filter,
+                &[
+                    (catalog::ModeFilter::All, all_lbl.as_str(), None),
+                    (
+                        catalog::ModeFilter::Scheduled,
+                        sched_lbl.as_str(),
+                        Some("Планы по дням с автозапуском и паузой"),
+                    ),
+                    (
+                        catalog::ModeFilter::Continuous,
+                        cont_lbl.as_str(),
+                        Some("Непрерывные сценарии с живой историей шагов"),
+                    ),
+                    (
+                        catalog::ModeFilter::OneShot,
+                        once_lbl.as_str(),
+                        Some("Разовые проверки и настройки до результата"),
+                    ),
+                ],
+            );
+            if total_attn > 0 {
+                chrome::status_pill(
+                    ui,
+                    &format!("Нужно внимание: {total_attn}"),
+                    chrome::StatusKind::Warning,
+                );
+            }
+            chrome::trailing(ui, |ui| {
+                if ui.small_button("Обновить").clicked() {
+                    self.warmup_plans.refresh();
+                }
+            });
+        });
+        ui.add_space(8.);
+
+        let filtered: Vec<&Entry> = entries
+            .iter()
+            .filter(|e| self.scripts_control_filter.matches(e.kind()))
+            .collect();
+
+        if filtered.is_empty() {
+            let active_kind = match self.scripts_control_filter {
+                catalog::ModeFilter::Scheduled => Some(catalog::ScenarioKind::Scheduled),
+                catalog::ModeFilter::Continuous => Some(catalog::ScenarioKind::Continuous),
+                catalog::ModeFilter::OneShot => Some(catalog::ScenarioKind::OneShot),
+                catalog::ModeFilter::All => None,
+            };
+            chrome::surface()
+                .inner_margin(egui::Margin::symmetric(16, 20))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            RichText::new("В этом режиме пока нет активных скриптов")
+                                .font(chrome::bold(ui, 15.)),
+                        );
+                        if let Some(kind) = active_kind {
+                            ui.add_space(3.);
+                            ui.weak(kind.section_subtitle());
+                            ui.add_space(8.);
+                            if ui
+                                .add(chrome::primary(format!(
+                                    "Запустить · {}",
+                                    kind.section_title()
+                                )))
+                                .clicked()
+                            {
+                                self.scripts_catalog_filter = self.scripts_control_filter;
+                                self.scripts_tab = 1;
+                            }
+                        }
+                    });
+                });
+            ui.add_space(10.);
+            self.schedule.show(ui);
+            return;
+        }
+
+        if !self
+            .scripts_selected
+            .as_ref()
+            .is_some_and(|key| filtered.iter().any(|e| &e.key() == key))
+        {
+            self.scripts_selected = filtered.first().map(|e| e.key());
+        }
+
+        let wide = ui.available_width() >= 760.;
+        let mut clicked_key = None;
+        let mut pending_plan_action = None;
+        let mut schedule_note: Option<(String, [String; 4])> = None;
+
+        let render_list = |ui: &mut egui::Ui, clicked: &mut Option<String>| {
+            for (idx, entry) in filtered.iter().enumerate() {
+                let key = entry.key();
+                let selected = self.scripts_selected.as_deref() == Some(key.as_str());
+                let kind = entry.kind();
+                let (pill_fg, pill_bg, pill_border) = kind.pill_colors();
+                let fill = if selected {
+                    chrome::colors().control
+                } else {
+                    chrome::colors().surface
+                };
+                let stroke_color = if entry.needs_attention() {
+                    chrome::colors().warning.gamma_multiply(0.55)
+                } else if selected {
+                    chrome::colors().muted.gamma_multiply(0.45)
+                } else {
+                    chrome::colors().line
+                };
+                let resp = egui::Frame::new()
+                    .fill(fill)
+                    .stroke(egui::Stroke::new(1_f32, stroke_color))
+                    .corner_radius(9)
+                    .inner_margin(egui::Margin::symmetric(11, 9))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 4.;
+                        match entry {
+                            Entry::Plan(p) => {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(&p.title)
+                                            .font(chrome::bold(ui, 13.5))
+                                            .color(chrome::colors().text),
+                                    );
+                                    chrome::trailing(ui, |ui| {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{}/{} дн.",
+                                                p.completed_days, p.target_days
+                                            ))
+                                            .font(egui::FontId::monospace(11.5))
+                                            .color(chrome::colors().muted),
+                                        );
+                                    });
+                                });
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.;
+                                    chrome::pill(ui, kind.badge(), pill_fg, pill_bg, pill_border);
+                                    ui.label(
+                                        RichText::new(&p.device)
+                                            .size(12.)
+                                            .color(chrome::colors().text),
+                                    );
+                                });
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.;
+                                    ui.label(RichText::new(p.state).size(12.).color(p.state_color));
+                                    ui.label(
+                                        RichText::new(&p.subtitle)
+                                            .size(11.5)
+                                            .color(chrome::colors().muted),
+                                    );
+                                });
+                                ui.label(
+                                    RichText::new(&p.region_badge_text)
+                                        .size(11.5)
+                                        .color(p.region_badge_color),
+                                );
+                            }
+                            Entry::Run(r) => {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(&r.title)
+                                            .font(chrome::bold(ui, 13.5))
+                                            .color(chrome::colors().text),
+                                    );
+                                    chrome::trailing(ui, |ui| {
+                                        ui.label(
+                                            RichText::new(&r.progress)
+                                                .font(egui::FontId::monospace(11.5))
+                                                .color(chrome::colors().muted),
+                                        );
+                                    });
+                                });
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.;
+                                    chrome::pill(ui, kind.badge(), pill_fg, pill_bg, pill_border);
+                                    ui.label(
+                                        RichText::new(&r.phones)
+                                            .size(12.)
+                                            .color(chrome::colors().text),
+                                    );
+                                });
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.;
+                                    ui.label(
+                                        RichText::new(&r.status).size(12.).color(r.status_color),
+                                    );
+                                    ui.label(
+                                        RichText::new(&r.subtitle)
+                                            .size(11.5)
+                                            .color(chrome::colors().muted),
+                                    );
+                                });
+                            }
+                            Entry::Schedule(s) => {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(&s.cells[0])
+                                            .font(chrome::bold(ui, 13.5))
+                                            .color(chrome::colors().text),
+                                    );
+                                    chrome::trailing(ui, |ui| {
+                                        ui.label(
+                                            RichText::new(&s.cells[3])
+                                                .font(egui::FontId::monospace(11.5))
+                                                .color(chrome::colors().muted),
+                                        );
+                                    });
+                                });
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.;
+                                    chrome::pill(
+                                        ui,
+                                        "Расписание",
+                                        chrome::colors().muted,
+                                        chrome::colors().inset,
+                                        chrome::colors().line,
+                                    );
+                                    ui.label(
+                                        RichText::new(&s.cells[1])
+                                            .size(12.)
+                                            .color(chrome::colors().text),
+                                    );
+                                });
+                                ui.label(
+                                    RichText::new(&s.cells[2])
+                                        .size(12.)
+                                        .color(chrome::colors().muted),
+                                );
+                            }
+                        }
+                    })
+                    .response
+                    .interact(egui::Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if resp.clicked() {
+                    *clicked = Some(key);
+                }
+                if idx + 1 < filtered.len() {
+                    ui.add_space(6.);
+                }
+            }
+        };
+
+        let selected_key = self.scripts_selected.clone();
+        if let Some(Entry::Schedule(s)) = selected_key
+            .as_deref()
+            .and_then(|k| filtered.iter().find(|e| e.key() == k).copied())
+        {
+            schedule_note = Some((s.note.clone(), s.cells.clone()));
+        }
+        let selected_plan_id = selected_key
+            .as_deref()
+            .and_then(|k| k.strip_prefix("plan:"))
+            .map(str::to_owned);
+        let selected_run_id = selected_key
+            .as_deref()
+            .and_then(|k| k.strip_prefix("run:"))
+            .map(str::to_owned);
+
+        let busy = self.actions.busy() || self.warmup_auto_pending.is_some();
+        let org = self.organizer.as_ref();
+        let rows = &self.rows;
+        let alias_fn = |serial: &str| org.map(|o| o.alias(serial)).unwrap_or_default();
+
+        if wide {
+            let left_w = (ui.available_width() * 0.37).clamp(280., 380.);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.;
+                ui.vertical(|ui| {
+                    ui.set_width(left_w);
+                    render_list(ui, &mut clicked_key);
+                });
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width());
+                    chrome::surface()
+                        .inner_margin(egui::Margin::same(14))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            if let Some(account_id) = selected_plan_id.as_deref() {
+                                pending_plan_action = self
+                                    .warmup_plans
+                                    .show_plan_inspector(ui, account_id, busy, rows, &alias_fn);
+                            } else if let Some(run_id) = selected_run_id.as_deref() {
+                                self.history.show_run_inspector(
+                                    ui,
+                                    run_id,
+                                    &mut self.actions,
+                                    rows,
+                                    &alias_fn,
+                                    &mut self.scripts_tab,
+                                );
+                            } else if let Some((note, cells)) = &schedule_note {
+                                ui.label(RichText::new(&cells[0]).font(chrome::bold(ui, 16.5)));
+                                ui.add_space(4.);
+                                ui.label(format!("Телефон: {}", cells[1]));
+                                ui.label(format!("Статус: {}", cells[2]));
+                                ui.label(format!("Прогресс: {}", cells[3]));
+                                if !note.is_empty() {
+                                    ui.add_space(4.);
+                                    ui.weak(note);
+                                }
+                            } else {
+                                ui.weak("Выберите скрипт слева, чтобы управлять им.");
+                            }
+                        });
+                });
+            });
+        } else if self.scripts_narrow_list || self.scripts_selected.is_none() {
+            render_list(ui, &mut clicked_key);
+        } else {
+            chrome::surface()
+                .inner_margin(egui::Margin::same(14))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    if ui.button("← Все скрипты").clicked() {
+                        self.scripts_narrow_list = true;
+                    }
+                    ui.add_space(6.);
+                    if let Some(account_id) = selected_plan_id.as_deref() {
+                        pending_plan_action = self
+                            .warmup_plans
+                            .show_plan_inspector(ui, account_id, busy, rows, &alias_fn);
+                    } else if let Some(run_id) = selected_run_id.as_deref() {
+                        self.history.show_run_inspector(
+                            ui,
+                            run_id,
+                            &mut self.actions,
+                            rows,
+                            &alias_fn,
+                            &mut self.scripts_tab,
+                        );
+                    } else if let Some((note, cells)) = &schedule_note {
+                        ui.label(RichText::new(&cells[0]).font(chrome::bold(ui, 16.5)));
+                        ui.add_space(4.);
+                        ui.label(format!("Телефон: {}", cells[1]));
+                        ui.label(format!("Статус: {}", cells[2]));
+                        ui.label(format!("Прогресс: {}", cells[3]));
+                        if !note.is_empty() {
+                            ui.add_space(4.);
+                            ui.weak(note);
+                        }
+                    }
+                });
+        }
+
+        if let Some(key) = clicked_key {
+            self.scripts_selected = Some(key);
+            self.scripts_narrow_list = false;
+        }
+        if let Some(action) = pending_plan_action {
+            self.dispatch_plan_action(ui, action);
+        }
+        ui.add_space(10.);
+        self.schedule.show(ui);
+    }
+}
+
+fn scripts_empty_state(ui: &mut egui::Ui, loading: bool) -> Option<catalog::ScenarioKind> {
+    let mut pick = None;
+    chrome::surface()
+        .inner_margin(egui::Margin::same(18))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new(if loading {
+                    "Загружаем панель управления…"
+                } else {
+                    "Панель управления скриптами"
+                })
+                .font(chrome::bold(ui, 17.)),
+            );
+            ui.add_space(2.);
+            ui.weak(
+                "Выберите режим работы — отсюда управляются все сценарии на телефонах.",
+            );
+            ui.add_space(12.);
+
+            let cards = [
+                (
+                    catalog::ScenarioKind::Scheduled,
+                    "Фоновые",
+                    "Ежедневные планы по расписанию: пауза, возобновление и контроль региона.",
+                    "Выбрать фоновый",
+                ),
+                (
+                    catalog::ScenarioKind::Continuous,
+                    "Постоянные",
+                    "Длительная непрерывная работа (например, 7 дней) с живой историей шагов в панели.",
+                    "Выбрать постоянный",
+                ),
+                (
+                    catalog::ScenarioKind::OneShot,
+                    "Кратковременные",
+                    "Разовые проверки и настройки до положительного или отрицательного результата.",
+                    "Выбрать кратковременный",
+                ),
+            ];
+            let cols = if ui.available_width() >= 680. { 3 } else { 1 };
+            let col_w = ((ui.available_width() - 10. * (cols - 1) as f32) / cols as f32).max(160.);
+            if cols == 3 {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.;
+                    for (kind, heading, desc, btn_label) in cards {
+                        let (fg, bg, border) = kind.pill_colors();
+                        egui::Frame::new()
+                            .fill(chrome::colors().inset)
+                            .stroke(egui::Stroke::new(1_f32, chrome::colors().line))
+                            .corner_radius(9)
+                            .inner_margin(egui::Margin::same(12))
+                            .show(ui, |ui| {
+                                ui.set_width(col_w - 24.);
+                                ui.set_min_height(132.);
+                                ui.spacing_mut().item_spacing.y = 6.;
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(heading)
+                                            .font(chrome::bold(ui, 14.5))
+                                            .color(chrome::colors().text),
+                                    );
+                                    chrome::trailing(ui, |ui| {
+                                        chrome::pill(ui, kind.badge(), fg, bg, border);
+                                    });
+                                });
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(desc)
+                                            .size(12.5)
+                                            .color(chrome::colors().muted),
+                                    )
+                                    .wrap(),
+                                );
+                                ui.add_space(6.);
+                                if ui
+                                    .add(
+                                        if kind == catalog::ScenarioKind::Scheduled {
+                                            chrome::primary(btn_label)
+                                        } else {
+                                            egui::Button::new(btn_label)
+                                        }
+                                        .min_size(egui::vec2(ui.available_width(), 28.)),
+                                    )
+                                    .clicked()
+                                {
+                                    pick = Some(kind);
+                                }
+                            });
+                    }
+                });
+            } else {
+                for (idx, (kind, heading, desc, btn_label)) in cards.into_iter().enumerate() {
+                    if idx > 0 {
+                        ui.add_space(8.);
+                    }
+                    let (fg, bg, border) = kind.pill_colors();
+                    egui::Frame::new()
+                        .fill(chrome::colors().inset)
+                        .stroke(egui::Stroke::new(1_f32, chrome::colors().line))
+                        .corner_radius(9)
+                        .inner_margin(egui::Margin::same(12))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.spacing_mut().item_spacing.y = 5.;
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(heading)
+                                        .font(chrome::bold(ui, 14.5))
+                                        .color(chrome::colors().text),
+                                );
+                                chrome::pill(ui, kind.badge(), fg, bg, border);
+                            });
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(desc)
+                                        .size(12.5)
+                                        .color(chrome::colors().muted),
+                                )
+                                .wrap(),
+                            );
+                            if ui
+                                .add(
+                                    if kind == catalog::ScenarioKind::Scheduled {
+                                        chrome::primary(btn_label)
+                                    } else {
+                                        egui::Button::new(btn_label)
+                                    }
+                                    .min_size(egui::vec2(0., 28.)),
+                                )
+                                .clicked()
+                            {
+                                pick = Some(kind);
+                            }
+                        });
+                }
+            }
+        });
+    pick
+}
+
+#[test]
+fn scripts_empty_state_shows_all_three_modes() {
+    let ctx = egui::Context::default();
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(960., 600.),
+        )),
+        ..Default::default()
+    };
+    let output = ctx.run(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            assert!(scripts_empty_state(ui, false).is_none());
+        });
+    });
+    let text: String = output
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::epaint::Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(text.contains("Фоновые"), "missing Фоновые in {text}");
+    assert!(text.contains("Постоянные"), "missing Постоянные in {text}");
+    assert!(
+        text.contains("Кратковременные"),
+        "missing Кратковременные in {text}"
+    );
 }
 
 #[path = "droidhub/benchmark.rs"]

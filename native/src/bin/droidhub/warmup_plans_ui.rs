@@ -57,10 +57,19 @@ struct FinishedRun {
     finished_at: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct StepEvent {
+    pub step_id: Option<String>,
+    pub status: String,
+    pub code: Option<String>,
+    pub created_at: i64,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct RunStatus {
     live: Option<LiveRun>,
     finished: Option<FinishedRun>,
+    events: Vec<StepEvent>,
 }
 
 impl RunStatus {
@@ -212,7 +221,173 @@ fn query_status(
         None
     };
 
-    Ok(RunStatus { live, finished })
+    let events = match live
+        .as_ref()
+        .map(|r| r.run_id.as_str())
+        .or_else(|| finished.as_ref().map(|r| r.run_id.as_str()))
+    {
+        Some(run_id) => load_run_events(db, run_id, Some(device_id))?,
+        None => Vec::new(),
+    };
+
+    Ok(RunStatus {
+        live,
+        finished,
+        events,
+    })
+}
+
+pub(super) fn load_run_events(
+    db: &Connection,
+    run_id: &str,
+    device_id: Option<&str>,
+) -> Result<Vec<StepEvent>, String> {
+    let err = |_| "Не удалось прочитать историю шагов.".to_owned();
+    let mut out = Vec::new();
+    if let Some(device_id) = device_id {
+        let mut stmt = db
+            .prepare(
+                "SELECT step_id, status, code, created_at
+                 FROM run_events
+                 WHERE run_id = ?1 AND device_id = ?2
+                 ORDER BY cursor ASC
+                 LIMIT 120",
+            )
+            .map_err(err)?;
+        let rows = stmt
+            .query_map(rusqlite::params![run_id, device_id], |row| {
+                Ok(StepEvent {
+                    step_id: row.get(0)?,
+                    status: row.get(1)?,
+                    code: row.get(2)?,
+                    created_at: row.get(3)?,
+                })
+            })
+            .map_err(err)?;
+        for row in rows {
+            out.push(row.map_err(err)?);
+        }
+    } else {
+        let mut stmt = db
+            .prepare(
+                "SELECT step_id, status, code, created_at
+                 FROM run_events
+                 WHERE run_id = ?1
+                 ORDER BY cursor ASC
+                 LIMIT 120",
+            )
+            .map_err(err)?;
+        let rows = stmt
+            .query_map(rusqlite::params![run_id], |row| {
+                Ok(StepEvent {
+                    step_id: row.get(0)?,
+                    status: row.get(1)?,
+                    code: row.get(2)?,
+                    created_at: row.get(3)?,
+                })
+            })
+            .map_err(err)?;
+        for row in rows {
+            out.push(row.map_err(err)?);
+        }
+    }
+    Ok(out)
+}
+
+pub(super) fn format_event_time(ts: i64) -> String {
+    if ts <= 0 {
+        return String::new();
+    }
+    let utc = if ts >= 10_000_000_000 {
+        DateTime::from_timestamp_millis(ts)
+    } else {
+        DateTime::from_timestamp(ts, 0)
+    };
+    utc.map(|t| t.with_timezone(&Local).format("%H:%M:%S").to_string())
+        .unwrap_or_default()
+}
+
+pub(super) fn render_step_timeline(
+    ui: &mut egui::Ui,
+    events: &[StepEvent],
+    id_salt: impl std::hash::Hash,
+    max_height: f32,
+) {
+    if events.is_empty() {
+        ui.weak("Шаги этого запуска ещё не записаны.");
+        return;
+    }
+    egui::ScrollArea::vertical()
+        .id_salt(id_salt)
+        .max_height(max_height)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let total = events.len();
+            for (idx, ev) in events.iter().enumerate() {
+                let (dot_text, dot_color, state_text) = match ev.status.as_str() {
+                    "succeeded" | "ok" => ("✓", chrome::colors().good, "выполнено"),
+                    "failed" | "error" => ("×", chrome::colors().error, "ошибка"),
+                    "cancelled" => ("×", chrome::colors().warning, "отменено"),
+                    "skipped" => ("–", chrome::colors().muted, "пропущено"),
+                    "running" | "started" => ("●", chrome::colors().accent, "выполняется"),
+                    "queued" => ("○", chrome::colors().muted, "в очереди"),
+                    _ => ("•", chrome::colors().muted, ev.status.as_str()),
+                };
+                let step_label = ev
+                    .step_id
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map(super::history::step_title)
+                    .unwrap_or("Этап запуска");
+                let time_str = format_event_time(ev.created_at);
+                let fill = if idx + 1 == total && ev.status == "running" {
+                    chrome::colors().control
+                } else {
+                    chrome::colors().inset
+                };
+                egui::Frame::new()
+                    .fill(fill)
+                    .corner_radius(6)
+                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(dot_text)
+                                    .font(chrome::bold(ui, 13.))
+                                    .color(dot_color),
+                            );
+                            ui.label(
+                                RichText::new(step_label)
+                                    .font(chrome::bold(ui, 13.))
+                                    .color(chrome::colors().text),
+                            );
+                            ui.label(RichText::new(state_text).size(11.5).color(dot_color));
+                            if !time_str.is_empty() {
+                                chrome::trailing(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(&time_str)
+                                            .font(egui::FontId::monospace(11.5))
+                                            .color(chrome::colors().muted),
+                                    );
+                                });
+                            }
+                        });
+                        if let Some(code) = ev.code.as_deref().filter(|c| !c.is_empty()) {
+                            let detail = super::history::explanation(code);
+                            let note_color = if ev.status == "failed" || ev.status == "error" {
+                                chrome::colors().error
+                            } else {
+                                chrome::colors().muted
+                            };
+                            ui.label(RichText::new(detail).size(12.).color(note_color));
+                        }
+                    });
+                if idx + 1 < total {
+                    ui.add_space(4.);
+                }
+            }
+        });
 }
 
 fn event_code(db: &Connection, run_id: &str, device_id: &str) -> Result<Option<String>, String> {
@@ -467,6 +642,7 @@ enum PlanConfirm {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DetailTab {
     Control,
+    Steps,
     Days,
 }
 
@@ -553,7 +729,139 @@ impl Default for WarmupPlansPanel {
     }
 }
 
+pub(super) struct PlanSummary {
+    pub account_entry_id: String,
+    pub title: String,
+    pub device: String,
+    pub state: &'static str,
+    pub subtitle: String,
+    pub completed_days: u32,
+    pub target_days: u32,
+    pub priority: u8,
+    pub is_live: bool,
+    pub is_paused: bool,
+    pub needs_attention: bool,
+    pub region_badge_text: String,
+    pub region_badge_color: egui::Color32,
+    pub state_color: egui::Color32,
+}
+
 impl WarmupPlansPanel {
+    pub(super) fn poll_and_summaries(
+        &mut self,
+        ctx: &egui::Context,
+        devices: &[Value],
+        alias: &impl Fn(&str) -> String,
+    ) -> Vec<PlanSummary> {
+        self.poll(ctx);
+        let today = Local::now().date_naive().format("%Y-%m-%d").to_string();
+        self.rows
+            .iter()
+            .enumerate()
+            .map(|(idx, row)| {
+                let plan = &row.plan;
+                let state = state_label(plan, &row.status, &today);
+                let dev = device_name(plan, devices, alias);
+                let suffix = duplicate_index(&self.rows, idx)
+                    .map(|n| format!(" #{n}"))
+                    .unwrap_or_default();
+                let region = region_label(&plan.region);
+                let device = format!("{dev}{suffix}");
+                let title = if region.is_empty() {
+                    "Прогрев Google".to_owned()
+                } else {
+                    format!("Прогрев Google · {region}")
+                };
+                let blocker = self.auto_blockers.get(&plan.account_entry_id);
+                let subtitle = if let Some(step) = live_step_text(&row.status) {
+                    format!("День {} · {step}", current_day(plan))
+                } else if let Some(reason) =
+                    blocker.filter(|_| !is_paused(plan) && !plan.pause_after)
+                {
+                    reason.clone()
+                } else if let Some(reason) = finished_reason(&row.status) {
+                    reason.to_owned()
+                } else if is_paused(plan) {
+                    "На паузе".to_owned()
+                } else if plan.pause_after {
+                    "Пауза после сеанса".to_owned()
+                } else if !today.is_empty() && plan.last_session_date == today {
+                    let next = next_session_text(plan);
+                    if next == "—" {
+                        "Сегодня выполнено".to_owned()
+                    } else {
+                        format!("Следующий: {next}")
+                    }
+                } else if !plan.auto_continue {
+                    "Запуск вручную".to_owned()
+                } else {
+                    format!("Следующий: {}", next_session_text(plan))
+                };
+                let (region_badge_text, region_badge_color) = region_badge(plan);
+                let has_blocker = blocker.is_some()
+                    && !is_paused(plan)
+                    && !plan.pause_after
+                    && row.status.live.is_none();
+                let needs_attention =
+                    (row.status.needs_attention() && row.status.live.is_none()) || has_blocker;
+                let priority = state_priority(plan, &row.status, &today, blocker.is_some());
+                let state_col = if has_blocker {
+                    chrome::colors().warning
+                } else {
+                    state_color(state)
+                };
+                PlanSummary {
+                    account_entry_id: plan.account_entry_id.clone(),
+                    title,
+                    device,
+                    state,
+                    subtitle,
+                    completed_days: plan.completed_days,
+                    target_days: plan.target_days,
+                    priority,
+                    is_live: row.status.is_live(),
+                    is_paused: is_paused(plan) || plan.pause_after,
+                    needs_attention,
+                    region_badge_text,
+                    region_badge_color,
+                    state_color: state_col,
+                }
+            })
+            .collect()
+    }
+
+    pub(super) fn panel_errors(&self) -> Vec<&str> {
+        [
+            self.load_error.as_deref(),
+            self.status_error.as_deref(),
+            self.auto_error.as_deref(),
+            self.error.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    pub(super) fn show_plan_inspector(
+        &mut self,
+        ui: &mut egui::Ui,
+        account_entry_id: &str,
+        busy: bool,
+        devices: &[Value],
+        alias: &impl Fn(&str) -> String,
+    ) -> Option<PlanAction> {
+        if self.selected.as_deref() != Some(account_entry_id) {
+            self.selected = Some(account_entry_id.to_owned());
+            self.editing_time = None;
+        }
+        let today = Local::now().date_naive().format("%Y-%m-%d").to_string();
+        let mut action = self.details_panel(ui, busy, devices, alias, &today, false);
+        if let Some(confirmed) = self.show_confirm_modal(ui.ctx()) {
+            action = Some(confirmed);
+        }
+        action
+    }
+
     pub fn new(plans_path: PathBuf, journal_path: PathBuf) -> Self {
         Self {
             plans_path,
@@ -972,32 +1280,46 @@ impl WarmupPlansPanel {
                 );
             });
         });
-        ui.add_space(4.);
-        ui.label(format!(
-            "Выполнено {} из {} {}",
-            plan.completed_days,
-            plan.target_days,
-            days_word(plan.target_days)
-        ));
-        if let Some(step) = live_step_text(&status) {
-            ui.colored_label(
-                chrome::colors().accent,
-                format!("Сейчас идёт день {} · {step}", current_day(&plan)),
-            );
-        }
+        ui.add_space(6.);
+        let frac = if plan.target_days > 0 {
+            plan.completed_days as f32 / plan.target_days as f32
+        } else {
+            0.
+        };
+        let progress_label = if let Some(step) = live_step_text(&status) {
+            format!(
+                "Выполнено {} из {} {} · Сейчас день {} ({step})",
+                plan.completed_days,
+                plan.target_days,
+                days_word(plan.target_days),
+                current_day(&plan)
+            )
+        } else {
+            format!(
+                "Выполнено {} из {} {}",
+                plan.completed_days,
+                plan.target_days,
+                days_word(plan.target_days)
+            )
+        };
+        chrome::progress_bar(ui, frac, &progress_label);
         if let Some(reason) = blocker.filter(|_| !paused && !plan.pause_after && !live) {
+            ui.add_space(4.);
             ui.colored_label(chrome::colors().warning, reason);
         }
         if let Some(reason) = finished_reason(&status).filter(|_| !live) {
+            ui.add_space(2.);
             ui.colored_label(
                 chrome::colors().warning,
                 format!("Последний сеанс: {reason}"),
             );
         }
         if !live && !ready {
+            ui.add_space(2.);
             ui.weak("Телефон сейчас не подключён по USB.");
         }
         let (reg_text, reg_color) = region_badge(&plan);
+        ui.add_space(4.);
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(reg_text).strong().color(reg_color));
             if let Some(checked) = format_timestamp(&plan.region_status.checked_at) {
@@ -1008,18 +1330,32 @@ impl WarmupPlansPanel {
             }
         });
 
-        ui.add_space(4.);
+        ui.add_space(6.);
+        let steps_label = if status.events.is_empty() {
+            "История шагов".to_owned()
+        } else {
+            format!("История шагов ({})", status.events.len())
+        };
         chrome::segmented(
             ui,
             &mut self.detail_tab,
             &[
                 (DetailTab::Control, "Управление", None),
+                (DetailTab::Steps, steps_label.as_str(), None),
                 (DetailTab::Days, "По дням", None),
             ],
         );
-        ui.add_space(4.);
+        ui.add_space(6.);
 
         match self.detail_tab {
+            DetailTab::Steps => {
+                render_step_timeline(
+                    ui,
+                    &status.events,
+                    ("warmup-steps", &plan.account_entry_id),
+                    280.,
+                );
+            }
             DetailTab::Days => {
                 if plan.history.is_empty() && plan.region_history.is_empty() {
                     ui.weak("Завершённых дней пока нет.");
