@@ -400,6 +400,7 @@ impl Actions {
         force_session: bool,
     ) {
         let super::warmup_plans_ui::PlanAction::RunDay {
+            scenario,
             account_entry_id,
             device_id,
             region,
@@ -415,24 +416,41 @@ impl Actions {
         if self.pending.is_some() {
             return;
         }
-        let params = json!({
-            "run_mode": run_mode,
-            "account_entry_id": account_entry_id,
-            "region": region,
-            "target_days": target_days,
-            "auth_route": auth_route,
-            "strict_env": strict_env,
-            "force_session": force_session,
-            "tg_notify": tg_notify,
-        });
         let bindings = json!({ device_id: transport });
-        let plan_req = json!({
-            "op": "plan",
-            "scenario": "google_warmup",
-            "version": "1.3.0",
-            "params": params,
-            "bindings": bindings,
-        });
+        let plan_req = if scenario == "instagram_warmup" {
+            json!({
+                "op": "plan",
+                "scenario": "instagram_warmup",
+                "version": "1.0.0",
+                "params": {
+                    "run_mode": run_mode,
+                    "account_entry_id": account_entry_id,
+                    "region": region,
+                    "target_days": target_days,
+                    "force_session": force_session,
+                    "tg_notify": tg_notify,
+                },
+                "bindings": bindings,
+            })
+        } else {
+            let params = json!({
+                "run_mode": run_mode,
+                "account_entry_id": account_entry_id,
+                "region": region,
+                "target_days": target_days,
+                "auth_route": auth_route,
+                "strict_env": strict_env,
+                "force_session": force_session,
+                "tg_notify": tg_notify,
+            });
+            json!({
+                "op": "plan",
+                "scenario": "google_warmup",
+                "version": "1.3.0",
+                "params": params,
+                "bindings": bindings,
+            })
+        };
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
         self.preparing = Some(plan_req.clone());

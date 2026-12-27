@@ -505,22 +505,44 @@ pub fn run(
         None,
     );
 
-    if run_mode == "continuous" && !options.force_session && is_region_nighttime(profile, now_utc) {
-        let wake_utc = next_morning_utc(profile, now_utc);
-        let wake_iso = wake_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        let wake_hhmm = wake_utc
-            .with_timezone(&chrono::Local)
-            .format("%H:%M")
-            .to_string();
-        let _ = plan_store.set_activity(
-            &options.account_entry_id,
-            &format!("Ночной сон ({}) до {wake_hhmm}", profile.code),
-            Some(&wake_iso),
-            Some("sleep"),
-            Some("Автономный ночной сон Instagram"),
-        );
-        result["status"] = json!("succeeded");
-        return result;
+    if run_mode == "continuous" && !options.force_session {
+        if is_region_nighttime(profile, now_utc) {
+            let wake_utc = next_morning_utc(profile, now_utc);
+            let wake_iso = wake_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            let wake_hhmm = wake_utc
+                .with_timezone(&chrono::Local)
+                .format("%H:%M")
+                .to_string();
+            let _ = plan_store.set_activity(
+                &options.account_entry_id,
+                &format!("Ночной сон ({}) до {wake_hhmm}", profile.code),
+                Some(&wake_iso),
+                Some("sleep"),
+                Some("Автономный ночной сон Instagram"),
+            );
+            result["status"] = json!("succeeded");
+            return result;
+        }
+        let google_peer =
+            PlanStore::new(plan_store.path().with_file_name("google_warmup_plans.json"));
+        if let Some(until) = google_peer.peer_cooldown_until(device_id, now_utc, 180) {
+            let until_iso = until.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            let until_hhmm = until
+                .with_timezone(&chrono::Local)
+                .format("%H:%M")
+                .to_string();
+            let _ = plan_store.set_activity(
+                &options.account_entry_id,
+                &format!("Пауза после Google до {until_hhmm}"),
+                Some(&until_iso),
+                Some("defer"),
+                Some(&format!(
+                    "Отложено до {until_hhmm}: только что завершил работу Google"
+                )),
+            );
+            result["status"] = json!("succeeded");
+            return result;
+        }
     }
 
     // 4. Strict zero-leak live IP check BEFORE opening Instagram

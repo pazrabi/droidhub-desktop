@@ -669,6 +669,24 @@ impl PlanStore {
         &self.path
     }
 
+    /// Returns the earliest UTC time when `device_id` may start a warmup wave
+    /// after any active plan in a peer store finished within `cooldown_secs`.
+    pub fn peer_cooldown_until(
+        &self,
+        device_id: &str,
+        now_utc: DateTime<Utc>,
+        cooldown_secs: i64,
+    ) -> Option<DateTime<Utc>> {
+        let plans = self.unfinished().ok()?;
+        plans
+            .into_iter()
+            .filter(|p| p.device_id == device_id)
+            .filter_map(|p| parse_rfc3339_utc(&p.last_session_at))
+            .map(|last| last + Duration::seconds(cooldown_secs))
+            .filter(|until| *until > now_utc)
+            .max()
+    }
+
     fn read_all(&self) -> Result<BTreeMap<String, PlanRecord>, PlanError> {
         let raw = match std::fs::read_to_string(&self.path) {
             Ok(raw) => raw,

@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum PlanAction {
     RunDay {
+        scenario: String,
         account_entry_id: String,
         device_id: String,
         region: String,
@@ -521,12 +522,15 @@ fn device_is_ready(device_id: &str, devices: &[Value]) -> bool {
 }
 
 fn duplicate_index(rows: &[PlanRow], row_index: usize) -> Option<usize> {
+    let target_scenario = rows[row_index].scenario;
     let target = &rows[row_index].plan;
     let mut same: Vec<usize> = rows
         .iter()
         .enumerate()
         .filter(|(_, other)| {
-            other.plan.device_id == target.device_id && other.plan.region == target.region
+            other.scenario == target_scenario
+                && other.plan.device_id == target.device_id
+                && other.plan.region == target.region
         })
         .map(|(i, _)| i)
         .collect();
@@ -539,7 +543,16 @@ fn duplicate_index(rows: &[PlanRow], row_index: usize) -> Option<usize> {
     }
 }
 
+fn scenario_title(scenario: &str) -> &'static str {
+    if scenario == "instagram_warmup" {
+        "Прогрев Instagram"
+    } else {
+        "Прогрев Google"
+    }
+}
+
 struct PlanRow {
+    scenario: &'static str,
     plan: PlanRecord,
     status: RunStatus,
 }
@@ -551,6 +564,7 @@ enum PlanConfirm {
         device: String,
     },
     End {
+        scenario: &'static str,
         expected: PlanRecord,
         device: String,
     },
@@ -648,6 +662,11 @@ fn next_label(plan: &PlanRecord, now: DateTime<Local>) -> String {
             }
             if plan.current_activity.starts_with("Ночной сон (") {
                 return format!("Ночной сон ({}) до {hhmm}", plan.region);
+            }
+            if let Some(prefix) = plan.current_activity.split(" до ").next() {
+                if prefix.starts_with("Пауза после ") {
+                    return format!("{prefix} до {hhmm}");
+                }
             }
             if plan.current_activity.trim().is_empty() {
                 if at <= now {
@@ -762,7 +781,7 @@ impl WarmupPlansPanel {
                         },
                     )
                 };
-                let mut title = "Прогрев Google".to_owned();
+                let mut title = scenario_title(row.scenario).to_owned();
                 if !plan.region.is_empty() {
                     title.push_str(&format!("  ·  {}", plan.region));
                 }
@@ -809,11 +828,11 @@ impl WarmupPlansPanel {
             Action::Days => DetailTab::Days,
             _ => DetailTab::Control,
         };
-        let Some(plan) = self
+        let Some((scenario, plan)) = self
             .rows
             .iter()
             .find(|r| r.plan.account_entry_id == id)
-            .map(|row| &row.plan)
+            .map(|row| (row.scenario, &row.plan))
         else {
             return;
         };
@@ -822,7 +841,7 @@ impl WarmupPlansPanel {
                 self.editing_time = Some((id.into(), initial_time(plan), None));
             }
             Action::Resume if is_paused(plan) || plan.pause_after => {
-                match PlanStore::new(&self.plans_path).apply_change(
+                match PlanStore::new(self.plan_store_path(scenario)).apply_change(
                     plan,
                     PlanChange::Pause {
                         paused: false,
@@ -888,42 +907,74 @@ impl WarmupPlansPanel {
         }
     }
 
+    fn plan_store_path(&self, scenario: &str) -> PathBuf {
+        if scenario == "instagram_warmup" {
+            self.plans_path
+                .with_file_name("instagram_warmup_plans.json")
+        } else {
+            self.plans_path.clone()
+        }
+    }
+
     pub fn refresh(&mut self) {
-        let store = PlanStore::new(&self.plans_path);
-        let active = match store.unfinished() {
-            Ok(plans) => {
-                self.load_error = None;
-                plans
+        let mut combined: Vec<PlanRow> = Vec::new();
+        let mut first_load_err = None;
+        let mut first_status_err = None;
+        for (scenario, path) in [
+            ("google_warmup", self.plans_path.clone()),
+            (
+                "instagram_warmup",
+                self.plans_path
+                    .with_file_name("instagram_warmup_plans.json"),
+            ),
+        ] {
+            let active = match PlanStore::new(&path).unfinished() {
+                Ok(plans) => plans,
+                Err(message) => {
+                    if first_load_err.is_none() {
+                        first_load_err = Some(message);
+                    }
+                    continue;
+                }
+            };
+            if active.is_empty() {
+                continue;
             }
-            Err(message) => {
+            let statuses = match read_statuses_for_scenario(&self.journal_path, scenario, &active) {
+                Ok(statuses) => statuses,
+                Err(message) => {
+                    if first_status_err.is_none() {
+                        first_status_err = Some(message);
+                    }
+                    vec![RunStatus::default(); active.len()]
+                }
+            };
+            for (plan, status) in active.into_iter().zip(statuses) {
+                combined.push(PlanRow {
+                    scenario,
+                    plan,
+                    status,
+                });
+            }
+        }
+        if let Some(message) = first_load_err {
+            if combined.is_empty() {
                 self.rows.clear();
                 self.selected = None;
                 self.confirm = None;
                 self.editing_time = None;
-                self.load_error = Some(message);
+            }
+            self.load_error = Some(message);
+            if combined.is_empty() {
                 return;
             }
-        };
-        let plans = active;
-
-        let statuses = match read_statuses(&self.journal_path, &plans) {
-            Ok(statuses) => {
-                self.status_error = None;
-                statuses
-            }
-            Err(message) => {
-                self.status_error = Some(message);
-                vec![RunStatus::default(); plans.len()]
-            }
-        };
+        } else {
+            self.load_error = None;
+        }
+        self.status_error = first_status_err;
 
         let today = Local::now().date_naive().format("%Y-%m-%d").to_string();
-        let mut rows: Vec<PlanRow> = plans
-            .into_iter()
-            .zip(statuses)
-            .map(|(plan, status)| PlanRow { plan, status })
-            .collect();
-        rows.sort_by(|a, b| {
+        combined.sort_by(|a, b| {
             let pa = state_priority(
                 &a.plan,
                 &a.status,
@@ -938,9 +989,10 @@ impl WarmupPlansPanel {
             );
             pa.cmp(&pb)
                 .then_with(|| a.plan.device_id.cmp(&b.plan.device_id))
+                .then_with(|| a.scenario.cmp(b.scenario))
                 .then_with(|| a.plan.account_entry_id.cmp(&b.plan.account_entry_id))
         });
-        self.rows = rows;
+        self.rows = combined;
         if let Some(selected) = &self.selected {
             if !self
                 .rows
@@ -1022,6 +1074,7 @@ impl WarmupPlansPanel {
             return None;
         };
 
+        let scenario = self.rows[row_index].scenario;
         let plan = self.rows[row_index].plan.clone();
         let status = self.rows[row_index].status.clone();
         let suffix = duplicate_index(&self.rows, row_index)
@@ -1036,20 +1089,32 @@ impl WarmupPlansPanel {
         let live_id = status.live_run_id().map(str::to_owned);
         let mut action = None;
 
-        let (reg_text, reg_color) = region_badge(&plan);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(reg_text).color(reg_color));
+        if scenario == "google_warmup" {
+            let (reg_text, reg_color) = region_badge(&plan);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(reg_text).color(reg_color));
+                let country = region_label(&plan.region);
+                if !country.is_empty() && country != plan.region {
+                    ui.weak(country);
+                }
+                if let Some(checked) = format_timestamp(&plan.region_status.checked_at) {
+                    ui.weak(format!("проверен {checked}"));
+                }
+                if !plan.region_status.appeal_note.is_empty() {
+                    ui.weak(format!("· {}", plan.region_status.appeal_note));
+                }
+            });
+        } else {
             let country = region_label(&plan.region);
-            if !country.is_empty() && country != plan.region {
-                ui.weak(country);
-            }
-            if let Some(checked) = format_timestamp(&plan.region_status.checked_at) {
-                ui.weak(format!("проверен {checked}"));
-            }
-            if !plan.region_status.appeal_note.is_empty() {
-                ui.weak(format!("· {}", plan.region_status.appeal_note));
-            }
-        });
+            ui.weak(format!(
+                "Instagram · {}",
+                if country.is_empty() {
+                    plan.region.as_str()
+                } else {
+                    country
+                }
+            ));
+        }
 
         ui.add_space(6.);
         if live {
@@ -1065,7 +1130,7 @@ impl WarmupPlansPanel {
                     ("Пауза после сеанса", true, true)
                 };
                 if ui.button(label).clicked() {
-                    match PlanStore::new(&self.plans_path).apply_change(
+                    match PlanStore::new(self.plan_store_path(scenario)).apply_change(
                         &plan,
                         PlanChange::Pause {
                             paused: target_paused,
@@ -1173,6 +1238,7 @@ impl WarmupPlansPanel {
                     }
                 });
 
+                let store_path = self.plan_store_path(scenario);
                 if let Some((edit_id, draft, err)) = self.editing_time.as_mut() {
                     if edit_id == &plan.account_entry_id {
                         let mut close_edit = false;
@@ -1200,7 +1266,7 @@ impl WarmupPlansPanel {
                             ui.colored_label(chrome::colors().error, message);
                         }
                         if let Some(time) = save_time {
-                            match PlanStore::new(&self.plans_path)
+                            match PlanStore::new(&store_path)
                                 .apply_change(&plan, PlanChange::DailyTime(time))
                             {
                                 Ok(()) => {
@@ -1233,6 +1299,7 @@ impl WarmupPlansPanel {
                             .clicked()
                     {
                         action = Some(PlanAction::RunDay {
+                            scenario: scenario.to_owned(),
                             account_entry_id: plan.account_entry_id.clone(),
                             device_id: plan.device_id.clone(),
                             region: plan.region.clone(),
@@ -1251,7 +1318,7 @@ impl WarmupPlansPanel {
                             ("Пауза", true)
                         };
                         if ui.button(label).clicked() {
-                            match PlanStore::new(&self.plans_path).apply_change(
+                            match PlanStore::new(self.plan_store_path(scenario)).apply_change(
                                 &plan,
                                 PlanChange::Pause {
                                     paused: target_paused,
@@ -1267,6 +1334,7 @@ impl WarmupPlansPanel {
                         }
                         if ui.button("Завершить план…").clicked() {
                             self.confirm = Some(PlanConfirm::End {
+                                scenario,
                                 expected: plan.clone(),
                                 device: heading.clone(),
                             });
@@ -1274,6 +1342,7 @@ impl WarmupPlansPanel {
                     }
 
                     if !live
+                        && scenario == "google_warmup"
                         && ui
                             .add_enabled(!busy && ready, egui::Button::new("Проверить регион"))
                             .clicked()
@@ -1332,7 +1401,9 @@ impl WarmupPlansPanel {
                 "Остановить сеанс",
                 true,
             ),
-            PlanConfirm::End { expected, device } => (
+            PlanConfirm::End {
+                expected, device, ..
+            } => (
                 "Завершить план прогрева?",
                 format!(
                     "Телефон: {device}\nПрогресс: {} из {} {}. Будущие автоматические запуски отменятся.",
@@ -1382,8 +1453,12 @@ impl WarmupPlansPanel {
                         self.set_error("Состояние сеанса изменилось. Проверьте план.");
                         self.refresh();
                     }
-                } else if let PlanConfirm::End { expected, .. } = confirm {
-                    match PlanStore::new(&self.plans_path).apply_change(&expected, PlanChange::End)
+                } else if let PlanConfirm::End {
+                    scenario, expected, ..
+                } = confirm
+                {
+                    match PlanStore::new(self.plan_store_path(scenario))
+                        .apply_change(&expected, PlanChange::End)
                     {
                         Ok(()) => {
                             self.set_error("");
@@ -1903,6 +1978,7 @@ mod tests {
         assert!(store.apply_change(&plan_a, PlanChange::End).is_err());
 
         panel.confirm = Some(PlanConfirm::End {
+            scenario: "google_warmup",
             expected: plan_a,
             device: "Телефон USB1".to_owned(),
         });
@@ -1916,6 +1992,65 @@ mod tests {
         assert!(!panel.panel_errors().is_empty());
 
         let _ = PointerButton::Primary;
+    }
+
+    #[test]
+    fn active_panel_shows_instagram_plan_alongside_google_during_pause() {
+        let dir = tempfile::tempdir().unwrap();
+        let g_path = dir.path().join("google_warmup_plans.json");
+        let ig_path = dir.path().join("instagram_warmup_plans.json");
+        let g_store = PlanStore::new(&g_path);
+        let ig_store = PlanStore::new(&ig_path);
+        let g_acc = "11111111111111111111111111111111";
+        let ig_acc = "22222222222222222222222222222222";
+        g_store
+            .prepare_session_with_mode(
+                g_acc,
+                "USB1",
+                "DE",
+                15,
+                "android_settings",
+                true,
+                true,
+                true,
+                false,
+                "continuous",
+                Some("2026-12-27"),
+            )
+            .unwrap();
+        ig_store
+            .prepare_session_with_mode(
+                ig_acc,
+                "USB1",
+                "DE",
+                15,
+                "app",
+                false,
+                true,
+                true,
+                false,
+                "continuous",
+                Some("2026-12-27"),
+            )
+            .unwrap();
+        ig_store
+            .set_activity(
+                ig_acc,
+                "Пауза отдыха до 16:09 (DE)",
+                Some("2026-12-27T12:09:24Z"),
+                Some("wave"),
+                Some("Волна 1/2"),
+            )
+            .unwrap();
+        let mut panel = WarmupPlansPanel::new(g_path, dir.path().join("missing.sqlite3"));
+        panel.refresh();
+        assert_eq!(panel.rows.len(), 2);
+        let tasks = panel.poll_and_summaries(&egui::Context::default(), &[], &|s| s.to_owned());
+        let titles: Vec<&str> = tasks.iter().map(|t| t.title.as_str()).collect();
+        assert!(titles.iter().any(|t| t.starts_with("Прогрев Google")));
+        assert!(titles.iter().any(|t| t.starts_with("Прогрев Instagram")));
+        // Different platforms on the same device should not be numbered #1/#2.
+        assert!(titles.iter().all(|t| !t.contains('#')));
     }
 
     #[test]

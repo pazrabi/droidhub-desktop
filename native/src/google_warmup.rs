@@ -3434,6 +3434,28 @@ pub fn run(
             recorder.result["status"] = json!("succeeded");
             return recorder.finish();
         }
+        let ig_peer = PlanStore::new(
+            plan_store
+                .path()
+                .with_file_name("instagram_warmup_plans.json"),
+        );
+        if let Some(until) = ig_peer.peer_cooldown_until(device_id, now_utc, 180) {
+            let until_iso = until.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            let until_hhmm = format_region_time(profile, until);
+            let activity = format!("Пауза после Instagram до {until_hhmm}");
+            let _ = plan_store.set_activity(
+                &options.account_entry_id,
+                &activity,
+                Some(&until_iso),
+                Some("defer"),
+                Some(&format!(
+                    "Отложено до {until_hhmm}: только что завершил работу Instagram"
+                )),
+            );
+            recorder.record(STEP_WARMUP, true, None);
+            recorder.result["status"] = json!("succeeded");
+            return recorder.finish();
+        }
     }
     let minutes_goal = match options.session_minutes {
         Some(minutes) => minutes.clamp(1, 60),
@@ -3445,7 +3467,16 @@ pub fn run(
     if recorder
         .evaluate(STEP_NETWORK_PREFLIGHT, || {
             // Always perform a fresh live exit-IP check before opening any Google surface.
-            device.check_network(profile.code, 0)
+            // Retry once on transient TIMEOUT/NETWORK_UNVERIFIED (never on country mismatch).
+            match device.check_network(profile.code, 0) {
+                Err("TIMEOUT" | "NETWORK_UNVERIFIED") if !cancelled() => {
+                    if !safe_sleep(env, 2.0, cancelled) {
+                        return Err("CANCELLED");
+                    }
+                    device.check_network(profile.code, 0)
+                }
+                other => other,
+            }
         })
         .is_none()
     {
