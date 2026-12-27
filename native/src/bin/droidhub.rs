@@ -407,7 +407,13 @@ impl Park {
 fn is_transient_warmup_error(code: Option<&str>) -> bool {
     matches!(
         code,
-        Some("NETWORK_UNVERIFIED" | "NETWORK_COUNTRY_MISMATCH" | "PROBE_FAILED" | "UI_DUMP_FAILED")
+        Some(
+            "NETWORK_UNVERIFIED"
+                | "NETWORK_COUNTRY_MISMATCH"
+                | "PROBE_FAILED"
+                | "UI_DUMP_FAILED"
+                | "TIMEOUT"
+        )
     )
 }
 
@@ -1074,6 +1080,12 @@ fn telegram_status_line_labels_platform_and_omits_google_region_for_instagram() 
     assert!(g_line.contains("Google DE") && g_line.contains("регион"));
     let ig_line = format_tg_status_line("Instagram", &plan, false);
     assert!(ig_line.contains("Instagram DE") && !ig_line.contains("регион"));
+}
+
+#[test]
+fn timeout_is_retried_as_transient_warmup_error() {
+    assert!(is_transient_warmup_error(Some("TIMEOUT")));
+    assert!(!is_transient_warmup_error(Some("IG_CHECKPOINT_REQUIRED")));
 }
 
 impl eframe::App for Park {

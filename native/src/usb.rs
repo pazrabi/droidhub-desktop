@@ -136,7 +136,12 @@ impl<'a> Device<'a> {
             }
             _ => return Err(FAILED),
         };
-        self.execute(&service, step == "frame", session)
+        let timeout_secs = if matches!(step, "public_ip" | "public_ip_proxy") {
+            20
+        } else {
+            5
+        };
+        self.execute_timeout(&service, step == "frame", session, timeout_secs)
     }
     #[cfg(feature = "eframe")]
     pub(crate) fn settings_visible(&self, session: &Session) -> Probe<()> {
