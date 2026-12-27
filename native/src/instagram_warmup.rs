@@ -91,10 +91,12 @@ const TWO_FA_KEYWORDS: &[&str] = &[
 ];
 
 const LIKE_BUTTON_LABELS: &[&str] = &["Like", "Нравится", "Gefällt mir", "J'aime", "Vind ik leuk"];
+const SAVE_BUTTON_LABELS: &[&str] = &["Save", "Сохранить", "Speichern", "Enregistrer", "Opslaan"];
 const REELS_TAB_LABELS: &[&str] = &["Reels", "Видео Reels"];
 const SEARCH_TAB_LABELS: &[&str] = &[
     "Search and explore",
     "Поиск и интересное",
+    "Suchen und Entdecken",
     "Suchen und entdecken",
 ];
 const HOME_TAB_LABELS: &[&str] = &["Home", "Главная", "Startseite"];
@@ -107,6 +109,7 @@ pub struct IgDayRule {
     pub watch_reels: bool,
     pub visit_explore: bool,
     pub max_likes_per_wave: u32,
+    pub max_saves_per_wave: u32,
 }
 
 /// Scales warmup intensity naturally from day 1 through day 30+.
@@ -119,6 +122,7 @@ pub fn ig_day_rule(day: u32) -> IgDayRule {
             watch_reels: day >= 2,
             visit_explore: false,
             max_likes_per_wave: 0,
+            max_saves_per_wave: 0,
         },
         3..=5 => IgDayRule {
             phase: "reels_and_explore",
@@ -127,6 +131,7 @@ pub fn ig_day_rule(day: u32) -> IgDayRule {
             watch_reels: true,
             visit_explore: true,
             max_likes_per_wave: 2,
+            max_saves_per_wave: 0,
         },
         6..=14 => IgDayRule {
             phase: "active_social",
@@ -135,6 +140,7 @@ pub fn ig_day_rule(day: u32) -> IgDayRule {
             watch_reels: true,
             visit_explore: true,
             max_likes_per_wave: 3,
+            max_saves_per_wave: 1,
         },
         _ => IgDayRule {
             phase: "mature",
@@ -143,6 +149,7 @@ pub fn ig_day_rule(day: u32) -> IgDayRule {
             watch_reels: true,
             visit_explore: true,
             max_likes_per_wave: 4,
+            max_saves_per_wave: 2,
         },
     }
 }
@@ -743,6 +750,7 @@ pub fn run(
         .clamp(1, 30);
     let deadline = env.now_secs() + f64::from(mins) * 60.0;
     let mut likes_done = 0u32;
+    let mut saves_done = 0u32;
 
     // Home feed browse
     if let Some((hx, hy)) = find_action_button(&xml, HOME_TAB_LABELS) {
@@ -810,6 +818,15 @@ pub fn run(
                         if device.input_tap(lx, ly).is_ok() {
                             likes_done += 1;
                             let _ = env.sleep(0.8, cancelled);
+                        }
+                    }
+                }
+                if saves_done < rule.max_saves_per_wave && rand_u32(10) == 0 {
+                    let rxml = dump_ui_xml(device);
+                    if let Some((sx, sy)) = find_action_button(&rxml, SAVE_BUTTON_LABELS) {
+                        if device.input_tap(sx, sy).is_ok() {
+                            saves_done += 1;
+                            let _ = env.sleep(0.7, cancelled);
                         }
                     }
                 }
@@ -885,7 +902,7 @@ pub fn run(
         )
     };
     let note = format!(
-        "Instagram волна {cur_waves}/{} (день {current_day}, лайков: {likes_done})",
+        "Instagram волна {cur_waves}/{} (день {current_day}, лайков: {likes_done}, сохранений: {saves_done})",
         rule.target_waves
     );
     let saved = plan_store.record_wave_progress(

@@ -400,6 +400,7 @@ const SAFE_CONSENT_BUTTONS: &[&str] = &[
     "Accept all",
     "Принять все",
     "Alle akzeptieren",
+    "Alle Cookies erlauben",
     "Tout accepter",
     "Alles accepteren",
     "Zaakceptuj wszystko",
