@@ -112,8 +112,8 @@ impl<'a> Device<'a> {
             "vpn_owner" => "exec:dumpsys vpn_management".into(),
             "public_ip" => concat!(
                 "exec:curl -q -fsS --max-time 6 --max-filesize 16384 https://api.country.is 2>/dev/null",
-                " || (printf 'GET /json/?fields=status,country,countryCode,city,isp,query HTTP/1.1\\r\\nHost: ip-api.com\\r\\nConnection: close\\r\\n\\r\\n'; sleep 1) | timeout 8 toybox nc -w 5 208.95.112.1 80 2>/dev/null",
-                " || (printf 'GET /json/?fields=status,country,countryCode,city,isp,query HTTP/1.1\\r\\nHost: ip-api.com\\r\\nConnection: close\\r\\n\\r\\n'; sleep 1) | timeout 8 toybox nc -w 5 ip-api.com 80 2>/dev/null"
+                " || (printf 'GET /json/?fields=status,country,countryCode,city,isp,query HTTP/1.1\\r\\nHost: ip-api.com\\r\\nConnection: close\\r\\n\\r\\n'; sleep 4) | timeout 8 toybox nc -w 5 208.95.112.1 80 2>/dev/null",
+                " || (printf 'GET /json/?fields=status,country,countryCode,city,isp,query HTTP/1.1\\r\\nHost: ip-api.com\\r\\nConnection: close\\r\\n\\r\\n'; sleep 4) | timeout 8 toybox nc -w 5 ip-api.com 80 2>/dev/null"
             ).into(),
             #[cfg(feature = "eframe")]
             "public_ip_proxy" => {

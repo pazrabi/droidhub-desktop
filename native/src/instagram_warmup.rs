@@ -305,7 +305,7 @@ fn guard_network_strict(
     loop {
         match device.check_network(region, max_age_secs) {
             Ok(()) => return Ok(()),
-            Err("TIMEOUT") if attempt == 0 && !cancelled() => {
+            Err("TIMEOUT" | "NETWORK_UNVERIFIED") if attempt == 0 && !cancelled() => {
                 attempt += 1;
                 if !env.sleep(2.0, cancelled) {
                     return Err("CANCELLED");
