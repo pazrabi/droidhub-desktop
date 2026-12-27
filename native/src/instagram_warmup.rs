@@ -7,10 +7,12 @@
 //! region's timezone, and clean RAM release via `restart_app` after each wave.
 
 use crate::google_warmup::{
-    is_region_nighttime, next_morning_utc, next_wave_time_utc, region_profile, AccountCredentials,
-    WarmupDevice, WarmupEnv,
+    is_region_nighttime, next_morning_utc, next_wave_time_utc_smart, region_profile,
+    AccountCredentials, WarmupDevice, WarmupEnv,
 };
-use crate::google_warmup_store::{normalize_run_mode, region_today_str, PlanError, PlanStore};
+use crate::google_warmup_store::{
+    daily_target_waves, normalize_run_mode, region_today_str, PlanError, PlanStore,
+};
 use crate::script_tools::{
     check_package, dismiss_consent_and_popups, human_scroll_and_read, preflight_health,
     restart_app, screen_wake_safe, storage_janitor, totp_code, ToolContext, ToolHost,
@@ -927,13 +929,17 @@ pub fn run(
 
     // 10. Persist wave progress & next autonomous wave / nighttime sleep
     let existing = plan_store.get(&options.account_entry_id).ok().flatten();
+    let target_waves =
+        daily_target_waves(&options.account_entry_id, &region_today, current_day, true);
     let cur_waves = existing
         .as_ref()
         .filter(|p| p.waves_date == region_today)
         .map_or(0, |p| p.waves_today)
         + 1;
-    let day_done = cur_waves >= rule.target_waves;
-    let (next_utc, is_sleep) = next_wave_time_utc(profile, chrono::Utc::now(), day_done);
+    let day_done = cur_waves >= target_waves;
+    let remaining_waves = target_waves.saturating_sub(cur_waves);
+    let (next_utc, is_sleep) =
+        next_wave_time_utc_smart(profile, chrono::Utc::now(), day_done, remaining_waves);
     let next_iso = next_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let next_local_hhmm = next_utc
         .with_timezone(&chrono::Local)
@@ -947,8 +953,7 @@ pub fn run(
         format!("Пауза отдыха до {next_local_hhmm}")
     };
     let note = format!(
-        "Instagram волна {cur_waves}/{} (день {current_day}, лайков: {likes_done}, сохранений: {saves_done})",
-        rule.target_waves
+        "Instagram волна {cur_waves}/{target_waves} (день {current_day}, лайков: {likes_done}, сохранений: {saves_done})"
     );
     let saved = plan_store.record_wave_progress(
         &options.account_entry_id,
@@ -957,7 +962,7 @@ pub fn run(
         days_goal,
         current_day,
         rule.phase,
-        rule.target_waves,
+        target_waves,
         &next_iso,
         &activity,
         &note,

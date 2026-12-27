@@ -346,6 +346,33 @@ pub fn target_waves_for_day(day: u32, _target_days: u32) -> u32 {
     }
 }
 
+/// Returns a deterministic-per-day randomized wave target for natural human pacing.
+/// Stable across waves of the same day/account, varies across days and accounts.
+pub fn daily_target_waves(account_entry_id: &str, date: &str, day: u32, is_instagram: bool) -> u32 {
+    use sha2::{Digest, Sha256};
+    let (min_w, max_w) = if is_instagram {
+        match day {
+            0..=2 => (2u32, 4u32),
+            3..=5 => (3u32, 5u32),
+            _ => (3u32, 6u32),
+        }
+    } else {
+        match day {
+            0..=1 => (2u32, 4u32),
+            2..=3 => (3u32, 5u32),
+            _ => (3u32, 6u32),
+        }
+    };
+    let mut hasher = Sha256::new();
+    hasher.update(account_entry_id.as_bytes());
+    hasher.update(b":");
+    hasher.update(date.as_bytes());
+    hasher.update(if is_instagram { b":ig" } else { b":gg" });
+    let digest = hasher.finalize();
+    let sample = u32::from_le_bytes([digest[0], digest[1], digest[2], digest[3]]);
+    min_w + (sample % (max_w - min_w + 1))
+}
+
 /// Returns today's YYYY-MM-DD date in the target region's timezone (falling back to local).
 pub fn region_today_str(timezone: &str, now_utc: DateTime<Utc>) -> String {
     if let Ok(tz) = timezone.parse::<chrono_tz::Tz>() {
@@ -2375,5 +2402,26 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(store.get(id).unwrap().unwrap().action_log.len(), 40);
+    }
+
+    #[test]
+    fn daily_target_waves_is_deterministic_per_day_and_varies_across_days() {
+        let acc = "0123456789abcdef0123456789abcdef";
+        assert_eq!(
+            daily_target_waves(acc, "2026-12-27", 1, false),
+            daily_target_waves(acc, "2026-12-27", 1, false)
+        );
+        let mut seen = std::collections::BTreeSet::new();
+        for day in 1..=20 {
+            let date = format!("2026-12-{day:02}");
+            let g = daily_target_waves(acc, &date, 5, false);
+            let ig = daily_target_waves(acc, &date, 7, true);
+            assert!((3..=6).contains(&g), "google day 5 got {g}");
+            assert!((3..=6).contains(&ig), "ig day 7 got {ig}");
+            seen.insert(g);
+        }
+        assert!(seen.len() >= 2, "expected day-to-day wave count variation");
+        assert!((2..=4).contains(&daily_target_waves(acc, "2026-12-27", 1, false)));
+        assert!((2..=4).contains(&daily_target_waves(acc, "2026-12-27", 2, true)));
     }
 }

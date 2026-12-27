@@ -791,10 +791,42 @@ pub fn next_wave_time_utc(
     now_utc: chrono::DateTime<chrono::Utc>,
     day_done: bool,
 ) -> (chrono::DateTime<chrono::Utc>, bool) {
-    if day_done || is_region_nighttime(profile, now_utc) {
+    next_wave_time_utc_smart(profile, now_utc, day_done, u32::from(!day_done))
+}
+
+/// Spreads remaining waves naturally across the target region's waking window
+/// (until ~22:45 local time) with randomized pauses clamped to 40–240 minutes.
+pub fn next_wave_time_utc_smart(
+    profile: &RegionProfile,
+    now_utc: chrono::DateTime<chrono::Utc>,
+    day_done: bool,
+    remaining_waves: u32,
+) -> (chrono::DateTime<chrono::Utc>, bool) {
+    use chrono::TimeZone;
+    if day_done || remaining_waves == 0 || is_region_nighttime(profile, now_utc) {
         return (next_morning_utc(profile, now_utc), true);
     }
-    let rest_mins = i64::from(rand_range(25, 75));
+    let Ok(tz) = profile.timezone.parse::<chrono_tz::Tz>() else {
+        let rest_mins = i64::from(rand_range(60, 180));
+        return (now_utc + chrono::Duration::minutes(rest_mins), false);
+    };
+    let local = now_utc.with_timezone(&tz);
+    let end_naive = local
+        .date_naive()
+        .and_hms_opt(22, 45, 0)
+        .unwrap_or_else(|| local.naive_local());
+    let end_utc = tz
+        .from_local_datetime(&end_naive)
+        .earliest()
+        .map_or(now_utc, |dt| dt.with_timezone(&chrono::Utc));
+    let waking_left_mins = (end_utc - now_utc).num_minutes();
+    if waking_left_mins <= 40 {
+        return (next_morning_utc(profile, now_utc), true);
+    }
+    let avg_gap = (waking_left_mins / (i64::from(remaining_waves) + 1)).clamp(40, 220);
+    let low = ((avg_gap as f64) * 0.65).round() as u32;
+    let high = ((avg_gap as f64) * 1.35).round() as u32;
+    let rest_mins = i64::from(rand_range(low.clamp(40, 220), high.clamp(45, 240)));
     let candidate = now_utc + chrono::Duration::minutes(rest_mins);
     if is_region_nighttime(profile, candidate) {
         return (next_morning_utc(profile, candidate), true);
@@ -3039,15 +3071,21 @@ fn perform_heavy_day_warmup(
     let is_continuous = params.run_mode == "continuous";
     let (saved_plan, day_completed) = if is_continuous {
         let now_utc = chrono::Utc::now();
-        let target_waves =
-            crate::google_warmup_store::target_waves_for_day(params.current_day, params.days_goal);
+        let target_waves = crate::google_warmup_store::daily_target_waves(
+            params.account_entry_id,
+            &today_str,
+            params.current_day,
+            false,
+        );
         let cur_waves = existing_plan
             .as_ref()
             .filter(|p| p.waves_date == today_str)
             .map_or(0, |p| p.waves_today)
             + 1;
         let will_complete_day = cur_waves >= target_waves;
-        let (next_utc, is_sleep) = next_wave_time_utc(profile, now_utc, will_complete_day);
+        let remaining_waves = target_waves.saturating_sub(cur_waves);
+        let (next_utc, is_sleep) =
+            next_wave_time_utc_smart(profile, now_utc, will_complete_day, remaining_waves);
         let next_iso = next_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         let wake_hhmm = format_region_time(profile, next_utc);
         let next_activity = if will_complete_day && !is_region_nighttime(profile, now_utc) {
@@ -4795,7 +4833,14 @@ mod tests {
         let (rest_next, rest_sleep) = next_wave_time_utc(de, noon, false);
         assert!(!rest_sleep);
         assert!(rest_next > noon);
-        assert!(rest_next - noon <= chrono::Duration::minutes(75));
+        assert!(rest_next - noon >= chrono::Duration::minutes(40));
+        assert!(rest_next - noon <= chrono::Duration::minutes(240));
+
+        // Multiple remaining waves pack tighter across the waking window.
+        let (many_next, many_sleep) = next_wave_time_utc_smart(de, noon, false, 4);
+        assert!(!many_sleep);
+        assert!(many_next - noon >= chrono::Duration::minutes(40));
+        assert!(many_next - noon <= chrono::Duration::minutes(200));
 
         // When day quota is done, always sleep until next morning.
         let (done_next, done_sleep) = next_wave_time_utc(de, noon, true);
