@@ -3050,10 +3050,12 @@ fn perform_heavy_day_warmup(
         let (next_utc, is_sleep) = next_wave_time_utc(profile, now_utc, will_complete_day);
         let next_iso = next_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         let wake_hhmm = format_region_time(profile, next_utc);
-        let next_activity = if is_sleep {
-            format!("Ночной сон ({}) до {wake_hhmm}", profile.code)
+        let next_activity = if will_complete_day && !is_region_nighttime(profile, now_utc) {
+            format!("День завершён · завтра в {wake_hhmm}")
+        } else if is_sleep {
+            format!("Ночной сон до {wake_hhmm}")
         } else {
-            format!("Пауза отдыха до {wake_hhmm} ({})", profile.code)
+            format!("Пауза отдыха до {wake_hhmm}")
         };
         let action_text = if will_complete_day {
             format!(
@@ -3419,16 +3421,13 @@ pub fn run(
             let wake_utc = next_morning_utc(profile, now_utc);
             let wake_iso = wake_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
             let wake_hhmm = format_region_time(profile, wake_utc);
-            let activity = format!("Ночной сон ({}) до {wake_hhmm}", profile.code);
+            let activity = format!("Ночной сон до {wake_hhmm}");
             let _ = plan_store.set_activity(
                 &options.account_entry_id,
                 &activity,
                 Some(&wake_iso),
                 Some("sleep"),
-                Some(&format!(
-                    "Автономный ночной сон до {wake_hhmm} ({})",
-                    profile.code
-                )),
+                Some(&format!("Автономный ночной сон до {wake_hhmm}")),
             );
             recorder.record(STEP_WARMUP, true, None);
             recorder.result["status"] = json!("succeeded");

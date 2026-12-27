@@ -658,10 +658,24 @@ fn next_label(plan: &PlanRecord, now: DateTime<Local>) -> String {
             let at = at.with_timezone(&Local);
             let hhmm = at.format("%H:%M");
             if plan.current_activity.starts_with("Пауза отдыха до ") {
-                return format!("Пауза отдыха до {hhmm} ({})", plan.region);
+                return format!("Пауза отдыха до {hhmm}");
             }
-            if plan.current_activity.starts_with("Ночной сон (") {
-                return format!("Ночной сон ({}) до {hhmm}", plan.region);
+            if plan.current_activity.starts_with("День завершён") {
+                return if at.date_naive() > now.date_naive() {
+                    format!("День завершён · завтра в {hhmm}")
+                } else {
+                    format!("День завершён · до {hhmm}")
+                };
+            }
+            if plan.current_activity.starts_with("Ночной сон") {
+                return if at.date_naive() > now.date_naive()
+                    && chrono::Timelike::hour(&now) >= 8
+                    && chrono::Timelike::hour(&now) < 22
+                {
+                    format!("День завершён · завтра в {hhmm}")
+                } else {
+                    format!("Ночной сон до {hhmm}")
+                };
             }
             if let Some(prefix) = plan.current_activity.split(" до ").next() {
                 if prefix.starts_with("Пауза после ") {

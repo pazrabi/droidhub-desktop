@@ -515,7 +515,7 @@ pub fn run(
                 .to_string();
             let _ = plan_store.set_activity(
                 &options.account_entry_id,
-                &format!("Ночной сон ({}) до {wake_hhmm}", profile.code),
+                &format!("Ночной сон до {wake_hhmm}"),
                 Some(&wake_iso),
                 Some("sleep"),
                 Some("Автономный ночной сон Instagram"),
@@ -939,10 +939,12 @@ pub fn run(
         .with_timezone(&chrono::Local)
         .format("%H:%M")
         .to_string();
-    let activity = if is_sleep {
-        format!("Ночной сон ({}) до {next_local_hhmm}", profile.code)
+    let activity = if day_done && !is_region_nighttime(profile, chrono::Utc::now()) {
+        format!("День завершён · завтра в {next_local_hhmm}")
+    } else if is_sleep {
+        format!("Ночной сон до {next_local_hhmm}")
     } else {
-        format!("Пауза отдыха до {next_local_hhmm} ({})", profile.code)
+        format!("Пауза отдыха до {next_local_hhmm}")
     };
     let note = format!(
         "Instagram волна {cur_waves}/{} (день {current_day}, лайков: {likes_done}, сохранений: {saves_done})",
