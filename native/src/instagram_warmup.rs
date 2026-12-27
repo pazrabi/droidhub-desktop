@@ -820,6 +820,9 @@ pub fn run(
             options.tg_notify,
             cancelled,
         ) {
+            let _ = device.input_key(3);
+            let _ = env.sleep(0.6, &|| false);
+            let _ = restart_app(&host, ctx, INSTAGRAM_PACKAGE);
             record_step(
                 &mut steps,
                 &mut result,
@@ -858,6 +861,9 @@ pub fn run(
                     watch_secs.min((deadline - env.now_secs()).max(0.5)),
                     cancelled,
                 ) {
+                    let _ = device.input_key(3);
+                    let _ = env.sleep(0.6, &|| false);
+                    let _ = restart_app(&host, ctx, INSTAGRAM_PACKAGE);
                     result["status"] = json!("cancelled");
                     return result;
                 }
@@ -911,6 +917,9 @@ pub fn run(
         }
     }
     if cancelled() {
+        let _ = device.input_key(3);
+        let _ = env.sleep(0.6, &|| false);
+        let _ = restart_app(&host, ctx, INSTAGRAM_PACKAGE);
         result["status"] = json!("cancelled");
         return result;
     }
@@ -923,7 +932,9 @@ pub fn run(
         None,
     );
 
-    // 9. Soft restart Instagram to free RAM on low-memory Android Go devices (keeps login/cookies).
+    // 9. Return to home screen and stop Instagram cleanly (frees RAM, keeps login/cookies).
+    let _ = device.input_key(3);
+    let _ = env.sleep(0.8, &|| false);
     let _ = restart_app(&host, ctx, INSTAGRAM_PACKAGE);
     record_step(&mut steps, &mut result, on_step, STEP_CLEANUP, true, None);
 
@@ -994,6 +1005,7 @@ mod tests {
         xml: RefCell<String>,
         net_err: Option<&'static str>,
         restarted: Cell<bool>,
+        went_home: Cell<bool>,
     }
 
     impl WarmupDevice for FakeIgDevice {
@@ -1040,7 +1052,10 @@ mod tests {
         ) -> Result<(), &'static str> {
             Ok(())
         }
-        fn input_key(&self, _key: u32) -> Result<(), &'static str> {
+        fn input_key(&self, key: u32) -> Result<(), &'static str> {
+            if key == 3 {
+                self.went_home.set(true);
+            }
             Ok(())
         }
         fn input_text(&self, _text: &str) -> Result<(), &'static str> {
@@ -1108,6 +1123,7 @@ mod tests {
             ),
             net_err: None,
             restarted: Cell::new(false),
+            went_home: Cell::new(false),
         };
         let env = FakeIgEnv {
             clock: Cell::new(0.0),
@@ -1124,6 +1140,7 @@ mod tests {
         };
         let res = run("DEV_IG", &opts, &dev, &env, &store, &|| false, &mut |_| {});
         assert_eq!(res["status"], "succeeded", "res={res}");
+        assert!(dev.went_home.get(), "should press HOME before closing app");
         assert!(dev.restarted.get(), "should soft-restart app to free RAM");
         assert!(
             env.notes.borrow().is_empty(),
@@ -1166,6 +1183,7 @@ mod tests {
             xml: RefCell::new(String::new()),
             net_err: None,
             restarted: Cell::new(false),
+            went_home: Cell::new(false),
         };
         assert_eq!(
             run("DEV", &opts, &no_app, &env, &store, &|| false, &mut |_| {})["code"],
@@ -1177,6 +1195,7 @@ mod tests {
             xml: RefCell::new(String::new()),
             net_err: Some(NETWORK_COUNTRY_MISMATCH),
             restarted: Cell::new(false),
+            went_home: Cell::new(false),
         };
         assert_eq!(
             run("DEV", &opts, &bad_net, &env, &store, &|| false, &mut |_| {})["code"],
@@ -1191,6 +1210,7 @@ mod tests {
             ),
             net_err: None,
             restarted: Cell::new(false),
+            went_home: Cell::new(false),
         };
         let res = run(
             "DEV",
