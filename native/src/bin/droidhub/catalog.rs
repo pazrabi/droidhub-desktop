@@ -114,14 +114,10 @@ impl ModeFilter {
     }
 }
 
-pub(super) const MAIN: [(&str, &str); 3] = [
+pub(super) const MAIN: [(&str, &str); 2] = [
     (
         "google_warmup",
         "Автономный постоянный прогрев 24/7 на 7–30 дней: волны, сон по гео, контроль региона и управление из Telegram.",
-    ),
-    (
-        "account_warmup",
-        "Длительный непрерывный сеанс активности в браузере или приложении с историей действий в панели.",
     ),
     (
         "full_diagnostics",
@@ -367,10 +363,14 @@ pub(super) fn show(
         .enumerate()
         .filter_map(|(i, s)| {
             let id = s["id"].as_str()?;
-            // Duplicate legacy diagnostic cards are merged into `full_diagnostics`.
+            // Duplicate/retired legacy cards stay out of the catalog UI.
             if matches!(
                 id,
-                "readiness" | "usb_diagnostics" | "phone_diagnostics" | "settings_check"
+                "readiness"
+                    | "usb_diagnostics"
+                    | "phone_diagnostics"
+                    | "settings_check"
+                    | "account_warmup"
             ) {
                 return None;
             }
@@ -592,17 +592,6 @@ fn catalog_return_restores_card_and_arrow_keys_wrap() {
         draw(None, Some(egui::Key::Enter)),
         Some(Card::Run(google_pos))
     );
-
-    let id = "account_warmup";
-    assert!(scenarios.iter().any(|s| s["id"] == id));
-    assert!(MAIN.iter().any(|(key, _)| *key == id));
-    let account_pos = scenarios.iter().position(|s| s["id"] == id).unwrap();
-    draw(Some(index(id)), None);
-    draw(None, None);
-    assert_eq!(
-        draw(None, Some(egui::Key::Enter)),
-        Some(Card::Run(account_pos))
-    );
 }
 
 #[test]
@@ -615,6 +604,7 @@ fn catalog_search_includes_hidden_checks_and_enter_only_opens_matches() {
         ("usb_diagnostics", None),
         ("phone_diagnostics", None),
         ("settings_check", None),
+        ("account_warmup", None),
         ("package_check", Some(card(scenarios, "package_check"))),
         ("phone_geo_setup", Some(card(scenarios, "phone_geo_setup"))),
         (

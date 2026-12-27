@@ -2193,7 +2193,7 @@ fn guard_ip_and_account(
         if cancelled() {
             return Ok(());
         }
-        match device.check_network(params.profile.code, 120) {
+        match device.check_network(params.profile.code, 30) {
             Ok(()) => {
                 ip_ok = true;
                 if attempt > 0 {
@@ -3447,7 +3447,8 @@ pub fn run(
     // 4. Начальная проверка выходного IP и страны в модуле «Сеть»
     if recorder
         .evaluate(STEP_NETWORK_PREFLIGHT, || {
-            device.check_network(profile.code, 300)
+            // Always perform a fresh live exit-IP check before opening any Google surface.
+            device.check_network(profile.code, 0)
         })
         .is_none()
     {
