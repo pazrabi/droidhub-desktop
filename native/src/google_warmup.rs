@@ -802,10 +802,7 @@ pub fn next_wave_time_utc(
     (candidate, false)
 }
 
-fn format_region_time(profile: &RegionProfile, utc: chrono::DateTime<chrono::Utc>) -> String {
-    if let Ok(tz) = profile.timezone.parse::<chrono_tz::Tz>() {
-        return utc.with_timezone(&tz).format("%H:%M").to_string();
-    }
+fn format_region_time(_profile: &RegionProfile, utc: chrono::DateTime<chrono::Utc>) -> String {
     utc.with_timezone(&chrono::Local)
         .format("%H:%M")
         .to_string()

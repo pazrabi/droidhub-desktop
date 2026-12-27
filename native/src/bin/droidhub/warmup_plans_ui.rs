@@ -640,15 +640,24 @@ fn initial_time(plan: &PlanRecord) -> String {
 
 fn next_label(plan: &PlanRecord, now: DateTime<Local>) -> String {
     if plan.run_mode == "continuous" {
-        if !plan.current_activity.trim().is_empty() {
-            return plan.current_activity.clone();
-        }
         if let Ok(at) = DateTime::parse_from_rfc3339(plan.next_wave_at.trim()) {
             let at = at.with_timezone(&Local);
-            if at <= now {
-                return "Волна готова к запуску".into();
+            let hhmm = at.format("%H:%M");
+            if plan.current_activity.starts_with("Пауза отдыха до ") {
+                return format!("Пауза отдыха до {hhmm} ({})", plan.region);
             }
-            return at.format("После %H:%M").to_string();
+            if plan.current_activity.starts_with("Ночной сон (") {
+                return format!("Ночной сон ({}) до {hhmm}", plan.region);
+            }
+            if plan.current_activity.trim().is_empty() {
+                if at <= now {
+                    return "Волна готова к запуску".into();
+                }
+                return format!("После {hhmm}");
+            }
+        }
+        if !plan.current_activity.trim().is_empty() {
+            return plan.current_activity.clone();
         }
         return "24/7 автономный режим".into();
     }

@@ -299,21 +299,31 @@ fn guard_network_strict(
     region: &str,
     max_age_secs: i64,
     notify: bool,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<(), &'static str> {
-    match device.check_network(region, max_age_secs) {
-        Ok(()) => Ok(()),
-        Err(code) => {
-            if notify {
-                let reason = if code == NETWORK_COUNTRY_MISMATCH {
-                    "страна IP не совпадает с целевым регионом"
-                } else {
-                    "не удалось подтвердить внешний IP"
-                };
-                env.notify(&format!(
-                    "🚨 [{device_id}] Instagram ({region}): стоп из-за сети — {reason} ({code})."
-                ));
+    let mut attempt = 0u8;
+    loop {
+        match device.check_network(region, max_age_secs) {
+            Ok(()) => return Ok(()),
+            Err("TIMEOUT") if attempt == 0 && !cancelled() => {
+                attempt += 1;
+                if !env.sleep(2.0, cancelled) {
+                    return Err("CANCELLED");
+                }
             }
-            Err(code)
+            Err(code) => {
+                if notify && code != "CANCELLED" {
+                    let reason = if code == NETWORK_COUNTRY_MISMATCH {
+                        "страна IP не совпадает с целевым регионом"
+                    } else {
+                        "не удалось подтвердить внешний IP"
+                    };
+                    env.notify(&format!(
+                        "🚨 [{device_id}] Instagram ({region}): стоп из-за сети — {reason} ({code})."
+                    ));
+                }
+                return Err(code);
+            }
         }
     }
 }
@@ -498,10 +508,13 @@ pub fn run(
     if run_mode == "continuous" && !options.force_session && is_region_nighttime(profile, now_utc) {
         let wake_utc = next_morning_utc(profile, now_utc);
         let wake_iso = wake_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        let wake_hhmm = wake_utc.format("%H:%M").to_string();
+        let wake_hhmm = wake_utc
+            .with_timezone(&chrono::Local)
+            .format("%H:%M")
+            .to_string();
         let _ = plan_store.set_activity(
             &options.account_entry_id,
-            &format!("Ночной сон ({}) до {wake_hhmm} UTC", profile.code),
+            &format!("Ночной сон ({}) до {wake_hhmm}", profile.code),
             Some(&wake_iso),
             Some("sleep"),
             Some("Автономный ночной сон Instagram"),
@@ -511,9 +524,15 @@ pub fn run(
     }
 
     // 4. Strict zero-leak live IP check BEFORE opening Instagram
-    if let Err(code) =
-        guard_network_strict(device, env, device_id, profile.code, 0, options.tg_notify)
-    {
+    if let Err(code) = guard_network_strict(
+        device,
+        env,
+        device_id,
+        profile.code,
+        0,
+        options.tg_notify,
+        cancelled,
+    ) {
         record_step(
             &mut steps,
             &mut result,
@@ -768,9 +787,15 @@ pub fn run(
 
     // Reels-first watching loop
     while env.now_secs() < deadline && !cancelled() {
-        if let Err(code) =
-            guard_network_strict(device, env, device_id, profile.code, 30, options.tg_notify)
-        {
+        if let Err(code) = guard_network_strict(
+            device,
+            env,
+            device_id,
+            profile.code,
+            30,
+            options.tg_notify,
+            cancelled,
+        ) {
             record_step(
                 &mut steps,
                 &mut result,
@@ -888,18 +913,14 @@ pub fn run(
     let day_done = cur_waves >= rule.target_waves;
     let (next_utc, is_sleep) = next_wave_time_utc(profile, chrono::Utc::now(), day_done);
     let next_iso = next_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let next_local_hhmm = next_utc
+        .with_timezone(&chrono::Local)
+        .format("%H:%M")
+        .to_string();
     let activity = if is_sleep {
-        format!(
-            "Ночной сон ({}) до {} UTC",
-            profile.code,
-            next_utc.format("%H:%M")
-        )
+        format!("Ночной сон ({}) до {next_local_hhmm}", profile.code)
     } else {
-        format!(
-            "Пауза отдыха до {} UTC ({})",
-            next_utc.format("%H:%M"),
-            profile.code
-        )
+        format!("Пауза отдыха до {next_local_hhmm} ({})", profile.code)
     };
     let note = format!(
         "Instagram волна {cur_waves}/{} (день {current_day}, лайков: {likes_done}, сохранений: {saves_done})",

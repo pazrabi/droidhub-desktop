@@ -1407,6 +1407,39 @@ fn verify_warmup_country(
         return Err(UNKNOWN);
     }
     if country_matches(&exit.cc, region) {
+        if db_path.exists() {
+            if let Ok(conn) = rusqlite::Connection::open(db_path) {
+                let _ = conn.busy_timeout(std::time::Duration::from_millis(200));
+                let now_iso =
+                    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                let _ = conn.execute(
+                    "UPDATE phone_exit_states
+                        SET exit_ip = ?2,
+                            country_code = ?3,
+                            country_name = ?4,
+                            city = ?5,
+                            isp = ?6,
+                            vpn_active = ?7,
+                            http_proxy = ?8,
+                            probe_method = ?9,
+                            checked_at = ?10,
+                            last_error = ''
+                      WHERE serial = ?1",
+                    rusqlite::params![
+                        serial,
+                        exit.ip.to_string(),
+                        exit.cc,
+                        exit.country_name,
+                        exit.city,
+                        exit.isp,
+                        i64::from(vpn),
+                        observed.as_deref().unwrap_or(""),
+                        format!("warmup:{}", exit.source),
+                        now_iso,
+                    ],
+                );
+            }
+        }
         Ok(())
     } else {
         Err("NETWORK_COUNTRY_MISMATCH")
