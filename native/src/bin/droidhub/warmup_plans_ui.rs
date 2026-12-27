@@ -312,8 +312,18 @@ pub(super) fn render_step_timeline(
     id_salt: impl std::hash::Hash,
     max_height: f32,
 ) {
+    render_step_timeline_with_live(ui, events, None, id_salt, max_height);
+}
+
+pub(super) fn render_step_timeline_with_live(
+    ui: &mut egui::Ui,
+    events: &[StepEvent],
+    live_step: Option<&str>,
+    id_salt: impl std::hash::Hash,
+    max_height: f32,
+) {
     use super::scripts::timeline;
-    timeline::render(
+    timeline::render_with_live(
         ui,
         events.iter().map(|ev| timeline::Row {
             phone: None,
@@ -322,6 +332,7 @@ pub(super) fn render_step_timeline(
             code: ev.code.as_deref(),
             created_at: ev.created_at,
         }),
+        live_step,
         id_salt,
         max_height,
     );
@@ -1189,9 +1200,20 @@ impl WarmupPlansPanel {
 
         match self.detail_tab {
             DetailTab::Steps => {
-                render_step_timeline(
+                let live_step = if live {
+                    let act = plan.current_activity.trim();
+                    if act.is_empty() {
+                        Some("Выполняется шаг…")
+                    } else {
+                        Some(act)
+                    }
+                } else {
+                    None
+                };
+                render_step_timeline_with_live(
                     ui,
                     &status.events,
+                    live_step,
                     ("warmup-steps", &plan.account_entry_id),
                     280.,
                 );

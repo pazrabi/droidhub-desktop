@@ -33,8 +33,19 @@ pub(crate) fn render<'a>(
     id_salt: impl std::hash::Hash,
     max_height: f32,
 ) {
+    render_with_live(ui, events, None, id_salt, max_height);
+}
+
+pub(crate) fn render_with_live<'a>(
+    ui: &mut egui::Ui,
+    events: impl DoubleEndedIterator<Item = Row<'a>>,
+    live_step: Option<&str>,
+    id_salt: impl std::hash::Hash,
+    max_height: f32,
+) {
+    let live_label = live_step.map(str::trim).filter(|s| !s.is_empty());
     let mut latest = events.rev().peekable();
-    if latest.peek().is_none() {
+    if live_label.is_none() && latest.peek().is_none() {
         ui.weak("Для этого запуска пока нет записанных действий.");
         return;
     }
@@ -49,6 +60,34 @@ pub(crate) fn render<'a>(
             let c = chrome::colors();
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 3.;
+            if let Some(label) = live_label {
+                let color = Status::Running.color(ui);
+                let (_, row) = ui.allocate_space(vec2(ui.available_width(), 31.));
+                let at = |x| pos2(x, row.center().y);
+                ui.painter().rect_filled(row, 6, color.gamma_multiply(0.09));
+                let end = row.right() - 8.;
+                let state_w = if row.width() > 350. { 96. } else { 0. };
+                icon(ui, at(row.left() + 14.), Icon::Live, color);
+                line(
+                    ui,
+                    Rect::from_min_max(
+                        pos2(row.left() + 30., row.top()),
+                        row.max - vec2(row.right() - end + state_w + 5., 0.),
+                    ),
+                    label,
+                    chrome::bold(ui, 13.),
+                    c.text,
+                );
+                if state_w > 0. {
+                    line(
+                        ui,
+                        Rect::from_min_size(pos2(end - state_w, row.top()), vec2(state_w, 31.)),
+                        "Идёт",
+                        FontId::proportional(11.5),
+                        color,
+                    );
+                }
+            }
             // Keep the most recent event above the fold, including on long runs.
             for ev in latest {
                 let (glyph, color, state) = match ev.status {

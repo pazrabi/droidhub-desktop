@@ -147,9 +147,16 @@ pub(crate) fn icon(ui: &Ui, at: Pos2, id: Icon, color: C) {
             }
         }
         Icon::Live => {
-            for (x, h) in [(-6., 1.5), (-3., 4.), (0., 6.), (3., 3.5), (6., 1.5)] {
-                draw(&[(x, -h), (x, h)]);
+            let t = ui.ctx().input(|i| i.time);
+            for (idx, x) in [-4.8_f32, 0., 4.8].iter().enumerate() {
+                let phase = t * 5.0 - idx as f64 * 0.9;
+                let pulse = ((phase.sin() + 1.0) * 0.5) as f32;
+                let radius = 1.65 + pulse * 1.1;
+                let dot_color = color.gamma_multiply(0.32 + pulse * 0.68);
+                p.circle_filled(at_xy(*x, 0.), radius, dot_color);
             }
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(80));
         }
         Icon::Alert => {
             circle(0., 0., 6.4);

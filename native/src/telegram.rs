@@ -206,12 +206,21 @@ impl Destination {
     }
 }
 pub fn send(message: &str) -> bool {
-    let Ok(d) = crate::hub_client::background_read(Destination::load) else {
-        return false;
+    let d = match crate::hub_client::background_read(Destination::load) {
+        Ok(d) => d,
+        Err(err) => {
+            eprintln!("[telegram] не удалось прочитать настройки бота: {err}");
+            return false;
+        }
     };
     let text = format!("[DroidHub Desktop] {message}");
-    d.call("sendMessage", &[("chat_id", &d.chat), ("text", &text)])
-        .is_ok()
+    match d.call("sendMessage", &[("chat_id", &d.chat), ("text", &text)]) {
+        Ok(_) => true,
+        Err(err) => {
+            eprintln!("[telegram] не удалось отправить сообщение: {err}");
+            false
+        }
+    }
 }
 pub fn poll_commands(offset: i64) -> Result<(i64, Vec<BotCommand>)> {
     let d = crate::hub_client::background_read(Destination::load)?;
