@@ -198,6 +198,68 @@
       }
     },
     {
+      "id": "instagram_warmup",
+      "version": "1.0.0",
+      "title": "Прогрев Instagram",
+      "required_capabilities": [
+        "authorized_usb",
+        "usb_input"
+      ],
+      "max_targets": 1,
+      "parameters": {
+        "run_mode": {
+          "type": "str",
+          "default": "continuous",
+          "pattern": "continuous|hybrid",
+          "choices": [
+            "continuous",
+            "hybrid"
+          ],
+          "label": "Режим работы"
+        },
+        "account_entry_id": {
+          "type": "str",
+          "default": "",
+          "pattern": "[0-9a-f]{32}",
+          "label": "ID записи в Хранилище"
+        },
+        "region": {
+          "type": "str",
+          "default": "DE",
+          "pattern": "US|BG|DE|NL|GB|FR|PL|TR|CA",
+          "choices": [
+            "US",
+            "BG",
+            "DE",
+            "NL",
+            "GB",
+            "FR",
+            "PL",
+            "TR",
+            "CA"
+          ],
+          "label": "Регион прогрева"
+        },
+        "target_days": {
+          "type": "int",
+          "default": 7,
+          "minimum": 1,
+          "maximum": 365,
+          "label": "Срок прогрева (дней)"
+        },
+        "force_session": {
+          "type": "bool",
+          "default": false,
+          "label": "Пропустить ночной сон (тестовый запуск)"
+        },
+        "tg_notify": {
+          "type": "bool",
+          "default": true,
+          "label": "Отправлять алерты и чекпоинты в Telegram"
+        }
+      }
+    },
+    {
       "id": "account_warmup",
       "version": "1.2.0",
       "title": "Прогрев аккаунтов",

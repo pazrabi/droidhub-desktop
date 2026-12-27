@@ -16,7 +16,7 @@ pub(super) enum ScenarioKind {
 impl ScenarioKind {
     pub(super) fn for_scenario(id: &str) -> Self {
         match id {
-            "google_warmup" | "account_warmup" => Self::Continuous,
+            "google_warmup" | "instagram_warmup" | "account_warmup" => Self::Continuous,
             _ => Self::OneShot,
         }
     }
@@ -114,10 +114,14 @@ impl ModeFilter {
     }
 }
 
-pub(super) const MAIN: [(&str, &str); 2] = [
+pub(super) const MAIN: [(&str, &str); 3] = [
     (
         "google_warmup",
         "Автономный постоянный прогрев 24/7 на 7–30 дней: волны, сон по гео, контроль региона и управление из Telegram.",
+    ),
+    (
+        "instagram_warmup",
+        "Автономный постоянный прогрев Instagram 24/7 (Reels, лента, Explore): строгий IP, сон по гео и автоочистка RAM.",
     ),
     (
         "full_diagnostics",
@@ -128,6 +132,7 @@ pub(super) const MAIN: [(&str, &str); 2] = [
 pub(super) fn title(scenario: &Value) -> &str {
     match scenario["id"].as_str() {
         Some("google_warmup") => "Прогрев Google",
+        Some("instagram_warmup") => "Прогрев Instagram",
         Some("google_region_check") => "Проверка региона Google",
         Some("account_warmup") => "Прогрев аккаунта",
         Some("phone_geo_setup") => "Язык и время телефона",
@@ -175,6 +180,7 @@ pub(super) fn archived(id: &str) -> bool {
             | "settings_check"
             | "phone_geo_setup"
             | "google_warmup"
+            | "instagram_warmup"
             | "google_region_check"
             | "account_warmup"
     )
@@ -276,6 +282,7 @@ fn paint_scenario_icon(ui: &egui::Ui, rect: egui::Rect, key: &str, color: egui::
 fn short_description(key: &str) -> &'static str {
     match key {
         "google_warmup" => "Постоянный 24/7 прогрев с контролем региона.",
+        "instagram_warmup" => "Reels, лента и Explore 24/7 с контролем IP.",
         "account_warmup" => "Циклы в браузере или приложении.",
         "full_diagnostics" => "USB, экран, батарея, диск, RAM, сеть, окружение и приложения.",
         "google_region_check" => "Сверка страны аккаунта с выбранной.",

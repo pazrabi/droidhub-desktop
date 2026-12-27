@@ -644,6 +644,7 @@ impl Actions {
                     &["target_days", "region", "auth_route"],
                     &["strict_env", "tg_notify"],
                 ),
+                Some("instagram_warmup") => (&["target_days", "region"], &["tg_notify"]),
                 Some("account_warmup") => (&["platform", "duration_cycles"], &["required_country"]),
                 Some("full_diagnostics") => (&["min_battery", "check_control"], &[]),
                 Some("phone_geo_setup") => (&["region"], &["check_network"]),

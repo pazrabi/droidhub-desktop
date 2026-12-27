@@ -112,6 +112,25 @@ pub fn validate(req: &Value) -> Result<()> {
                 && p["submit_appeal"].is_boolean()
                 && p["tg_notify"].is_boolean()
         }
+        Some("instagram_warmup") => {
+            let account_ok = p["account_entry_id"].as_str().is_some_and(|s| {
+                s.is_empty()
+                    || (s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+            });
+            let region_ok = p["region"]
+                .as_str()
+                .is_some_and(|r| crate::google_warmup::region_profile(r).is_some());
+            let days_ok = p["target_days"]
+                .as_u64()
+                .is_some_and(|d| (1..=365).contains(&d));
+            let mode_ok = matches!(p["run_mode"].as_str(), Some("continuous" | "hybrid"));
+            account_ok
+                && region_ok
+                && days_ok
+                && mode_ok
+                && p["force_session"].is_boolean()
+                && p["tg_notify"].is_boolean()
+        }
         Some("account_warmup") => {
             let account_ok = p["account_entry_id"].as_str().is_some_and(|s| {
                 s.is_empty()
@@ -135,6 +154,7 @@ pub fn validate(req: &Value) -> Result<()> {
         Some("full_diagnostics") => ("1.1.0", 2),
         Some("phone_geo_setup") => ("1.0.0", 1 + usize::from(p.get("check_network").is_some())),
         Some("google_warmup") => ("1.3.0", 8),
+        Some("instagram_warmup") => ("1.0.0", 6),
         Some("google_region_check") => ("1.0.0", 4),
         Some("account_warmup") => ("1.2.0", 4),
         _ => ("1.0.0", 1),
@@ -148,7 +168,7 @@ pub fn validate(req: &Value) -> Result<()> {
     }
     if matches!(
         req["scenario"].as_str(),
-        Some("google_warmup" | "google_region_check" | "account_warmup")
+        Some("google_warmup" | "google_region_check" | "instagram_warmup" | "account_warmup")
     ) && devices.len() != 1
     {
         return Err("Для этого сценария выберите только одно устройство".into());
@@ -523,6 +543,7 @@ pub(crate) fn worker(path: PathBuf, source: impl Read, mut out: impl Write) -> R
                     | "phone_geo_setup"
                     | "google_warmup"
                     | "google_region_check"
+                    | "instagram_warmup"
                     | "account_warmup"
             )
         ) || req["params"]["check_control"] == true
@@ -766,6 +787,85 @@ pub(crate) fn worker(path: PathBuf, source: impl Read, mut out: impl Write) -> R
                     serial,
                     &options,
                     params["submit_appeal"] == true,
+                    &w_dev,
+                    &w_env,
+                    &plan_store,
+                    &stop,
+                    &mut notify,
+                );
+                if let Some(e) = error {
+                    return Err(e.into());
+                }
+                result
+            } else if name == "instagram_warmup" {
+                let lease = match crate::input::claim(&path.with_file_name("device-input"), serial)
+                {
+                    Ok(lease) => lease,
+                    Err(_) => {
+                        let fail_step = json!({
+                            "id": "transport",
+                            "status": "failed",
+                            "code": "INPUT_BUSY_OR_PENDING"
+                        });
+                        progress(std::slice::from_ref(&fail_step))?;
+                        return db
+                            .lock()
+                            .map_err(|_| "Журнал недоступен")?
+                            .record(
+                                &id,
+                                serial,
+                                &json!({
+                                    "device_id": serial,
+                                    "route": "usb",
+                                    "status": "failed",
+                                    "step": "transport",
+                                    "code": "INPUT_BUSY_OR_PENDING",
+                                    "safe_retry": false,
+                                    "steps": [fail_step],
+                                }),
+                            )
+                            .map_err(|e| e.to_string().into());
+                    }
+                };
+                let w_dev = AdbWarmupDevice {
+                    serial,
+                    device,
+                    session: &session,
+                    lease,
+                    net_db: path.with_file_name("network-module.sqlite3"),
+                    stop: &stop,
+                };
+                let w_env = RuntimeWarmupEnv {
+                    vault_path: path.with_file_name("vault.dhv"),
+                    tg_notify: params["tg_notify"] != false,
+                };
+                let options = crate::instagram_warmup::IgWarmupOptions {
+                    account_entry_id: params["account_entry_id"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    region: params["region"].as_str().unwrap_or("DE").to_owned(),
+                    target_days: params["target_days"].as_u64().unwrap_or(7).clamp(1, 365) as u32,
+                    wave_minutes: None,
+                    run_mode: params["run_mode"]
+                        .as_str()
+                        .unwrap_or("continuous")
+                        .to_owned(),
+                    force_session: params["force_session"] == true,
+                    tg_notify: params["tg_notify"] != false,
+                };
+                let plan_store = crate::google_warmup_store::PlanStore::new(
+                    path.with_file_name("instagram_warmup_plans.json"),
+                );
+                let mut error = None;
+                let mut notify = |step: &Value| {
+                    if let Err(e) = progress(std::slice::from_ref(step)) {
+                        error = Some(e);
+                    }
+                };
+                let result = crate::instagram_warmup::run(
+                    serial,
+                    &options,
                     &w_dev,
                     &w_env,
                     &plan_store,
@@ -1394,7 +1494,7 @@ fn catalog_defaults_are_executable() {
             .collect();
         validate(&json!({"scenario":s["id"],"version":s["version"],"params":params,"bindings":{"A":"7"}})).unwrap();
     }
-    assert_eq!(ids.len(), 10);
+    assert_eq!(ids.len(), 11);
 }
 #[test]
 fn reject_unsupported_requests_before_usb() {

@@ -387,6 +387,8 @@ pub mod google_warmup;
 #[cfg(feature = "eframe")]
 pub mod google_warmup_store;
 #[cfg(feature = "eframe")]
+pub mod instagram_warmup;
+#[cfg(feature = "eframe")]
 pub mod schedule;
 #[cfg(feature = "eframe")]
 pub mod scheduler;
