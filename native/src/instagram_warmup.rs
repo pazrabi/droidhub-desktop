@@ -130,8 +130,8 @@ pub fn ig_day_rule(day: u32) -> IgDayRule {
             wave_minutes: 8,
             watch_reels: true,
             visit_explore: true,
-            max_likes_per_wave: 2,
-            max_saves_per_wave: 0,
+            max_likes_per_wave: 3,
+            max_saves_per_wave: 1,
         },
         6..=14 => IgDayRule {
             phase: "active_social",
@@ -139,8 +139,8 @@ pub fn ig_day_rule(day: u32) -> IgDayRule {
             wave_minutes: 10,
             watch_reels: true,
             visit_explore: true,
-            max_likes_per_wave: 3,
-            max_saves_per_wave: 1,
+            max_likes_per_wave: 5,
+            max_saves_per_wave: 2,
         },
         _ => IgDayRule {
             phase: "mature",
@@ -148,8 +148,8 @@ pub fn ig_day_rule(day: u32) -> IgDayRule {
             wave_minutes: 10,
             watch_reels: true,
             visit_explore: true,
-            max_likes_per_wave: 4,
-            max_saves_per_wave: 2,
+            max_likes_per_wave: 7,
+            max_saves_per_wave: 3,
         },
     }
 }
@@ -812,7 +812,7 @@ pub fn run(
                     result["status"] = json!("cancelled");
                     return result;
                 }
-                if likes_done < rule.max_likes_per_wave && rand_u32(5) == 0 {
+                if likes_done < rule.max_likes_per_wave && rand_u32(3) == 0 {
                     let rxml = dump_ui_xml(device);
                     if let Some((lx, ly)) = find_action_button(&rxml, LIKE_BUTTON_LABELS) {
                         if device.input_tap(lx, ly).is_ok() {
@@ -821,7 +821,7 @@ pub fn run(
                         }
                     }
                 }
-                if saves_done < rule.max_saves_per_wave && rand_u32(10) == 0 {
+                if saves_done < rule.max_saves_per_wave && rand_u32(5) == 0 {
                     let rxml = dump_ui_xml(device);
                     if let Some((sx, sy)) = find_action_button(&rxml, SAVE_BUTTON_LABELS) {
                         if device.input_tap(sx, sy).is_ok() {
@@ -1082,6 +1082,18 @@ mod tests {
         let saved = store.get(&opts.account_entry_id).unwrap().unwrap();
         assert_eq!(saved.waves_today, 1);
         assert_eq!(saved.run_mode, "continuous");
+    }
+
+    #[test]
+    fn instagram_day_rules_ramp_likes_and_saves_safely() {
+        assert_eq!(ig_day_rule(1).max_likes_per_wave, 0);
+        assert_eq!(ig_day_rule(2).max_saves_per_wave, 0);
+        assert_eq!(ig_day_rule(3).max_likes_per_wave, 3);
+        assert_eq!(ig_day_rule(3).max_saves_per_wave, 1);
+        assert_eq!(ig_day_rule(7).max_likes_per_wave, 5);
+        assert_eq!(ig_day_rule(7).max_saves_per_wave, 2);
+        assert_eq!(ig_day_rule(20).max_likes_per_wave, 7);
+        assert_eq!(ig_day_rule(20).max_saves_per_wave, 3);
     }
 
     #[test]

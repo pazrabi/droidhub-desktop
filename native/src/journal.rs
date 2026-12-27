@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const SCHEMA_VERSION: &str = "1";
 pub const TARGET_WORKERS: usize = 2;
-pub const OWNER_BUDGET: usize = 20;
+pub const OWNER_BUDGET: usize = 28;
 const SQLITE_TIMEOUT: Duration = Duration::from_secs(5);
 const TERMINAL_STATUSES: [&str; 3] = ["succeeded", "failed", "cancelled"];
 const ALLOWED_RESULT_FIELDS: [&str; 9] = [
@@ -1097,7 +1097,8 @@ mod tests {
     #[test]
     fn queue_capacity_and_invalidated_waiters() {
         let (_dir, j) = open_temp();
-        for n in 0..=10 {
+        let max_jobs = OWNER_BUDGET / TARGET_WORKERS;
+        for n in 0..=max_jobs {
             let id = format!("job{n}");
             j.enqueue(
                 &id,
@@ -1107,10 +1108,10 @@ mod tests {
                 ),
             )
             .unwrap();
-            assert_eq!(j.admit(&id).unwrap(), n < 10);
+            assert_eq!(j.admit(&id).unwrap(), n < max_jobs);
         }
         j.finish("job0").unwrap();
-        assert!(j.admit("job10").unwrap());
+        assert!(j.admit(&format!("job{max_jobs}")).unwrap());
         j.enqueue("lost", &request("readiness", json!({"A":"1"})))
             .unwrap();
         j.invalidate_waiter("lost").unwrap();

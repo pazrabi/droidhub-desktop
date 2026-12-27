@@ -317,7 +317,10 @@ impl Park {
         self.warmup_auto_poll = Some(Instant::now());
 
         let plans_path = droidhub_core::google_warmup_store::PlanStore::default_path();
-        if matches!(plans_path.try_exists(), Ok(false)) {
+        let ig_plans_path = plans_path.with_file_name("instagram_warmup_plans.json");
+        if matches!(plans_path.try_exists(), Ok(false))
+            && matches!(ig_plans_path.try_exists(), Ok(false))
+        {
             self.warmup_plans.set_auto_error(None);
             self.warmup_plans.set_auto_blockers(BTreeMap::new());
             return;
@@ -444,10 +447,15 @@ fn match_plan_target<'a>(
 
 fn cancel_live_runs_for_plans(
     journal_path: &std::path::Path,
+    scenario: &str,
     matched: &[&droidhub_core::google_warmup_store::PlanRecord],
 ) -> usize {
+    if matched.is_empty() {
+        return 0;
+    }
     let owned: Vec<_> = matched.iter().map(|p| (*p).clone()).collect();
-    let Ok(statuses) = warmup_plans_ui::read_statuses(journal_path, &owned) else {
+    let Ok(statuses) = warmup_plans_ui::read_statuses_for_scenario(journal_path, scenario, &owned)
+    else {
         return 0;
     };
     let mut cancelled = 0usize;
@@ -459,6 +467,54 @@ fn cancel_live_runs_for_plans(
         }
     }
     cancelled
+}
+
+fn format_tg_status_line(
+    label: &str,
+    p: &droidhub_core::google_warmup_store::PlanRecord,
+    show_region_status: bool,
+) -> String {
+    let mode = if p.run_mode == "continuous" {
+        "24/7"
+    } else {
+        "гибрид"
+    };
+    let state = if p.paused || p.status == "paused" {
+        "пауза"
+    } else if p.pause_after {
+        "пауза после волны"
+    } else {
+        "активен"
+    };
+    let act = if p.current_activity.trim().is_empty() {
+        "—"
+    } else {
+        p.current_activity.as_str()
+    };
+    if show_region_status {
+        let reg = if p.region_status.detected_code.is_empty() {
+            "?".to_owned()
+        } else {
+            format!(
+                "{}{}",
+                p.region_status.detected_code,
+                if p.region_status.matches_target {
+                    "✅"
+                } else {
+                    "⚠️"
+                }
+            )
+        };
+        format!(
+            "• {label} {} ({mode}, {state}) День {}/{} · регион {reg}\n  {act}",
+            p.region, p.completed_days, p.target_days
+        )
+    } else {
+        format!(
+            "• {label} {} ({mode}, {state}) День {}/{}\n  {act}",
+            p.region, p.completed_days, p.target_days
+        )
+    }
 }
 
 fn process_telegram_commands(
@@ -478,76 +534,56 @@ fn process_telegram_commands(
     if commands.is_empty() {
         return false;
     }
-    let store = droidhub_core::google_warmup_store::PlanStore::new(plans_path.to_path_buf());
+    let google_store = droidhub_core::google_warmup_store::PlanStore::new(plans_path.to_path_buf());
+    let ig_store = droidhub_core::google_warmup_store::PlanStore::new(
+        plans_path.with_file_name("instagram_warmup_plans.json"),
+    );
     let mut changed = false;
     for cmd in commands {
-        let plans = store.unfinished().unwrap_or_default();
+        let google_plans = google_store.unfinished().unwrap_or_default();
+        let ig_plans = ig_store.unfinished().unwrap_or_default();
         match cmd {
             BotCommand::Help => {
                 droidhub_core::telegram::send(
-                    "Команды управления:\n/status — статус планов\n/pause [DE|serial] — пауза\n/resume [DE|serial] — продолжить\n/stop [DE|serial] — завершить план\n/region [DE|serial] — проверка региона Google",
+                    "Команды управления:\n/status — статус планов (Google + Instagram)\n/pause [DE|serial] — пауза\n/resume [DE|serial] — продолжить\n/stop [DE|serial] — завершить план\n/region [DE|serial] — проверка региона Google",
                 );
             }
             BotCommand::Status => {
-                if plans.is_empty() {
+                if google_plans.is_empty() && ig_plans.is_empty() {
                     droidhub_core::telegram::send("Активных планов прогрева сейчас нет.");
                 } else {
                     let mut lines = Vec::new();
-                    for p in &plans {
-                        let mode = if p.run_mode == "continuous" {
-                            "24/7"
-                        } else {
-                            "гибрид"
-                        };
-                        let state = if p.paused || p.status == "paused" {
-                            "пауза"
-                        } else if p.pause_after {
-                            "пауза после волны"
-                        } else {
-                            "активен"
-                        };
-                        let act = if p.current_activity.trim().is_empty() {
-                            "—"
-                        } else {
-                            p.current_activity.as_str()
-                        };
-                        let reg = if p.region_status.detected_code.is_empty() {
-                            "?".to_owned()
-                        } else {
-                            format!(
-                                "{}{}",
-                                p.region_status.detected_code,
-                                if p.region_status.matches_target {
-                                    "✅"
-                                } else {
-                                    "⚠️"
-                                }
-                            )
-                        };
-                        lines.push(format!(
-                            "• {} ({mode}, {state}) День {}/{} · регион {reg}\n  {}",
-                            p.region, p.completed_days, p.target_days, act
-                        ));
+                    for p in &google_plans {
+                        lines.push(format_tg_status_line("Google", p, true));
+                    }
+                    for p in &ig_plans {
+                        lines.push(format_tg_status_line("Instagram", p, false));
                     }
                     droidhub_core::telegram::send(&lines.join("\n"));
                 }
             }
             BotCommand::Pause(target) => {
-                let matched = match_plan_target(&plans, target.as_deref());
-                if matched.is_empty() {
+                let matched_g = match_plan_target(&google_plans, target.as_deref());
+                let matched_ig = match_plan_target(&ig_plans, target.as_deref());
+                if matched_g.is_empty() && matched_ig.is_empty() {
                     droidhub_core::telegram::send("Подходящий активный план не найден.");
                 } else {
-                    let stopped_live = cancel_live_runs_for_plans(journal_path, &matched);
-                    for p in matched {
-                        if store.set_paused(&p.account_entry_id, true).is_ok() {
-                            let _ = store.set_activity(
-                                &p.account_entry_id,
-                                "На паузе (Telegram)",
-                                None,
-                                Some("tg"),
-                                Some("Поставлен на паузу через Telegram"),
-                            );
-                            changed = true;
+                    let mut stopped_live =
+                        cancel_live_runs_for_plans(journal_path, "google_warmup", &matched_g);
+                    stopped_live +=
+                        cancel_live_runs_for_plans(journal_path, "instagram_warmup", &matched_ig);
+                    for (store, matched) in [(&google_store, matched_g), (&ig_store, matched_ig)] {
+                        for p in matched {
+                            if store.set_paused(&p.account_entry_id, true).is_ok() {
+                                let _ = store.set_activity(
+                                    &p.account_entry_id,
+                                    "На паузе (Telegram)",
+                                    None,
+                                    Some("tg"),
+                                    Some("Поставлен на паузу через Telegram"),
+                                );
+                                changed = true;
+                            }
                         }
                     }
                     let msg = if stopped_live > 0 {
@@ -559,46 +595,56 @@ fn process_telegram_commands(
                 }
             }
             BotCommand::Resume(target) => {
-                let matched = match_plan_target(&plans, target.as_deref());
-                if matched.is_empty() {
+                let matched_g = match_plan_target(&google_plans, target.as_deref());
+                let matched_ig = match_plan_target(&ig_plans, target.as_deref());
+                if matched_g.is_empty() && matched_ig.is_empty() {
                     droidhub_core::telegram::send("Подходящий план не найден.");
                 } else {
-                    for p in matched {
-                        if store.set_paused(&p.account_entry_id, false).is_ok() {
-                            let _ = store.clear_auto_retry(&p.account_entry_id);
-                            let _ = store.set_activity(
-                                &p.account_entry_id,
-                                "Возобновлён (Telegram)",
-                                Some(""),
-                                Some("tg"),
-                                Some("Возобновлён через Telegram"),
-                            );
-                            changed = true;
+                    for (store, matched) in [(&google_store, matched_g), (&ig_store, matched_ig)] {
+                        for p in matched {
+                            if store.set_paused(&p.account_entry_id, false).is_ok() {
+                                let _ = store.clear_auto_retry(&p.account_entry_id);
+                                let _ = store.set_activity(
+                                    &p.account_entry_id,
+                                    "Возобновлён (Telegram)",
+                                    Some(""),
+                                    Some("tg"),
+                                    Some("Возобновлён через Telegram"),
+                                );
+                                changed = true;
+                            }
                         }
                     }
                     droidhub_core::telegram::send("▶️ Прогрев возобновлён.");
                 }
             }
             BotCommand::Cancel(target) => {
-                let matched = match_plan_target(&plans, target.as_deref());
-                if matched.is_empty() {
+                let matched_g = match_plan_target(&google_plans, target.as_deref());
+                let matched_ig = match_plan_target(&ig_plans, target.as_deref());
+                let total_matched = matched_g.len() + matched_ig.len();
+                if total_matched == 0 {
                     droidhub_core::telegram::send("Подходящий активный план не найден.");
-                } else if target.is_none() && matched.len() > 1 {
+                } else if target.is_none() && total_matched > 1 {
                     droidhub_core::telegram::send(
                         "Найдено несколько планов. Укажите регион или serial: /stop DE",
                     );
                 } else {
-                    let stopped_live = cancel_live_runs_for_plans(journal_path, &matched);
-                    for p in matched {
-                        if store.cancel_plan(&p.account_entry_id).is_ok() {
-                            let _ = store.set_activity(
-                                &p.account_entry_id,
-                                "Остановлен (Telegram)",
-                                Some(""),
-                                Some("tg"),
-                                Some("Завершён через Telegram"),
-                            );
-                            changed = true;
+                    let mut stopped_live =
+                        cancel_live_runs_for_plans(journal_path, "google_warmup", &matched_g);
+                    stopped_live +=
+                        cancel_live_runs_for_plans(journal_path, "instagram_warmup", &matched_ig);
+                    for (store, matched) in [(&google_store, matched_g), (&ig_store, matched_ig)] {
+                        for p in matched {
+                            if store.cancel_plan(&p.account_entry_id).is_ok() {
+                                let _ = store.set_activity(
+                                    &p.account_entry_id,
+                                    "Остановлен (Telegram)",
+                                    Some(""),
+                                    Some("tg"),
+                                    Some("Завершён через Telegram"),
+                                );
+                                changed = true;
+                            }
                         }
                     }
                     let msg = if stopped_live > 0 {
@@ -610,9 +656,9 @@ fn process_telegram_commands(
                 }
             }
             BotCommand::CheckRegion(target) => {
-                let matched = match_plan_target(&plans, target.as_deref());
+                let matched = match_plan_target(&google_plans, target.as_deref());
                 let Some(plan) = matched.first() else {
-                    droidhub_core::telegram::send("Подходящий план не найден.");
+                    droidhub_core::telegram::send("Подходящий план Google не найден.");
                     continue;
                 };
                 let Some(tid) = ready_devices.get(&plan.device_id) else {
@@ -670,36 +716,47 @@ fn process_telegram_commands(
     changed
 }
 
-fn dispatch_due_warmup_plans(
-    plans_path: &std::path::Path,
+const APP_SWITCH_COOLDOWN_SECS: i64 = 3 * 60;
+
+fn recent_wave_devices(
+    plans: &[droidhub_core::google_warmup_store::PlanRecord],
+    now_utc: chrono::DateTime<chrono::Utc>,
+    cooldown_secs: i64,
+) -> std::collections::BTreeSet<String> {
+    plans
+        .iter()
+        .filter(|p| {
+            droidhub_core::google_warmup_store::timestamp_rfc3339_utc(&p.last_session_at)
+                .is_some_and(|at| (now_utc - at).num_seconds() < cooldown_secs)
+        })
+        .map(|p| p.device_id.clone())
+        .collect()
+}
+
+fn pick_due_warmup_plan(
+    store: &droidhub_core::google_warmup_store::PlanStore,
+    scenario: &str,
     journal_path: &std::path::Path,
     input_dir: &std::path::Path,
     ready_devices: &BTreeMap<String, String>,
-) -> (Option<String>, BTreeMap<String, String>) {
-    let store = droidhub_core::google_warmup_store::PlanStore::new(plans_path.to_path_buf());
-    let due = match store.due_plans(None, None) {
-        Ok(plans) => plans,
-        Err(err) => return (Some(err), BTreeMap::new()),
-    };
+    cooldown_devices: &std::collections::BTreeSet<String>,
+    blockers: &mut BTreeMap<String, String>,
+) -> Result<Option<(droidhub_core::google_warmup_store::PlanRecord, String)>, String> {
+    let due = store.due_plans(None, None)?;
     if due.is_empty() {
-        return (None, BTreeMap::new());
+        return Ok(None);
     }
-
-    let statuses =
-        match warmup_plans_ui::read_statuses(journal_path, &due) {
-            Ok(statuses) => statuses,
-            Err(_) => return (
-                Some(
-                    "Не удалось проверить журнал. Автозапуск приостановлен до повторной проверки."
-                        .into(),
-                ),
-                BTreeMap::new(),
-            ),
-        };
-    let mut blockers = BTreeMap::new();
-    let mut chosen: Option<(&droidhub_core::google_warmup_store::PlanRecord, &String)> = None;
-    for (plan, status) in due.iter().zip(statuses) {
+    let statuses = warmup_plans_ui::read_statuses_for_scenario(journal_path, scenario, &due)
+        .map_err(|_| {
+            "Не удалось проверить журнал. Автозапуск приостановлен до повторной проверки."
+                .to_owned()
+        })?;
+    let mut chosen: Option<(droidhub_core::google_warmup_store::PlanRecord, String)> = None;
+    for (plan, status) in due.into_iter().zip(statuses) {
         if status.is_live() {
+            continue;
+        }
+        if cooldown_devices.contains(&plan.device_id) {
             continue;
         }
         if status.failed_today(chrono::Local::now().date_naive()) {
@@ -730,84 +787,175 @@ fn dispatch_due_warmup_plans(
                 if failed_after_retry {
                     match store.record_auto_retry(&plan.account_entry_id, None) {
                         Ok(Some(updated)) => {
-                            blockers.insert(
-                                plan.account_entry_id.clone(),
-                                format!(
-                                    "Временный сбой ({}). Автоповтор {}/3.",
-                                    code.unwrap_or("сети"),
-                                    updated.auto_retry_count
-                                ),
-                            );
+                            blockers
+                                .entry(plan.account_entry_id.clone())
+                                .or_insert_with(|| {
+                                    format!(
+                                        "Временный сбой ({}). Автоповтор {}/3.",
+                                        code.unwrap_or("сети"),
+                                        updated.auto_retry_count
+                                    )
+                                });
                             continue;
                         }
                         Ok(None) => {
-                            blockers.insert(
-                                plan.account_entry_id.clone(),
-                                "После 3 автоповторов сегодня — только вручную".into(),
-                            );
+                            blockers
+                                .entry(plan.account_entry_id.clone())
+                                .or_insert_with(|| {
+                                    "После 3 автоповторов сегодня — только вручную".into()
+                                });
                             continue;
                         }
                         Err(_) => {
-                            blockers.insert(
-                                plan.account_entry_id.clone(),
-                                "После ошибки сегодня повтор возможен только вручную".into(),
-                            );
+                            blockers
+                                .entry(plan.account_entry_id.clone())
+                                .or_insert_with(|| {
+                                    "После ошибки сегодня повтор возможен только вручную".into()
+                                });
                             continue;
                         }
                     }
                 }
             } else {
-                blockers.insert(
-                    plan.account_entry_id.clone(),
-                    "После ошибки сегодня повтор возможен только вручную".into(),
-                );
+                blockers
+                    .entry(plan.account_entry_id.clone())
+                    .or_insert_with(|| {
+                        "После ошибки сегодня повтор возможен только вручную".into()
+                    });
                 continue;
             }
         }
         let Some(transport) = ready_devices.get(&plan.device_id) else {
-            blockers.insert(
-                plan.account_entry_id.clone(),
-                warmup_plans_ui::USB_BLOCKER.into(),
-            );
+            blockers
+                .entry(plan.account_entry_id.clone())
+                .or_insert_with(|| warmup_plans_ui::USB_BLOCKER.into());
             continue;
         };
         if !matches!(
             droidhub_core::input::pending(input_dir, &plan.device_id),
             Ok(None)
         ) {
-            blockers.insert(
-                plan.account_entry_id.clone(),
-                "Проверьте незавершённое действие на телефоне".into(),
-            );
+            blockers
+                .entry(plan.account_entry_id.clone())
+                .or_insert_with(|| "Проверьте незавершённое действие на телефоне".into());
             continue;
         }
         if chosen.is_none() {
-            chosen = Some((plan, transport));
+            chosen = Some((plan, transport.clone()));
+        }
+    }
+    Ok(chosen)
+}
+
+fn dispatch_due_warmup_plans(
+    plans_path: &std::path::Path,
+    journal_path: &std::path::Path,
+    input_dir: &std::path::Path,
+    ready_devices: &BTreeMap<String, String>,
+) -> (Option<String>, BTreeMap<String, String>) {
+    let google_store = droidhub_core::google_warmup_store::PlanStore::new(plans_path.to_path_buf());
+    let ig_store = droidhub_core::google_warmup_store::PlanStore::new(
+        plans_path.with_file_name("instagram_warmup_plans.json"),
+    );
+    let now_utc = chrono::Utc::now();
+    let google_unfinished = google_store.unfinished().unwrap_or_default();
+    let ig_unfinished = ig_store.unfinished().unwrap_or_default();
+    let ig_cooldown = recent_wave_devices(&ig_unfinished, now_utc, APP_SWITCH_COOLDOWN_SECS);
+    let google_cooldown =
+        recent_wave_devices(&google_unfinished, now_utc, APP_SWITCH_COOLDOWN_SECS);
+
+    let mut blockers = BTreeMap::new();
+    let mut selected: Option<(
+        &droidhub_core::google_warmup_store::PlanStore,
+        &str,
+        droidhub_core::google_warmup_store::PlanRecord,
+        String,
+    )> = None;
+
+    if !matches!(plans_path.try_exists(), Ok(false)) {
+        match pick_due_warmup_plan(
+            &google_store,
+            "google_warmup",
+            journal_path,
+            input_dir,
+            ready_devices,
+            &ig_cooldown,
+            &mut blockers,
+        ) {
+            Ok(Some((plan, transport))) => {
+                selected = Some((&google_store, "google_warmup", plan, transport));
+            }
+            Ok(None) => {}
+            Err(err) => return (Some(err), blockers),
         }
     }
 
-    let Some((plan, transport)) = chosen else {
+    if selected.is_none()
+        && !matches!(
+            plans_path
+                .with_file_name("instagram_warmup_plans.json")
+                .try_exists(),
+            Ok(false)
+        )
+    {
+        match pick_due_warmup_plan(
+            &ig_store,
+            "instagram_warmup",
+            journal_path,
+            input_dir,
+            ready_devices,
+            &google_cooldown,
+            &mut blockers,
+        ) {
+            Ok(Some((plan, transport))) => {
+                selected = Some((&ig_store, "instagram_warmup", plan, transport));
+            }
+            Ok(None) => {}
+            Err(err) => return (Some(err), blockers),
+        }
+    }
+
+    let Some((store, scenario, plan, transport)) = selected else {
         return (None, blockers);
     };
 
-    let plan_req = json!({
-        "op": "plan",
-        "scenario": "google_warmup",
-        "version": "1.3.0",
-        "params": {
-            "run_mode": plan.run_mode,
-            "account_entry_id": plan.account_entry_id,
-            "region": plan.region,
-            "target_days": plan.target_days,
-            "auth_route": plan.auth_route,
-            "strict_env": plan.strict_env,
-            "force_session": false,
-            "tg_notify": plan.tg_notify,
-        },
-        "bindings": {
-            &plan.device_id: transport,
-        },
-    });
+    let plan_req = if scenario == "instagram_warmup" {
+        json!({
+            "op": "plan",
+            "scenario": "instagram_warmup",
+            "version": "1.0.0",
+            "params": {
+                "run_mode": plan.run_mode,
+                "account_entry_id": plan.account_entry_id,
+                "region": plan.region,
+                "target_days": plan.target_days,
+                "force_session": false,
+                "tg_notify": plan.tg_notify,
+            },
+            "bindings": {
+                &plan.device_id: transport,
+            },
+        })
+    } else {
+        json!({
+            "op": "plan",
+            "scenario": "google_warmup",
+            "version": "1.3.0",
+            "params": {
+                "run_mode": plan.run_mode,
+                "account_entry_id": plan.account_entry_id,
+                "region": plan.region,
+                "target_days": plan.target_days,
+                "auth_route": plan.auth_route,
+                "strict_env": plan.strict_env,
+                "force_session": false,
+                "tg_notify": plan.tg_notify,
+            },
+            "bindings": {
+                &plan.device_id: transport,
+            },
+        })
+    };
     match runner::handle(&plan_req) {
         Ok(planned) if planned["instance"].is_string() => {
             let mut start_req = plan_req;
@@ -821,7 +969,7 @@ fn dispatch_due_warmup_plans(
                     .unwrap_or_default()
                     .as_nanos()
             ));
-            if !matches!(store.due_plans(None, None), Ok(fresh) if fresh.contains(plan)) {
+            if !matches!(store.due_plans(None, None), Ok(fresh) if fresh.contains(&plan)) {
                 return (None, blockers);
             }
             match runner::handle(&start_req) {
@@ -858,6 +1006,74 @@ fn wake_discards_queued_scan_and_old_transport() {
     park.rows.push(Value::Null);
     park.check_poll_gap(t);
     assert!(park.rows.is_empty());
+}
+
+#[cfg(test)]
+fn make_test_plan_record(
+    device_id: &str,
+    last_session_at: String,
+    current_activity: &str,
+) -> droidhub_core::google_warmup_store::PlanRecord {
+    droidhub_core::google_warmup_store::PlanRecord {
+        account_entry_id: "0123456789abcdef0123456789abcdef".into(),
+        region: "DE".into(),
+        device_id: device_id.to_owned(),
+        target_days: 7,
+        auth_route: "app".into(),
+        strict_env: false,
+        tg_notify: true,
+        auto_continue: true,
+        paused: false,
+        pause_after: false,
+        daily_time: String::new(),
+        next_session_at: String::new(),
+        completed_days: 2,
+        last_session_date: String::new(),
+        last_session_at,
+        status: "running".into(),
+        history: Vec::new(),
+        region_status: droidhub_core::google_warmup_store::GoogleRegionStatus::default(),
+        region_history: Vec::new(),
+        used_topics: Vec::new(),
+        auto_retry_count: 0,
+        auto_retry_date: String::new(),
+        auto_retry_after: String::new(),
+        run_mode: "continuous".into(),
+        current_activity: current_activity.to_owned(),
+        activity_updated_at: String::new(),
+        next_wave_at: String::new(),
+        waves_today: 0,
+        waves_date: String::new(),
+        action_log: Vec::new(),
+    }
+}
+
+#[test]
+fn recent_wave_devices_enforces_three_minute_app_switch_buffer() {
+    let now = chrono::Utc::now();
+    let recent =
+        (now - chrono::Duration::seconds(90)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let old =
+        (now - chrono::Duration::seconds(240)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let devices = recent_wave_devices(
+        &[
+            make_test_plan_record("DEV_RECENT", recent, ""),
+            make_test_plan_record("DEV_OLD", old, ""),
+        ],
+        now,
+        APP_SWITCH_COOLDOWN_SECS,
+    );
+    assert!(devices.contains("DEV_RECENT"));
+    assert!(!devices.contains("DEV_OLD"));
+}
+
+#[test]
+fn telegram_status_line_labels_platform_and_omits_google_region_for_instagram() {
+    let plan = make_test_plan_record("DEV_1", String::new(), "Reels · день 3");
+    let g_line = format_tg_status_line("Google", &plan, true);
+    assert!(g_line.contains("Google DE") && g_line.contains("регион"));
+    let ig_line = format_tg_status_line("Instagram", &plan, false);
+    assert!(ig_line.contains("Instagram DE") && !ig_line.contains("регион"));
 }
 
 impl eframe::App for Park {

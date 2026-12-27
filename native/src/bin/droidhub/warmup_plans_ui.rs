@@ -143,6 +143,7 @@ fn open_journal_readonly(path: &Path) -> Result<Option<Connection>, String> {
 
 fn query_status(
     db: &Connection,
+    scenario: &str,
     account_entry_id: &str,
     device_id: &str,
 ) -> Result<RunStatus, String> {
@@ -151,14 +152,14 @@ fn query_status(
         .query_row(
             "SELECT r.run_id, r.status
              FROM runs r JOIN run_targets t ON t.run_id = r.run_id
-             WHERE r.scenario = 'google_warmup'
+             WHERE r.scenario = ?1
                AND r.status IN ('queued', 'running')
                AND json_valid(r.params)
-               AND json_extract(r.params, '$.account_entry_id') = ?1
-               AND t.device_id = ?2
+               AND json_extract(r.params, '$.account_entry_id') = ?2
+               AND t.device_id = ?3
              ORDER BY (r.status = 'running') DESC, r.created_at DESC, r.run_id DESC
              LIMIT 1",
-            rusqlite::params![account_entry_id, device_id],
+            rusqlite::params![scenario, account_entry_id, device_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
@@ -202,14 +203,14 @@ fn query_status(
                         r.created_at
                     )
              FROM runs r JOIN run_targets t ON t.run_id = r.run_id
-             WHERE r.scenario = 'google_warmup'
+             WHERE r.scenario = ?1
                AND r.status NOT IN ('queued', 'running')
                AND json_valid(r.params)
-               AND json_extract(r.params, '$.account_entry_id') = ?1
-               AND t.device_id = ?2
+               AND json_extract(r.params, '$.account_entry_id') = ?2
+               AND t.device_id = ?3
              ORDER BY r.created_at DESC, r.run_id DESC
              LIMIT 1",
-            rusqlite::params![account_entry_id, device_id],
+            rusqlite::params![scenario, account_entry_id, device_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .optional()
@@ -341,12 +342,25 @@ pub(super) fn read_statuses(
     journal_path: &Path,
     plans: &[PlanRecord],
 ) -> Result<Vec<RunStatus>, String> {
+    read_statuses_for_scenario(journal_path, "google_warmup", plans)
+}
+
+pub(super) fn read_statuses_for_scenario(
+    journal_path: &Path,
+    scenario: &str,
+    plans: &[PlanRecord],
+) -> Result<Vec<RunStatus>, String> {
     let Some(db) = open_journal_readonly(journal_path)? else {
         return Ok(vec![RunStatus::default(); plans.len()]);
     };
     let mut out = Vec::with_capacity(plans.len());
     for plan in plans {
-        out.push(query_status(&db, &plan.account_entry_id, &plan.device_id)?);
+        out.push(query_status(
+            &db,
+            scenario,
+            &plan.account_entry_id,
+            &plan.device_id,
+        )?);
     }
     Ok(out)
 }
