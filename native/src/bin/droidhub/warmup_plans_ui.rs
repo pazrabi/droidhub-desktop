@@ -71,11 +71,15 @@ impl RunStatus {
         self.live.is_some()
     }
 
-    fn needs_attention(&self) -> bool {
+    pub(super) fn needs_attention(&self) -> bool {
         self.finished.as_ref().is_some_and(|run| {
             matches!(run.status.as_str(), "failed" | "partial")
                 && run.code.as_deref() != Some("WARMUP_DAY_COOLDOWN")
         })
+    }
+
+    pub(super) fn finished_run_id(&self) -> Option<&str> {
+        self.finished.as_ref().map(|run| run.run_id.as_str())
     }
 
     pub(super) fn failed_today(&self, today: NaiveDate) -> bool {

@@ -677,6 +677,7 @@ fn process_telegram_commands(
                     } else {
                         "⏸ Поставлено на паузу."
                     };
+                    droidhub_core::telegram::notify_desktop(msg);
                     droidhub_core::telegram::send(msg);
                 }
             }
@@ -705,6 +706,7 @@ fn process_telegram_commands(
                 if total_matched == 0 {
                     droidhub_core::telegram::send("Подходящий план не найден.");
                 } else {
+                    droidhub_core::telegram::notify_desktop("▶️ Прогрев возобновлён (Telegram).");
                     droidhub_core::telegram::send("▶️ Прогрев возобновлён.");
                 }
             }
@@ -747,6 +749,7 @@ fn process_telegram_commands(
                     } else {
                         "🛑 План прогрева завершён."
                     };
+                    droidhub_core::telegram::notify_desktop(msg);
                     droidhub_core::telegram::send(msg);
                 }
             }
@@ -948,6 +951,66 @@ fn pick_due_warmup_plan(
     Ok(chosen)
 }
 
+fn check_new_failed_runs_and_alert(
+    plans_path: &std::path::Path,
+    journal_path: &std::path::Path,
+    alerted: &mut std::collections::HashSet<String>,
+    seed_only: bool,
+) {
+    for spec in AUTO_WARMUP_SCENARIOS {
+        let store = droidhub_core::google_warmup_store::PlanStore::new(
+            plans_path.with_file_name(spec.plans_file),
+        );
+        let Ok(plans) = store.unfinished() else {
+            continue;
+        };
+        if plans.is_empty() {
+            continue;
+        }
+        let Ok(statuses) =
+            warmup_plans_ui::read_statuses_for_scenario(journal_path, spec.id, &plans)
+        else {
+            continue;
+        };
+        for (plan, st) in plans.iter().zip(statuses) {
+            if !st.needs_attention() {
+                continue;
+            }
+            let Some(run_id) = st.finished_run_id() else {
+                continue;
+            };
+            if !alerted.insert(run_id.to_owned()) || seed_only {
+                continue;
+            }
+            let code = st.finished_code().unwrap_or("UNKNOWN");
+            let reason = history::explanation(code);
+            let msg = format!(
+                "⚠️ {} ({}) прерван на {}: {reason} ({code})",
+                spec.label, plan.region, plan.device_id
+            );
+            droidhub_core::telegram::notify_all(&msg, plan.tg_notify);
+        }
+    }
+}
+
+fn write_daemon_heartbeat(
+    tick: u64,
+    ready_count: usize,
+    busy_count: usize,
+    last_error: Option<&str>,
+) {
+    let path = droidhub_core::paths::storage_dir().join("background_daemon_status.json");
+    let body = json!({
+        "tick": tick,
+        "updated_at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        "ready_devices": ready_count,
+        "busy_devices": busy_count,
+        "last_error": last_error,
+    })
+    .to_string();
+    let _ = std::fs::write(path, body);
+}
+
 fn spawn_background_warmup_daemon(ui_ctx: egui::Context) -> BgWarmupHandle {
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let sync = std::sync::Arc::new(std::sync::Mutex::new(BgWarmupSync::default()));
@@ -957,6 +1020,9 @@ fn spawn_background_warmup_daemon(ui_ctx: egui::Context) -> BgWarmupHandle {
         .name("warmup-bg-daemon".into())
         .spawn(move || {
             let mut last_tick = Instant::now();
+            let mut tick = 0u64;
+            let mut alerted_runs = std::collections::HashSet::new();
+            let mut seeded = false;
             while !stop_worker.load(std::sync::atomic::Ordering::Acquire) {
                 // Sleep in 1s chunks so app exit stops promptly.
                 for _ in 0..15 {
@@ -974,6 +1040,7 @@ fn spawn_background_warmup_daemon(ui_ctx: egui::Context) -> BgWarmupHandle {
                 if gap > Duration::from_secs(60) {
                     continue;
                 }
+                tick = tick.saturating_add(1);
 
                 let plans_path = droidhub_core::google_warmup_store::PlanStore::default_path();
                 let any_plan_exists = AUTO_WARMUP_SCENARIOS.iter().any(|spec| {
@@ -1005,6 +1072,16 @@ fn spawn_background_warmup_daemon(ui_ctx: egui::Context) -> BgWarmupHandle {
                 let state_path =
                     droidhub_core::paths::storage_dir().join("telegram_poll_state.json");
 
+                if any_plan_exists {
+                    check_new_failed_runs_and_alert(
+                        &plans_path,
+                        &journal_path,
+                        &mut alerted_runs,
+                        !seeded,
+                    );
+                    seeded = true;
+                }
+
                 let tg_changed = process_telegram_commands(
                     &plans_path,
                     &journal_path,
@@ -1021,6 +1098,17 @@ fn spawn_background_warmup_daemon(ui_ctx: egui::Context) -> BgWarmupHandle {
                 } else {
                     (None, BTreeMap::new())
                 };
+                let busy_count = if any_plan_exists {
+                    collect_live_busy_devices(&plans_path, &journal_path).len()
+                } else {
+                    0
+                };
+                write_daemon_heartbeat(
+                    tick,
+                    ready_devices.len(),
+                    busy_count,
+                    auto_error.as_deref(),
+                );
                 let mut should_repaint = tg_changed;
                 if let Ok(mut guard) = sync_worker.lock() {
                     if guard.auto_error != auto_error || guard.auto_blockers != auto_blockers {
@@ -1040,6 +1128,35 @@ fn spawn_background_warmup_daemon(ui_ctx: egui::Context) -> BgWarmupHandle {
     BgWarmupHandle { stop, sync }
 }
 
+fn collect_live_busy_devices(
+    plans_path: &std::path::Path,
+    journal_path: &std::path::Path,
+) -> std::collections::BTreeSet<String> {
+    let mut busy = std::collections::BTreeSet::new();
+    for spec in AUTO_WARMUP_SCENARIOS {
+        let store = droidhub_core::google_warmup_store::PlanStore::new(
+            plans_path.with_file_name(spec.plans_file),
+        );
+        let Ok(plans) = store.unfinished() else {
+            continue;
+        };
+        if plans.is_empty() {
+            continue;
+        }
+        let Ok(statuses) =
+            warmup_plans_ui::read_statuses_for_scenario(journal_path, spec.id, &plans)
+        else {
+            continue;
+        };
+        for (plan, st) in plans.iter().zip(statuses) {
+            if st.is_live() {
+                busy.insert(plan.device_id.clone());
+            }
+        }
+    }
+    busy
+}
+
 fn dispatch_due_warmup_plans(
     plans_path: &std::path::Path,
     journal_path: &std::path::Path,
@@ -1047,6 +1164,7 @@ fn dispatch_due_warmup_plans(
     ready_devices: &BTreeMap<String, String>,
 ) -> (Option<String>, BTreeMap<String, String>) {
     let now_utc = chrono::Utc::now();
+    let busy_devices = collect_live_busy_devices(plans_path, journal_path);
     let entries: Vec<(
         &WarmupScenarioSpec,
         std::path::PathBuf,
@@ -1077,12 +1195,14 @@ fn dispatch_due_warmup_plans(
         if matches!(path.try_exists(), Ok(false)) {
             continue;
         }
-        let mut peer_cooldown = std::collections::BTreeSet::new();
+        // Block any device that either already has a live run in ANY scenario
+        // or finished another scenario within the 3-minute app-switch buffer.
+        let mut blocked_devices = busy_devices.clone();
         for (other_idx, (_, _, _, other_unfinished)) in entries.iter().enumerate() {
             if other_idx == idx {
                 continue;
             }
-            peer_cooldown.extend(recent_wave_devices(
+            blocked_devices.extend(recent_wave_devices(
                 other_unfinished,
                 now_utc,
                 APP_SWITCH_COOLDOWN_SECS,
@@ -1094,7 +1214,7 @@ fn dispatch_due_warmup_plans(
             journal_path,
             input_dir,
             ready_devices,
-            &peer_cooldown,
+            &blocked_devices,
             &mut blockers,
         ) {
             Ok(Some((plan, transport))) => {

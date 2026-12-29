@@ -1253,9 +1253,7 @@ impl crate::google_warmup::WarmupEnv for RuntimeWarmupEnv {
     }
 
     fn notify(&self, message: &str) {
-        if self.tg_notify {
-            let _ = crate::telegram::send(message);
-        }
+        crate::telegram::notify_all(message, self.tg_notify);
     }
 
     fn sleep(&self, seconds: f64, cancelled: &dyn Fn() -> bool) -> bool {

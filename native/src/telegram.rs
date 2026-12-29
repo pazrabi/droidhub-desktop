@@ -11,9 +11,49 @@ const INVALID: &str = "Проверьте токен Telegram и числово�
 const FAILED: &str = "Telegram не подтвердил запрос.";
 const MISSING: &str = "Подключение Telegram не настроено.";
 
+#[derive(Clone)]
 struct Destination {
     token: Secret,
     chat: Secret,
+}
+
+static DEST_CACHE: std::sync::OnceLock<std::sync::Mutex<Option<Destination>>> =
+    std::sync::OnceLock::new();
+static LAST_TG_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn dest_cache() -> &'static std::sync::Mutex<Option<Destination>> {
+    DEST_CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn load_cached_background() -> Result<Destination> {
+    if let Ok(guard) = dest_cache().lock() {
+        if let Some(d) = guard.as_ref() {
+            return Ok(d.clone());
+        }
+    }
+    let d = crate::hub_client::background_read(Destination::load)?;
+    if let Ok(mut guard) = dest_cache().lock() {
+        *guard = Some(d.clone());
+    }
+    Ok(d)
+}
+
+fn clear_dest_cache() {
+    if let Ok(mut guard) = dest_cache().lock() {
+        *guard = None;
+    }
+}
+
+fn log_tg_error(context: &str, err: &str) {
+    if !LAST_TG_FAILED.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        eprintln!("[telegram] {context}: {err}");
+    }
+}
+
+fn log_tg_ok() {
+    if LAST_TG_FAILED.swap(false, std::sync::atomic::Ordering::AcqRel) {
+        eprintln!("[telegram] подключение восстановлено");
+    }
 }
 
 fn digits(s: &str, limit: usize) -> bool {
@@ -205,35 +245,88 @@ impl Destination {
         Ok(())
     }
 }
+/// Sends a native macOS desktop notification banner (safe argv passing, no shell).
+pub fn notify_desktop(message: &str) {
+    #[cfg(target_os = "macos")]
+    {
+        let trimmed: String = message.trim().chars().take(220).collect();
+        if trimmed.is_empty() {
+            return;
+        }
+        let _ = std::process::Command::new("/usr/bin/osascript")
+            .args([
+                "-e",
+                "on run argv",
+                "-e",
+                "display notification (item 1 of argv) with title \"DroidHub Desktop\" sound name \"default\"",
+                "-e",
+                "end run",
+                "--",
+                &trimmed,
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = message;
+    }
+}
+
+/// Sends an alert to macOS desktop notifications and (when enabled) Telegram.
+pub fn notify_all(message: &str, send_tg: bool) {
+    notify_desktop(message);
+    if send_tg {
+        let _ = send(message);
+    }
+}
+
 pub fn send(message: &str) -> bool {
-    let d = match crate::hub_client::background_read(Destination::load) {
+    let d = match load_cached_background() {
         Ok(d) => d,
         Err(err) => {
-            eprintln!("[telegram] не удалось прочитать настройки бота: {err}");
+            log_tg_error("не удалось прочитать настройки бота", err);
             return false;
         }
     };
     let text = format!("[DroidHub Desktop] {message}");
     match d.call("sendMessage", &[("chat_id", &d.chat), ("text", &text)]) {
-        Ok(_) => true,
+        Ok(_) => {
+            log_tg_ok();
+            true
+        }
         Err(err) => {
-            eprintln!("[telegram] не удалось отправить сообщение: {err}");
+            log_tg_error("не удалось отправить сообщение", err);
             false
         }
     }
 }
 pub fn poll_commands(offset: i64) -> Result<(i64, Vec<BotCommand>)> {
-    let d = crate::hub_client::background_read(Destination::load)?;
+    let d = match load_cached_background() {
+        Ok(d) => d,
+        Err(err) => {
+            log_tg_error("не удалось прочитать настройки бота", err);
+            return Err(err);
+        }
+    };
     let offset_str = offset.max(0).to_string();
-    let (status, bytes) = d.call_raw(
-        "getUpdates",
-        &[
-            ("offset", &offset_str),
-            ("timeout", "0"),
-            ("allowed_updates", r#"["message"]"#),
-        ],
-    )?;
+    let (status, bytes) = d
+        .call_raw(
+            "getUpdates",
+            &[
+                ("offset", &offset_str),
+                ("timeout", "0"),
+                ("allowed_updates", r#"["message"]"#),
+            ],
+        )
+        .map_err(|err| {
+            log_tg_error("не удалось получить команды", err);
+            err
+        })?;
     let (next, cmds) = parse_updates(d.chat.as_str(), &bytes, status)?;
+    log_tg_ok();
     Ok((offset.max(next), cmds))
 }
 pub fn check() -> Result<()> {
@@ -256,7 +349,9 @@ pub fn provision(input: impl Read) -> Result<()> {
         ));
         key()?
             .set_password(&data)
-            .map_err(|_| "Не удалось сохранить подключение Telegram.")
+            .map_err(|_| "Не удалось сохранить подключение Telegram.")?;
+        clear_dest_cache();
+        Ok(())
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
