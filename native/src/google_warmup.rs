@@ -2225,7 +2225,7 @@ fn guard_ip_and_account(
         match device.check_network(params.profile.code, 30) {
             Ok(()) => {
                 ip_ok = true;
-                if attempt > 0 {
+                if attempt > 0 && last_network_err == NETWORK_COUNTRY_MISMATCH {
                     env.notify(&format!(
                         "✅ [{}] IP ({}) восстановлен, продолжаю прогрев.",
                         params.device_id, params.profile.code
@@ -2238,14 +2238,9 @@ fn guard_ip_and_account(
                     return Err(code);
                 }
                 last_network_err = code;
-                if attempt == 0 {
-                    let reason = if code == NETWORK_COUNTRY_MISMATCH {
-                        "страна IP не совпадает"
-                    } else {
-                        "не удалось проверить внешний IP"
-                    };
+                if attempt == 0 && code == NETWORK_COUNTRY_MISMATCH {
                     env.notify(&format!(
-                        "⚠️ [{}] Сбой/смена IP во время прогрева ({}): {reason}. \
+                        "⚠️ [{}] Смена IP во время прогрева ({}): страна IP не совпадает. \
                          Ставлю на паузу 15 сек и жду восстановления...",
                         params.device_id, params.profile.code
                     ));
@@ -4224,7 +4219,7 @@ mod tests {
         );
         assert_eq!(res["status"], "succeeded", "res={res}");
         let notes = env.notifications.borrow().join(" ");
-        assert!(notes.contains("Сбой/смена IP"), "notes={notes}");
+        assert!(notes.contains("Смена IP"), "notes={notes}");
         assert!(notes.contains("восстановлен"), "notes={notes}");
         assert!(env
             .sleep_seconds

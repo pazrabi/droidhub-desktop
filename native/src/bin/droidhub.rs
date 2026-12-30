@@ -983,6 +983,21 @@ fn check_new_failed_runs_and_alert(
                 continue;
             }
             let code = st.finished_code().unwrap_or("UNKNOWN");
+            // Warmup scenarios already send their own Telegram/macOS alert for these codes.
+            // Only alert here for runner/USB failures that exit before the scenario can notify.
+            if matches!(
+                code,
+                "NETWORK_COUNTRY_MISMATCH"
+                    | "NETWORK_UNVERIFIED"
+                    | "IG_CHECKPOINT_REQUIRED"
+                    | "IG_ACTION_BLOCKED"
+                    | "IG_AUTH_REQUIRED"
+                    | "APP_NOT_INSTALLED"
+                    | "SCREEN_LOCKED"
+                    | "ENV_MISMATCH"
+            ) {
+                continue;
+            }
             let reason = history::explanation(code);
             let msg = format!(
                 "⚠️ {} ({}) прерван на {}: {reason} ({code})",

@@ -113,6 +113,7 @@ impl<'a> Device<'a> {
             "public_ip" => concat!(
                 "exec:curl -q -fsS --max-time 6 --max-filesize 16384 https://api.country.is 2>/dev/null",
                 " || (printf 'GET /json/?fields=status,country,countryCode,city,isp,query HTTP/1.1\\r\\nHost: ip-api.com\\r\\nConnection: close\\r\\n\\r\\n'; sleep 4) | timeout 8 toybox nc -w 5 208.95.112.1 80 2>/dev/null",
+                " || (printf 'GET /json HTTP/1.1\\r\\nHost: ipinfo.io\\r\\nConnection: close\\r\\n\\r\\n'; sleep 4) | timeout 8 toybox nc -w 5 ipinfo.io 80 2>/dev/null",
                 " || (printf 'GET /json/?fields=status,country,countryCode,city,isp,query HTTP/1.1\\r\\nHost: ip-api.com\\r\\nConnection: close\\r\\n\\r\\n'; sleep 4) | timeout 8 toybox nc -w 5 ip-api.com 80 2>/dev/null"
             ).into(),
             #[cfg(feature = "eframe")]
@@ -137,7 +138,7 @@ impl<'a> Device<'a> {
             _ => return Err(FAILED),
         };
         let timeout_secs = if matches!(step, "public_ip" | "public_ip_proxy") {
-            24
+            30
         } else {
             5
         };
