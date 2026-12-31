@@ -885,6 +885,7 @@ fn is_critical_error(code: &str) -> bool {
             | INPUT_OUTCOME_UNKNOWN
             | INPUT_BUSY_OR_PENDING
             | INPUT_JOURNAL_FAILED
+            | "VPN_OFF"
             | CANCELLED
     )
 }
@@ -2235,6 +2236,12 @@ fn guard_ip_and_account(
             }
             Err(code) => {
                 if is_critical_error(code) {
+                    if code == "VPN_OFF" {
+                        env.notify(&format!(
+                            "🛑 [{}] Прогрев ({}) остановлен: VPN (V2Box) выключен (VPN_OFF).",
+                            params.device_id, params.profile.code
+                        ));
+                    }
                     return Err(code);
                 }
                 last_network_err = code;
@@ -2252,10 +2259,10 @@ fn guard_ip_and_account(
         }
     }
     if !ip_ok {
-        let detail = if last_network_err == NETWORK_COUNTRY_MISMATCH {
-            "страна IP не восстановилась"
-        } else {
-            "не удалось подтвердить внешний IP"
+        let detail = match last_network_err {
+            NETWORK_COUNTRY_MISMATCH => "страна IP не восстановилась",
+            "IP_PROBE_EMPTY" => "сервисы проверки IP не вернули ответ",
+            _ => "не удалось подтвердить внешний IP",
         };
         env.notify(&format!(
             "🛑 [{}] Прогрев ({}) остановлен: {detail} ({last_network_err}).",
@@ -3499,9 +3506,9 @@ pub fn run(
     if recorder
         .evaluate(STEP_NETWORK_PREFLIGHT, || {
             // Always perform a fresh live exit-IP check before opening any Google surface.
-            // Retry once on transient TIMEOUT/NETWORK_UNVERIFIED (never on country mismatch).
+            // Retry once on transient TIMEOUT/NETWORK_UNVERIFIED/IP_PROBE_EMPTY (never on country mismatch or VPN_OFF).
             match device.check_network(profile.code, 0) {
-                Err("TIMEOUT" | "NETWORK_UNVERIFIED") if !cancelled() => {
+                Err("TIMEOUT" | "NETWORK_UNVERIFIED" | "IP_PROBE_EMPTY") if !cancelled() => {
                     if !safe_sleep(env, 2.0, cancelled) {
                         return Err("CANCELLED");
                     }
@@ -3517,6 +3524,16 @@ pub fn run(
             env.notify(&format!(
                 "🚨 [{}] Прогрев {} не запущен: страна внешнего IP не соответствует {}.",
                 device_id, profile.code, profile.code
+            ));
+        } else if code == "VPN_OFF" {
+            env.notify(&format!(
+                "🚨 [{}] Прогрев {} не запущен: VPN (V2Box) выключен (VPN_OFF).",
+                device_id, profile.code
+            ));
+        } else if code == "IP_PROBE_EMPTY" {
+            env.notify(&format!(
+                "🚨 [{}] Прогрев {} не запущен: сервисы проверки IP не вернули ответ (IP_PROBE_EMPTY).",
+                device_id, profile.code
             ));
         } else if !code.is_empty() {
             env.notify(&format!(

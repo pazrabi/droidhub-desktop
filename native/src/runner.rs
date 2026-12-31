@@ -1386,12 +1386,13 @@ fn verify_warmup_country(
                     return Err(UNKNOWN);
                 }
             }
+            "vless_cascade" => return Err("VPN_OFF"),
             _ => return Err(UNKNOWN),
         }
         Zeroizing::new(read("public_ip", None)?)
     };
 
-    let exit = external(&raw).map_err(|_| UNKNOWN)?;
+    let exit = external(&raw).map_err(|_| "IP_PROBE_EMPTY")?;
     let net_after = read("network", None)?;
     let after_id = network_id(&net_after)
         .and_then(|v| v.parse::<u64>().ok())

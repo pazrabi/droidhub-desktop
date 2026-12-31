@@ -477,6 +477,8 @@ fn is_transient_warmup_error(code: Option<&str>) -> bool {
         Some(
             "NETWORK_UNVERIFIED"
                 | "NETWORK_COUNTRY_MISMATCH"
+                | "VPN_OFF"
+                | "IP_PROBE_EMPTY"
                 | "PROBE_FAILED"
                 | "UI_DUMP_FAILED"
                 | "TIMEOUT"
@@ -989,6 +991,8 @@ fn check_new_failed_runs_and_alert(
                 code,
                 "NETWORK_COUNTRY_MISMATCH"
                     | "NETWORK_UNVERIFIED"
+                    | "VPN_OFF"
+                    | "IP_PROBE_EMPTY"
                     | "IG_CHECKPOINT_REQUIRED"
                     | "IG_ACTION_BLOCKED"
                     | "IG_AUTH_REQUIRED"

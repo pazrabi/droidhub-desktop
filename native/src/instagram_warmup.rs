@@ -307,18 +307,21 @@ fn guard_network_strict(
     loop {
         match device.check_network(region, max_age_secs) {
             Ok(()) => return Ok(()),
-            Err("TIMEOUT" | "NETWORK_UNVERIFIED") if attempt == 0 && !cancelled() => {
+            Err("TIMEOUT" | "NETWORK_UNVERIFIED" | "IP_PROBE_EMPTY")
+                if attempt < 3 && !cancelled() =>
+            {
                 attempt += 1;
-                if !env.sleep(2.0, cancelled) {
+                if !env.sleep(15.0, cancelled) {
                     return Err("CANCELLED");
                 }
             }
             Err(code) => {
                 if notify && code != "CANCELLED" {
-                    let reason = if code == NETWORK_COUNTRY_MISMATCH {
-                        "страна IP не совпадает с целевым регионом"
-                    } else {
-                        "не удалось подтвердить внешний IP"
+                    let reason = match code {
+                        NETWORK_COUNTRY_MISMATCH => "страна IP не совпадает с целевым регионом",
+                        "VPN_OFF" => "VPN (V2Box) выключен",
+                        "IP_PROBE_EMPTY" => "сервисы проверки IP не вернули ответ",
+                        _ => "не удалось подтвердить внешний IP",
                     };
                     env.notify(&format!(
                         "🚨 [{device_id}] Instagram ({region}): стоп из-за сети — {reason} ({code})."
@@ -1223,5 +1226,117 @@ mod tests {
         );
         assert_eq!(res["code"], IG_CHECKPOINT_REQUIRED);
         assert!(store.get(&opts.account_entry_id).unwrap().unwrap().paused);
+    }
+
+    #[test]
+    fn guard_network_strict_retries_transient_and_stops_on_vpn_off() {
+        use std::collections::VecDeque;
+
+        struct SeqNetDevice {
+            responses: RefCell<VecDeque<Result<(), &'static str>>>,
+            calls: Cell<u32>,
+        }
+        impl WarmupDevice for SeqNetDevice {
+            fn check_transport(&self) -> Result<(), &'static str> {
+                Ok(())
+            }
+            fn shell(&self, _cmd: &str, _timeout_secs: u64) -> Result<String, &'static str> {
+                Ok(String::new())
+            }
+            fn write_env(&self, _cmd: &str, _action: &str) -> Result<(), &'static str> {
+                Ok(())
+            }
+            fn input_tap(&self, _x: u32, _y: u32) -> Result<(), &'static str> {
+                Ok(())
+            }
+            fn input_swipe(
+                &self,
+                _x1: u32,
+                _y1: u32,
+                _x2: u32,
+                _y2: u32,
+                _ms: u32,
+            ) -> Result<(), &'static str> {
+                Ok(())
+            }
+            fn input_text(&self, _text: &str) -> Result<(), &'static str> {
+                Ok(())
+            }
+            fn input_key(&self, _key: u32) -> Result<(), &'static str> {
+                Ok(())
+            }
+            fn open_url(&self, _url: &str, _pkg: Option<&str>) -> Result<(), &'static str> {
+                Ok(())
+            }
+            fn launch_app(&self, _pkg: &str) -> Result<(), &'static str> {
+                Ok(())
+            }
+            fn package_installed(&self, _pkg: &str) -> Result<bool, &'static str> {
+                Ok(true)
+            }
+            fn check_network(&self, _region: &str, _max_age_secs: i64) -> Result<(), &'static str> {
+                self.calls.set(self.calls.get() + 1);
+                self.responses.borrow_mut().pop_front().unwrap_or(Ok(()))
+            }
+        }
+
+        struct RecEnv {
+            sleeps: RefCell<Vec<f64>>,
+            notes: RefCell<Vec<String>>,
+        }
+        impl WarmupEnv for RecEnv {
+            fn load_account(&self, _id: &str) -> Result<AccountCredentials, &'static str> {
+                Err("UNUSED")
+            }
+            fn notify(&self, message: &str) {
+                self.notes.borrow_mut().push(message.to_owned());
+            }
+            fn sleep(&self, seconds: f64, _cancelled: &dyn Fn() -> bool) -> bool {
+                self.sleeps.borrow_mut().push(seconds);
+                true
+            }
+            fn now_secs(&self) -> f64 {
+                0.0
+            }
+        }
+
+        // Recovers on attempt 3 after NETWORK_UNVERIFIED + IP_PROBE_EMPTY without alerting.
+        let dev = SeqNetDevice {
+            responses: RefCell::new(VecDeque::from([
+                Err("NETWORK_UNVERIFIED"),
+                Err("IP_PROBE_EMPTY"),
+                Ok(()),
+            ])),
+            calls: Cell::new(0),
+        };
+        let env = RecEnv {
+            sleeps: RefCell::new(Vec::new()),
+            notes: RefCell::new(Vec::new()),
+        };
+        assert_eq!(
+            guard_network_strict(&dev, &env, "DEV", "DE", 30, true, &|| false),
+            Ok(())
+        );
+        assert_eq!(dev.calls.get(), 3);
+        assert_eq!(*env.sleeps.borrow(), vec![15.0, 15.0]);
+        assert!(env.notes.borrow().is_empty());
+
+        // Stops immediately on VPN_OFF with 0 sleeps and clear alert.
+        let vpn_off = SeqNetDevice {
+            responses: RefCell::new(VecDeque::from([Err("VPN_OFF"), Ok(())])),
+            calls: Cell::new(0),
+        };
+        let env2 = RecEnv {
+            sleeps: RefCell::new(Vec::new()),
+            notes: RefCell::new(Vec::new()),
+        };
+        assert_eq!(
+            guard_network_strict(&vpn_off, &env2, "DEV", "DE", 30, true, &|| false),
+            Err("VPN_OFF")
+        );
+        assert_eq!(vpn_off.calls.get(), 1);
+        assert!(env2.sleeps.borrow().is_empty());
+        assert_eq!(env2.notes.borrow().len(), 1);
+        assert!(env2.notes.borrow()[0].contains("VPN_OFF"));
     }
 }
